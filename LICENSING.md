@@ -6,7 +6,8 @@ Original independent Recludat code and documentation are available under the
 [MIT License](LICENSE-MIT.txt). This includes the standalone
 `crates/credential-client` library and the Sync Worker.
 
-The Bitwarden provider in `crates/bw-client`, the Vault application, the Pateat
+The Bitwarden provider in `crates/bw-client`, the Vault application, the
+owner unlock integration in `enrollment/`, the Pateat
 adapter and its metadata exports and their combined programs, tests and
 associated build instructions are available under the
 [GNU General Public License, version 3 only](LICENSE-GPL-3.0.txt).

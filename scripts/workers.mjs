@@ -18,6 +18,7 @@ for (const path of managed) {
     path.includes("sdk-internal") ||
     path.includes("bw_client") ||
     path.includes("__fixtures__") ||
+    path.startsWith("enrollment/") ||
     path.startsWith("workers/")
   ) {
     throw new Error("Unexpected dependency in the managed extension: " + path);
@@ -29,6 +30,28 @@ const regexInputs = await bundle(regexEntry, "regex-worker", "browser");
 if (regexInputs.length !== 1 || regexInputs[0] !== regexEntry) {
   throw new Error("The isolated regex Worker must remain self-contained");
 }
+// Build the separate owner page and its disposable crypto host. Neither is
+// an extension asset or a deployment payload.
+const owner = await bundle("enrollment/owner.mjs", "owner", "browser");
+if (
+  owner.length !== 2 ||
+  !owner.includes("enrollment/owner.mjs") ||
+  !owner.includes("workers/wire.mjs")
+)
+  throw new Error("Unexpected owner page dependency");
+const unlock = await bundle("enrollment/unlock-worker.mjs", "unlock-worker", "browser");
+if (
+  !unlock.some((path) => path.includes("@bitwarden/sdk-internal/")) ||
+  unlock.some(
+    (path) =>
+      path.includes("__fixtures__") ||
+      path.includes("/transport.ts") ||
+      path.startsWith("client/") ||
+      (path.startsWith("workers/") && path !== "workers/wire.mjs"),
+  )
+) {
+  throw new Error("Unexpected unlock Worker dependency");
+}
 for (const name of ["vault", "sync"]) {
   const inputs = await bundle(`workers/${name}/index.mjs`, name);
   const file = `.build/${name}.mjs`;
@@ -38,6 +61,7 @@ for (const name of ["vault", "sync"]) {
       (path) =>
         path.includes("__fixtures__") ||
         path.includes("/tests/") ||
+        path.startsWith("enrollment/") ||
         path.includes("sdk-internal") ||
         path.includes("local-crypto.ts") ||
         path.includes("/transport.ts"),

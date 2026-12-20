@@ -45,6 +45,12 @@ apply even if a future MCP tool returns no secret strings.
 
 This section describes the required production behavior. The implementation
 uses synthetic unlock material, an isolated upstream and a test authority.
+The [owner browser test](../tests/enrollment.test.mjs) covers the local
+unlock step. Its trusted test host supplies the binding and the digest of
+the encrypted envelope. The receiver checks the submitted material against
+an independent fixture. A new unlock function can submit the same grant
+again, so the receiver must enforce single use. Authenticating the owner,
+transport and receiver in production remains open.
 
 1. Bind an authenticated owner's one-time enrollment to the provider server,
    user ID, connection, key generation, nonce and expiry. Email alone is

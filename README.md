@@ -52,6 +52,13 @@ trusted extension host and packaged WASM permission. A temporary MV3 page
 exercises this boundary in Chromium. Use `mise run browser:install --with-deps`
 on Linux when browser system libraries are missing.
 
+The separate [owner unlock module](enrollment/owner.mjs) runs only in the
+isolated enrollment test. A trusted host supplies the pinned SDK module and
+an independently authenticated grant. The disposable browser Worker receives
+the synthetic password and returns only the verified enrollment material to
+that host. The test substitutes an in-memory receiver. There is no public
+enrollment page or live key storage.
+
 The [Vault](workers/vault/cloudflare.config.ts) and
 [Sync](workers/sync/cloudflare.config.ts) configurations build under
 `workers/*/.cloudflare/output`. The tests load that output into Miniflare
@@ -71,7 +78,7 @@ versions and verify both deployments after an interrupted release.
 
 ## License
 
-Independent original code is [MIT](LICENSE-MIT.txt). The provider, Vault,
-Pateat integration and combinations that include the GPL components are
-[GPL-3.0-only](LICENSE-GPL-3.0.txt). See [Licensing](LICENSING.md) before
-redistributing source or binaries.
+Independent original code is [MIT](LICENSE-MIT.txt). The provider, Vault, owner
+unlock integration, Pateat integration and combinations that include the GPL
+components are [GPL-3.0-only](LICENSE-GPL-3.0.txt). See
+[Licensing](LICENSING.md) before redistributing source or binaries.

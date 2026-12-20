@@ -35,9 +35,10 @@ of inspecting a production vault.
 | [Built Workers](../../tests/workers.test.mjs) | 4 | Private service bindings and four failure scenarios in the Workers runtime |
 | [Vaultwarden](../../tests/vaultwarden.test.mjs) | 1 | Isolated registration, login, encrypted create and update, sync, revision and stale selection |
 | [MV3 extension](../../tests/browser.test.mjs) | 1 | Packaged client WASM, the Pateat adapter, an isolated regex Worker, one-use choice and revocation after reload |
+| [Owner browser](../../tests/enrollment.test.mjs) | 6 | Local unlock, isolated Worker, empty and populated snapshots, replay and failure checks |
 | [Native Rust client](../../crates/credential-client/src/lib.rs) | 2 | Correlation and permitted field identifiers |
 
-The first eight rows total 74 Node tests. The last row runs under Cargo. The
+The first nine rows total 80 Node tests. The last row runs under Cargo. The
 [fixture matrix](../../tests/fixtures.mjs) covers legacy, modern, v2 and
 organization records, custom fields, multiple login items in one connection,
 passkeys, TOTP, URI modes, equivalent domains, archived and deleted records,
@@ -79,11 +80,29 @@ authority publishes all prevent new use. The last test also verifies that
 direct replay fails until a fresh sync authorizes the fixture again. The
 authority and source are test doubles.
 
+The owner test uses a separate Chromium context. All requests are fulfilled
+in memory. The pinned SDK opens PBKDF2 and Argon2id fixtures in a dedicated
+Worker. A synthetic receiver compares every submitted field, including the
+user key, with the expected local material. A fresh provider opens the
+snapshot after the browser closes. This includes legacy, modern v1, v2,
+organization and empty vault cases. Changing user, connection, server,
+version, email or digest fails. The test also rejects an unsupported KDF,
+a wrong password, a security downgrade and expiry during unlock.
+
+An early error-path run recorded four SDK error messages. Even the lowest
+verbosity can log. The dedicated Worker now disables SDK console output and
+fetch, runs with a policy blocking network connections and terminates after
+one attempt. The harness checks console and page events, unexpected requests,
+cookies and browser storage. It contains no form, user session or real
+credentials. It does not establish memory erasure, browser crash safety,
+production identity, durable replay protection or secure transport.
+
 ## Before enabling real enrollment
 
-- Prove browser-only master password processing for Argon2id and supported
-  legacy accounts. Reject unsupported formats. Verify the owner, server,
-  account, complete enrollment, empty vault behavior and one-use expiry.
+- Verify the same browser-only unlock with an authenticated owner session,
+  a complete provider exchange and protected storage. Include Argon2id and
+  supported legacy accounts, rejection of unsupported formats, server and
+  account substitution, empty vaults and single use across restarts.
 - Test protected durable restart, successful key rotation against Pateat,
   organization changes, rollback and independent revocation, including a
   real interruption before atomic publication. Measure realistic vault

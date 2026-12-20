@@ -3,6 +3,7 @@ import { readdirSync } from "node:fs";
 import { bundle } from "./bundle.mjs";
 
 // Compile only the checked-in test entrypoints. Never pick up a stale bundle.
+await bundle("tests/owner-page.mjs", "owner-page", "browser");
 const tests = [];
 for (const file of readdirSync("tests")
   .filter((path) => path.endsWith(".test.mjs"))
