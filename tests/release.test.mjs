@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -70,7 +70,9 @@ test("both tarballs use the release version and the sources stay unchanged", (t)
     };
     writeFileSync(join(source, "package.json"), JSON.stringify(manifest));
     writeFileSync(join(source, "NOTICE.md"), placeholder);
-    for (const file of ["LICENSE", "dist/index.js"]) writeFileSync(join(source, file), "fixture");
+    for (const file of ["README.md", "LICENSE", "dist/index.js"])
+      writeFileSync(join(source, file), "fixture");
+    chmodSync(join(source, "dist/index.js"), 0o600);
   }
   const archives = packPair(root, version);
   t.after(() => rmSync(dirname(archives[0].dir), { recursive: true, force: true }));
@@ -86,7 +88,14 @@ test("both tarballs use the release version and the sources stay unchanged", (t)
     assert.equal(readFileSync(join(source, "NOTICE.md"), "utf8"), placeholder);
     const original = JSON.parse(readFileSync(join(source, "package.json")));
     assert.equal(original.version, "0.0.0-development");
+    chmodSync(join(source, "dist/index.js"), 0o644);
   }
+  const retry = packPair(root, version);
+  t.after(() => rmSync(dirname(retry[0].dir), { recursive: true, force: true }));
+  assert.deepEqual(
+    retry.map((p) => p.integrity),
+    archives.map((p) => p.integrity),
+  );
   assert.throws(() => packPair(root, "1.2.3-beta"));
 });
 

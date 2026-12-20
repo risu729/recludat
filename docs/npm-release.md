@@ -83,11 +83,11 @@ two-factor authentication. Never approve those entries.
 
 ## Build and inspect the exact archives
 
-Use the repository's pinned tools. The helper copies both package trees into a
-temporary directory, assigns the requested stable version, links the source
-archive for that tag in both notices and checks the package exports. It leaves
-the working tree versions unchanged. Supply the expected version for your local
-Pateat test.
+Use the repository's pinned tools. The helper copies only the files to
+distribute into a temporary directory, assigns the requested stable version,
+links the source archive for that tag in both notices, normalizes file modes and
+checks the package exports. It leaves the working tree versions unchanged.
+Supply the expected version for your local Pateat test.
 
 ```bash
 mise run packages

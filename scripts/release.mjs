@@ -1,9 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 
 const registry = "https://registry.npmjs.org/";
 const repository = "https://github.com/risu729/recludat";
@@ -83,10 +91,17 @@ export function packPair(root, version) {
     const name = `@risu729/recludat-${part}`;
     const dir = join(work, part);
     const source = join(dir, "source");
-    cpSync(join(root, "packages", part), source, {
-      recursive: true,
-      filter: (file) => !["node_modules", ".npmrc"].includes(basename(file)),
-    });
+    mkdirSync(source, { recursive: true });
+    for (const file of ["package.json", "README.md", "LICENSE", "NOTICE.md", "dist"]) {
+      cpSync(join(root, "packages", part, file), join(source, file), { recursive: true });
+    }
+    // Tar headers include file modes. Normalize only these public copies so
+    // a different checkout umask cannot change the integrity on a retry.
+    for (const entry of readdirSync(source, { recursive: true, withFileTypes: true })) {
+      if (entry.isDirectory()) continue;
+      if (!entry.isFile()) throw new Error("Expected an ordinary package file");
+      chmodSync(join(entry.parentPath, entry.name), 0o644);
+    }
     const path = join(source, "package.json");
     const manifest = JSON.parse(readFileSync(path, "utf8"));
     const config = manifest.publishConfig;
@@ -117,7 +132,7 @@ export function packPair(root, version) {
     const targets = Object.values(manifest.exports).flatMap((entry) =>
       typeof entry === "string" ? [entry] : Object.values(entry),
     );
-    for (const target of ["LICENSE", "NOTICE.md", ...targets]) {
+    for (const target of ["README.md", "LICENSE", "NOTICE.md", ...targets]) {
       if (!files.has(target.replace(/^\.\//, ""))) throw new Error(`Missing ${target} in ${name}`);
     }
     const tarball = join(dir, pack.filename);
