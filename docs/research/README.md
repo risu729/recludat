@@ -231,6 +231,56 @@ data, checking that the AI receives no plaintext. Include destination
 changes, approval reuse, concurrent edits, site-only success, interrupted
 connections, duplicate creation, revocation, history and unknown fields.
 
+### Vaultwarden personal item updates
+
+On December 21 JST we exercised 1.37.5 with SQLite and one synthetic
+personal account in an offline container. The
+[repeatable checks](../../tests/vaultwarden.test.mjs) read back persisted
+state through a fresh sync. They cover two failure modes.
+
+- Replacing a password and a Hidden field with one explicit history entry
+  left exactly that entry. Omitting history on a subsequent notes edit
+  cleared it. A client may construct history itself. This test measures
+  server storage only.
+- Moving and archiving advanced the account revision but left the item
+  revision unchanged. A notes edit from the original copy passed the
+  revision check and undid both changes. Moving a valid ID followed by an
+  unknown ID returned 400 after moving the first item. Trashing and
+  restoring that archived item preserved its folder and archive date.
+  The separate [browser test](../../tests/owner-connection.test.mjs)
+  simulates an archive with an unchanged item revision. The first pinned
+  read fails, active and archived searches reflect the change, and
+  restoring the prior bytes does not revive the old snapshot.
+
+Additional one-off probes with the same pinned server found that identical
+creates made duplicate items and folders. A partial update without a folder
+cleared the assignment. Repeating archive or trash changed its timestamp.
+A full replacement preserved seven supplied history entries in order, and
+omitting them cleared all seven. An append preserved the earlier fields
+when the client supplied the complete current record.
+
+For a separate concurrency probe, two logical clients shared a session
+and started with the same item. One edited notes. After confirming
+that edit by sync, the other submitted a
+name change from the old copy with its old revision. The differences below
+are between the server revisions of the base and first edit. We timed the
+first edit relative to creation. Waiting after the edit would not change
+this difference.
+
+| Difference in server revisions | Stale full update | Result on sync |
+| --- | --- | --- |
+| 129 ms and 1,388 ms | 200 | The earlier notes edit was lost |
+| 2,489 ms | 400 | The earlier notes edit survived |
+| Missing or malformed revision | 200 | The newer state could be overwritten |
+
+The
+[server check](https://github.com/dani-garcia/vaultwarden/blob/6ed6921cc2b0e03b4d74189574d2a5e71c512e97/src/api/core/ciphers.rs#L454-L467)
+rejects a difference of more than one **whole** second. The timed probes are
+observations outside CI. A fresh read narrows the race without closing it,
+including for an append implemented as full replacement. These tests do not
+establish hosted Bitwarden behavior, retention or client-side history rules. No
+write operation is exposed through MCP.
+
 ## History
 
 The

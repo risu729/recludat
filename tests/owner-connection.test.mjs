@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:https";
+import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
@@ -176,6 +177,7 @@ function cloud(base) {
       );
       ops.push("sync");
       const value = structuredClone(raw.sync);
+      if (changed === "archive") value.ciphers[0].archivedDate = "2025-01-01T00:00:00.000Z";
       if (changed === "empty") value.ciphers = [];
       if (changed === "tamper") value.ciphers[0].data = "a";
       if (changed === "offline") return new Response(null, { status: 503 });
@@ -285,7 +287,7 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
       headers: { ...apiHeaders, origin: base },
       body: JSON.stringify(message),
     });
-  const search = () => client.callTool({ name: "search_items", arguments: {} });
+  const search = (args = {}) => client.callTool({ name: "search_items", arguments: args });
   let browser;
   listener.on("request", async (req, reply) => {
     try {
@@ -397,13 +399,33 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
     assert.ok(!result.isError);
     const data = JSON.parse(result.content[0].text);
     assert.ok(data.items.length > 0);
-    for (const [name, args] of [
-      ["get_item", { id: data.items[0].id, snapshot: data.snapshot }],
-      ["list_folders", { snapshot: data.snapshot }],
-    ]) {
-      const reply = await client.callTool({ name, arguments: args });
-      assert.ok(!reply.isError);
-    }
+    const itemAt = (snapshot) =>
+      client.callTool({ name: "get_item", arguments: { id: data.items[0].id, snapshot } });
+    assert.ok(!(await itemAt(data.snapshot)).isError);
+    const folders = await client.callTool({
+      name: "list_folders",
+      arguments: { snapshot: data.snapshot },
+    });
+    assert.ok(!folders.isError);
+    // Vaultwarden can change membership without changing the item revision.
+    // All subsequent reads must observe that change, even the first pinned one.
+    change("archive");
+    assert.equal((await itemAt(data.snapshot)).isError, true);
+    const active = JSON.parse((await search()).content[0].text);
+    assert.equal(active.items.length, 0);
+    assert.ok(active.snapshot !== data.snapshot);
+    const archived = JSON.parse(
+      (await search({ state: "archived", snapshot: active.snapshot })).content[0].text,
+    );
+    assert.ok(isDeepStrictEqual(archived.items, [{ ...data.items[0], state: "archived" }]));
+    const detail = await itemAt(archived.snapshot);
+    assert.ok(!detail.isError && JSON.parse(detail.content[0].text).item.archived === true);
+    change(false);
+    assert.equal((await itemAt(data.snapshot)).isError, true);
+    const restored = JSON.parse((await search()).content[0].text);
+    assert.ok(isDeepStrictEqual(restored.items, data.items));
+    assert.ok(restored.snapshot !== data.snapshot && restored.snapshot !== active.snapshot);
+    assert.ok(!(await itemAt(restored.snapshot)).isError);
     change("empty");
     const gone = JSON.parse((await search()).content[0].text);
     assert.ok(gone.items.length === 0 && gone.snapshot !== data.snapshot);

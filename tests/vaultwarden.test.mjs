@@ -100,16 +100,15 @@ function start(domain = baseUrl) {
         "-i",
         id,
         "curl",
+        "-q",
         "--config",
         "-",
         "--silent",
         "--max-time",
         "20",
-        "--retry",
-        "10",
-        "--retry-connrefused",
-        "--retry-delay",
-        "1",
+        ...(method === "GET" && path === "/alive"
+          ? ["--retry", "10", "--retry-connrefused", "--retry-delay", "1"]
+          : []),
         "--request",
         method,
         "--include",
@@ -173,6 +172,8 @@ function mapAccount(token, sync) {
 }
 
 async function seed(send) {
+  // Only the unauthenticated readiness probe may retry.
+  send("/alive");
   const fixture = rawFixture("uri-totp");
   const known = await localAccount(prepare(fixture), nodeSdk);
   const key = Uint8Array.fromBase64(known.material.userKey);
@@ -237,6 +238,107 @@ async function seed(send) {
   const created = send("/api/ciphers", input, token.access_token);
   return { token, input, created };
 }
+
+async function personalItem(t) {
+  const server = start();
+  t.after(server.stop);
+  const { token, input, created } = await seed(server.send);
+  const call = (path, body, method) => server.send(path, body, token.access_token, method);
+  const target = "/api/ciphers/" + created.id;
+  const read = () => call("/api/sync").ciphers.find((item) => item.id === created.id);
+  const put = (path, body) => call(path, body, "PUT");
+  return { input, target, read, call, put };
+}
+
+test("Vaultwarden preserves only the history supplied with a full replacement", async (t) => {
+  const { input, target, read, put } = await personalItem(t);
+  const original = read();
+  assert.ok(
+    original.login.password &&
+      new Set([input.name, original.login.password, legacyUsername]).size === 3,
+  );
+  const previous = { password: input.name, lastUsedDate: "2024-01-30T17:55:36.150000Z" };
+  const fields = [{ type: 1, name: input.name, value: legacyUsername, linkedId: null }];
+  const stored = { ...input, fields, passwordHistory: [previous] };
+  put(target, { ...stored, lastKnownRevisionDate: original.revisionDate });
+  const before = read();
+  assert.ok(before.fields[0].value === legacyUsername && before.passwordHistory.length === 1);
+
+  // Exercise server persistence only. An official client can build its own history.
+  const change = {
+    ...stored,
+    fields: [{ ...fields[0], value: input.name }],
+    login: { ...input.login, password: legacyUsername },
+  };
+  put(target, { ...change, lastKnownRevisionDate: before.revisionDate });
+  const updated = read();
+  assert.ok(updated.login.password === legacyUsername && updated.fields[0].value === input.name);
+  assert.ok(
+    updated.passwordHistory.length === 1 &&
+      updated.passwordHistory[0].password === previous.password &&
+      updated.passwordHistory[0].lastUsedDate === previous.lastUsedDate,
+  );
+  const notesEdit = { ...change, notes: input.name, lastKnownRevisionDate: updated.revisionDate };
+  delete notesEdit.passwordHistory;
+  put(target, notesEdit);
+  const after = read();
+  assert.ok(after.notes === input.name && after.passwordHistory.length === 0);
+});
+
+test("Vaultwarden moves and archives can be lost despite a matching item revision", async (t) => {
+  const { input, target, read, call, put } = await personalItem(t);
+  const { id: folderId } = call("/api/folders", { name: input.name });
+  const before = read();
+  const ids = [before.id];
+  const revision = call("/api/accounts/revision-date");
+  put("/api/ciphers/move", { ids, folderId });
+  const moved = read();
+  assert.ok(moved.folderId === folderId && moved.revisionDate === before.revisionDate);
+  const movedRevision = call("/api/accounts/revision-date");
+  assert.ok(movedRevision > revision);
+  put(target + "/archive");
+  const archived = read();
+  assert.ok(
+    archived.archivedDate &&
+      archived.folderId === folderId &&
+      archived.revisionDate === before.revisionDate,
+  );
+  assert.ok(call("/api/accounts/revision-date") > movedRevision);
+
+  put(target, {
+    ...input,
+    folderId: before.folderId,
+    archivedDate: before.archivedDate,
+    notes: input.name,
+    lastKnownRevisionDate: before.revisionDate,
+  });
+  const after = read();
+  assert.ok(after.notes === input.name && !after.folderId && !after.archivedDate);
+
+  // An error is not evidence that every member of a batch was left alone.
+  assert.throws(
+    () => put("/api/ciphers/move", { ids: [before.id, randomUUID()], folderId }),
+    /returned 400$/u,
+  );
+  assert.ok(read().folderId === folderId);
+  put(target + "/archive");
+  const archiveDate = read().archivedDate;
+  put(target + "/delete");
+  const trashed = read();
+  assert.ok(
+    archiveDate &&
+      trashed.deletedDate &&
+      trashed.archivedDate === archiveDate &&
+      trashed.folderId === folderId,
+  );
+  put(target + "/restore");
+  const restored = read();
+  assert.ok(
+    !restored.deletedDate &&
+      restored.archivedDate === archiveDate &&
+      restored.folderId === folderId,
+  );
+});
 
 test("The owner browser enrolls a pinned Vaultwarden session and Sync refreshes it", async (t) => {
   const server = start(vaultwardenOrigin);
