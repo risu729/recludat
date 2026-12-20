@@ -1,0 +1,275 @@
+import * as v from "valibot";
+import { check } from "../wire.mjs";
+
+const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
+const snapshot = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+const inputPage = {
+  offset: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9999))),
+  snapshot: v.optional(snapshot),
+};
+export const inputs = {
+  search_items: v.strictObject({
+    query: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(256))),
+    folderId: v.optional(v.nullable(uuid)),
+    state: v.optional(v.picklist(["active", "archived", "trash", "all"])),
+    kind: v.optional(v.picklist(["login", "note", "card", "identity"])),
+    ...inputPage,
+  }),
+  get_item: v.strictObject({
+    id: uuid,
+    snapshot: v.optional(snapshot),
+    totp: v.optional(v.boolean()),
+  }),
+  list_folders: v.strictObject(inputPage),
+};
+
+// Validate the private service reply as strictly as the request. A new SDK
+// property cannot silently become an MCP result or influence search.
+const text = v.pipe(v.string(), v.maxLength(100000));
+const optionalText = v.nullable(text);
+const common = {
+  id: uuid,
+  name: text,
+  type: v.picklist([1, 2, 3, 4]),
+  folderId: v.nullable(uuid),
+  organizationId: v.nullable(uuid),
+  collectionIds: v.array(uuid),
+  favorite: v.boolean(),
+  revisionDate: text,
+  archived: v.boolean(),
+  deleted: v.boolean(),
+  username: optionalText,
+  uris: v.array(text),
+  hasTotp: v.boolean(),
+};
+const row = v.strictObject(common);
+const folder = v.strictObject({ id: uuid, name: text, revisionDate: text });
+const field = v.variant("type", [
+  v.strictObject({ type: v.literal("text"), name: optionalText, value: optionalText }),
+  v.strictObject({
+    type: v.literal("boolean"),
+    name: optionalText,
+    value: v.nullable(v.boolean()),
+  }),
+  v.strictObject({
+    type: v.literal("linked"),
+    name: optionalText,
+    value: optionalText,
+    linkedId: v.picklist([
+      100, 300, 301, 302, 304, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413,
+      414, 415, 416, 417, 418,
+    ]),
+  }),
+]);
+const card = v.strictObject({
+  cardholderName: optionalText,
+  brand: optionalText,
+  expMonth: optionalText,
+  expYear: optionalText,
+});
+const identity = v.strictObject({
+  title: optionalText,
+  firstName: optionalText,
+  middleName: optionalText,
+  lastName: optionalText,
+  address1: optionalText,
+  address2: optionalText,
+  address3: optionalText,
+  city: optionalText,
+  state: optionalText,
+  postalCode: optionalText,
+  country: optionalText,
+  company: optionalText,
+  email: optionalText,
+  phone: optionalText,
+  ssn: optionalText,
+  username: optionalText,
+  passportNumber: optionalText,
+  licenseNumber: optionalText,
+});
+const passkey = v.strictObject({
+  rpId: text,
+  rpName: optionalText,
+  userName: optionalText,
+  userDisplayName: optionalText,
+  creationDate: text,
+});
+const code = v.strictObject({
+  value: v.pipe(v.string(), v.regex(/^[0-9]{6,10}$/)),
+  period: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(86400)),
+  validUntilMs: v.pipe(v.number(), v.safeInteger()),
+});
+const unsupportedCount = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(10_000));
+const detail = v.strictObject({
+  snapshot,
+  unsupportedCount,
+  item: v.strictObject({
+    ...common,
+    notes: optionalText,
+    fields: v.array(field),
+    card: v.nullable(card),
+    identity: v.nullable(identity),
+    passkeys: v.array(passkey),
+    totp: v.nullable(code),
+  }),
+});
+function page(schema) {
+  return v.strictObject({
+    snapshot,
+    unsupportedCount,
+    offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    total: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(10000)),
+    items: v.pipe(v.array(schema), v.maxLength(64)),
+  });
+}
+const folderPage = page(folder);
+const itemPage = page(row);
+const kinds = ["login", "note", "card", "identity"];
+
+function domains(uris) {
+  const hosts = new Set();
+  for (const uri of uris) {
+    if (!URL.canParse(uri)) continue;
+    const url = new URL(uri);
+    if (url.protocol === "https:" || url.protocol === "http:") hosts.add(url.hostname);
+  }
+  return [...hosts];
+}
+
+function summarize(item) {
+  const { id, name, folderId, favorite, revisionDate, username, hasTotp } = item;
+  return {
+    id,
+    name,
+    folderId,
+    favorite,
+    revisionDate,
+    username,
+    hasTotp,
+    kind: kinds[item.type - 1],
+    state: item.deleted ? "trash" : item.archived ? "archived" : "active",
+    hosts: domains(item.uris),
+  };
+}
+function matches(item, input) {
+  if (input.state !== "all" && item.state !== (input.state ?? "active")) return false;
+  if (input.kind !== undefined && input.kind !== item.kind) return false;
+  if (input.folderId !== undefined && input.folderId !== item.folderId) return false;
+  if (!input.query) return true;
+  const term = input.query.normalize("NFKC").toLowerCase();
+  return [item.name, item.username, ...item.hosts].some((value) =>
+    value?.normalize("NFKC").toLowerCase().includes(term),
+  );
+}
+function assertDetails(item, input, now) {
+  check(item.id === input.id);
+  if (item.type !== 3) check(item.card === null);
+  if (item.type !== 4) check(item.identity === null);
+  if (item.type !== 1)
+    check(!item.hasTotp && item.username === null && !item.uris.length && !item.passkeys.length);
+  for (const f of item.fields) {
+    if (f.type === "linked") check(Math.floor(f.linkedId / 100) === item.type);
+  }
+  if (item.totp !== null) {
+    const { period, validUntilMs } = item.totp;
+    check(input.totp === true && item.hasTotp && !item.archived && !item.deleted);
+    check(validUntilMs > now && validUntilMs - now <= period * 1000);
+  }
+}
+
+// The mapper cannot report items that the server omitted from /sync.
+// Report received-envelope coverage even on empty or singleton results.
+function coverage(count, last = true) {
+  return {
+    coverage: "received-envelope",
+    unsupportedCount: count,
+    complete: count === 0 && last,
+  };
+}
+
+function otpUri(text, url) {
+  return (
+    ["otpauth:", "otpauth-migration:", "steam:"].includes(url?.protocol) ||
+    /^(?:otpauth(?:-migration)?|steam):/iu.test(text.replace(/^[\s\p{Cc}]+/u, ""))
+  );
+}
+
+function visibleField(field) {
+  const { value } = field;
+  if (typeof value !== "string") return true;
+  const normalized = value.replace(/^[\s\p{Cc}]+/u, "");
+  const url = URL.parse(normalized);
+  if (otpUri(normalized, url) || url?.username || url?.password) return false;
+  // A scheme-relative or malformed authority can contain credentials even
+  // when it cannot be parsed as a standalone URL.
+  return url !== null || !/^(?:[a-z][a-z0-9+.-]*:)?\/\/[^/?#]*@/iu.test(normalized);
+}
+
+function visibleUri(raw) {
+  // WHATWG parsing normalizes scheme case and leading ASCII controls.
+  // Omit opaque, invalid or OTP URIs. Strip userinfo without dropping
+  // ordinary query parameters or fragments.
+  const url = URL.parse(raw);
+  if (!url?.hostname || otpUri(raw, url)) return [];
+  if (!url.username && !url.password) return [raw];
+  url.username = "";
+  url.password = "";
+  return [url.href];
+}
+
+export async function readTool(name, args, source, now = Date.now) {
+  check(Object.hasOwn(inputs, name));
+  const input = v.parse(inputs[name], args);
+  const expected = input.snapshot ?? null;
+  if (name === "get_item") {
+    const {
+      snapshot: stamp,
+      item,
+      unsupportedCount: count,
+    } = v.parse(
+      detail,
+      await source.read({
+        op: "item",
+        id: input.id,
+        snapshot: expected,
+        totp: input.totp === true,
+      }),
+    );
+    check(count < 10_000 && (!expected || stamp === expected));
+    assertDetails(item, input, now());
+    return {
+      snapshot: stamp,
+      ...coverage(count),
+      item: {
+        ...item,
+        uris: item.uris.flatMap(visibleUri),
+        fields: item.fields.filter(visibleField),
+        kind: kinds[item.type - 1],
+      },
+    };
+  }
+  const offset = input.offset ?? 0;
+  check(offset === 0 || expected !== null);
+  const folders = name === "list_folders";
+  const p = v.parse(
+    folders ? folderPage : itemPage,
+    await source.read({
+      op: folders ? "folders" : "items",
+      offset,
+      snapshot: expected,
+    }),
+  );
+  check(p.offset === offset && (!expected || p.snapshot === expected));
+  check(folders || p.total + p.unsupportedCount <= 10_000);
+  check((p.total === 0 && offset === 0) || offset < p.total);
+  check(p.items.length === Math.min(64, p.total - offset));
+  check(new Set(p.items.map((x) => x.id)).size === p.items.length);
+  const rows = folders ? p.items : p.items.map(summarize).filter((item) => matches(item, input));
+  const next = offset + p.items.length;
+  return {
+    snapshot: p.snapshot,
+    ...coverage(p.unsupportedCount, next === p.total),
+    nextOffset: next < p.total ? next : null,
+    ...(folders ? { folders: rows } : { items: rows }),
+  };
+}

@@ -8,7 +8,11 @@ export default defineConfig({
     compatibilityDate: "2026-12-17",
     workersDev: false,
     previewUrls: false,
-    exports: { Refresh: exports.worker() },
+    exports: {
+      Refresh: exports.worker(),
+      Enrollment: exports.worker(),
+      SyncState: exports.durableObject({ storage: "sqlite" }),
+    },
     env: { INGEST: bindings.worker({ worker: "recludat-vault", exportName: "SyncIngress" }) },
   },
 });

@@ -20,6 +20,10 @@ import { localAccount, localCandidates, localValue } from "./local.mjs";
 import { restore } from "./setup.mjs";
 import { createClient } from "../client/connection.mjs";
 import { makeBackend, setupSnapshot, password, unavailable } from "./managed.mjs";
+import {
+  checkVaultwardenEnrollment,
+  vaultwardenOrigin,
+} from "./enrollment-provider-vaultwarden.mjs";
 import { isTotpSeed } from "pateat/packages/bitwarden/src/totp";
 
 // renovate: datasource=docker depName=vaultwarden/server
@@ -43,7 +47,7 @@ function docker(args, input) {
   }
 }
 
-function start() {
+function start(domain = baseUrl) {
   const id = docker([
     "run",
     "--detach",
@@ -57,7 +61,7 @@ function start() {
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
     "--env",
-    "DOMAIN=" + baseUrl,
+    "DOMAIN=" + domain,
     "--env",
     "ROCKET_ADDRESS=127.0.0.1",
     "--env",
@@ -71,19 +75,24 @@ function start() {
     image,
   ]).trim();
   assert.match(id, /^[0-9a-f]{64}$/u);
-  const send = (path, payload, token, method = payload ? "POST" : "GET") => {
-    const form = payload instanceof URLSearchParams;
-    const body = form ? payload.toString() : JSON.stringify(payload);
-    const config = [
-      'header = "Accept: application/json"',
-      'header = "Bitwarden-Client-Version: 2026.10.1"',
-      'header = "Bitwarden-Client-Name: browser"',
-      "header = " +
-        JSON.stringify(
-          "Content-Type: " + (form ? "application/x-www-form-urlencoded" : "application/json"),
-        ),
-    ];
-    if (token) config.push("header = " + JSON.stringify("Authorization: Bearer " + token));
+  const request = (path, { method, headers, body }) => {
+    const config = [];
+    for (const [name, value] of new Headers(headers)) {
+      if (
+        [
+          "accept",
+          "content-type",
+          "authorization",
+          "origin",
+          "device-type",
+          "bitwarden-client-version",
+          "bitwarden-client-name",
+          "access-control-request-method",
+          "access-control-request-headers",
+        ].includes(name)
+      )
+        config.push("header = " + JSON.stringify(name + ": " + value));
+    }
     if (body) config.push("data-binary = " + JSON.stringify(body));
     const result = docker(
       [
@@ -103,16 +112,42 @@ function start() {
         "1",
         "--request",
         method,
-        "--write-out",
-        "\\n%{response_code}",
+        "--include",
         baseUrl + path,
       ],
       config.join("\n") + "\n",
     );
-    const code = Number(result.slice(-3));
+    const split = result.indexOf("\r\n\r\n");
+    if (split < 0) throw new Error("Missing server headers");
+    const [statusLine, ...lines] = result.slice(0, split).split("\r\n");
+    const responseHeaders = {};
+    for (const line of lines) {
+      const colon = line.indexOf(":");
+      const name = line.slice(0, colon).toLowerCase();
+      if (name === "content-type" || name.startsWith("access-control-"))
+        responseHeaders[name] = line.slice(colon + 1).trim();
+    }
+    return {
+      status: Number(statusLine.split(" ")[1]),
+      headers: responseHeaders,
+      body: result.slice(split + 4),
+    };
+  };
+  const send = (path, payload, token, method = payload ? "POST" : "GET") => {
+    const form = payload instanceof URLSearchParams;
+    const { status: code, body: raw } = request(path, {
+      method,
+      headers: {
+        Accept: "application/json",
+        "Bitwarden-Client-Version": "2026.10.1",
+        "Bitwarden-Client-Name": "browser",
+        "Content-Type": form ? "application/x-www-form-urlencoded" : "application/json",
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+      },
+      body: form ? payload.toString() : JSON.stringify(payload),
+    });
     if (code < 200 || code >= 300)
       throw new Error(method + " " + path.split("/").slice(0, 4).join("/") + " returned " + code);
-    const raw = result.slice(0, -4);
     if (!raw) return null;
     try {
       return JSON.parse(raw);
@@ -120,7 +155,7 @@ function start() {
       throw new Error("Expected a JSON response");
     }
   };
-  return { send, stop: () => docker(["stop", "--time=2", id]) };
+  return { send, request, stop: () => docker(["stop", "--time=2", id]) };
 }
 
 function mapAccount(token, sync) {
@@ -137,10 +172,7 @@ function mapAccount(token, sync) {
   return parsed.data;
 }
 
-test("Vaultwarden accepts synthetic creation, encrypted update and a new managed selection", async (t) => {
-  const server = start();
-  t.after(server.stop);
-  const { send } = server;
+async function seed(send) {
   const fixture = rawFixture("uri-totp");
   const known = await localAccount(prepare(fixture), nodeSdk);
   const key = Uint8Array.fromBase64(known.material.userKey);
@@ -203,6 +235,25 @@ test("Vaultwarden accepts synthetic creation, encrypted update and a new managed
     reprompt: 0,
   };
   const created = send("/api/ciphers", input, token.access_token);
+  return { token, input, created };
+}
+
+test("The owner browser enrolls a pinned Vaultwarden session and Sync refreshes it", async (t) => {
+  const server = start(vaultwardenOrigin);
+  t.after(server.stop);
+  const { created } = await seed(server.send);
+  await checkVaultwardenEnrollment(server.request, {
+    email,
+    password: v1Password,
+    itemId: created.id,
+  });
+});
+
+test("Vaultwarden accepts synthetic creation, encrypted update and a new managed selection", async (t) => {
+  const server = start();
+  t.after(server.stop);
+  const { send } = server;
+  const { token, input, created } = await seed(send);
   const data = mapAccount(token, send("/api/sync", undefined, token.access_token));
   assert.equal(data.ciphers.length, 1);
   const local = await localAccount(data, nodeSdk);

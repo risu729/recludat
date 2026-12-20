@@ -9,6 +9,7 @@ export async function bundle(source, name, platform = "neutral") {
     outfile: `.build/${name}.mjs`,
     target: "es2024",
     platform,
+    ...(name === "mcp" ? { conditions: ["workerd"] } : {}),
     mainFields: ["module", "main"],
     format: "esm",
     bundle: true,
@@ -38,7 +39,9 @@ export async function bundle(source, name, platform = "neutral") {
     external: [
       "cloudflare:workers",
       "*.wasm",
-      ...(platform === "node" ? ["@bitwarden/sdk-internal/*", "miniflare", "playwright"] : []),
+      ...(platform === "node"
+        ? ["@bitwarden/sdk-internal/*", "@modelcontextprotocol/*", "miniflare", "playwright"]
+        : []),
     ],
   });
   return [

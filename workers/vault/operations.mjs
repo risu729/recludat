@@ -5,7 +5,7 @@ import { cipherFieldEvidence } from "pateat/apps/extension/src/connections/field
 // CONTROL is a private, independent enrollment and revocation authority. This
 // release exercises its contract with an isolated test double only. Missing
 // bindings, incomplete publications and ambiguous freshness all deny access.
-function validate(record, connectionId) {
+export function validateRecord(record, connectionId) {
   check(record.active === true && record.connectionId === connectionId);
   check(record.enrollment.metadata.connectionId === connectionId);
   check(record.userId === record.enrollment.metadata.userId);
@@ -13,7 +13,7 @@ function validate(record, connectionId) {
   stampOf(record);
   check(typeof record.digest === "string" && /^[a-f0-9]{64}$/u.test(record.digest));
 }
-async function open(openSnapshot, record, ciphertext, selection) {
+export async function openVerified(openSnapshot, record, ciphertext, selection) {
   check((await fingerprint(ciphertext)) === record.digest);
   const data = parse(ciphertext, 16 * 1024 * 1024);
   const provider = await openProvider(openSnapshot, data, record.enrollment, selection);
@@ -25,9 +25,9 @@ async function open(openSnapshot, record, ciphertext, selection) {
 export async function publish(control, openSnapshot, connectionId, stamp, ciphertext) {
   identifier(connectionId);
   const pending = await control.pending(connectionId);
-  validate(pending, connectionId);
+  validateRecord(pending, connectionId);
   sameStamp(stamp, pending);
-  const { provider } = await open(openSnapshot, pending, ciphertext);
+  const { provider } = await openVerified(openSnapshot, pending, ciphertext);
   provider.close();
   return (await control.commit(connectionId, stamp, pending.digest, ciphertext)) === true;
 }
@@ -94,11 +94,11 @@ export async function exchange(control, openSnapshot, raw, assertion, clock = Da
   const { request, input } = parseRequest(raw, assertion);
   const { v, id, connectionId, userId, action } = request;
   const record = await control.current(connectionId);
-  validate(record, connectionId);
+  validateRecord(record, connectionId);
   check(record.userId === userId);
   const stamp = stampOf(record);
   if (action.op !== "catalog" || action.offset !== 0) sameStamp(request.stamp, record);
-  const { provider, data } = await open(openSnapshot, record, record.ciphertext, action);
+  const { provider, data } = await openVerified(openSnapshot, record, record.ciphertext, action);
   try {
     const binding = { connectionId, userId, snapshotId: record.snapshotId };
     const result = await handle(provider, data, action, input, binding, clock);

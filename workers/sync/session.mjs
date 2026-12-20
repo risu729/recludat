@@ -1,0 +1,293 @@
+// Provider traffic belongs to Sync alone. AccountStore protects the small
+// state transitions below. No snapshot, grant verifier or OTP is persisted.
+import { same, tokenClaims } from "pateat/packages/bitwarden/src/account-response";
+import { admitRelayRequest, relayProvider } from "../../enrollment/provider-relay.mjs";
+import { prepareAccount, sessionTokens } from "../../enrollment/provider-session.mjs";
+import { admitProviderSession, refreshProvider } from "../../enrollment/provider-sync.mjs";
+import { unseal } from "../protection.mjs";
+import { sealResponse } from "../response-packet.mjs";
+import { binding, connectionId, generation, live } from "../ticket.mjs";
+import { check, exact, fingerprint } from "../wire.mjs";
+
+async function guarded(run) {
+  try {
+    return await run();
+  } catch {
+    throw new Error("unavailable");
+  }
+}
+
+function profile(ticket) {
+  return {
+    connectionId,
+    environment: { kind: "cloud", region: ticket.server === "cloud-us" ? "us" : "eu" },
+  };
+}
+
+async function pending(store, id) {
+  const prior = await store.load();
+  check(prior.phase === "pending" && prior.id === id && prior.value.privateKey);
+  live(prior.value.ticket, id);
+  return prior;
+}
+
+function validateStep(flow, request) {
+  if (flow.step === "prelogin") {
+    check(request.op === "prelogin");
+    return;
+  }
+  if (flow.step === "sync") {
+    check(request.op === "sync");
+    return;
+  }
+  check(["password", "mfa", "new-device"].includes(flow.step));
+  check(flow.email === request.email);
+  if (flow.deviceIdentifier) check(flow.deviceIdentifier === request.deviceIdentifier);
+  if (request.op === "send-email") {
+    check(flow.step === "mfa" && flow.providers.includes(1) && !flow.emailSent);
+    return;
+  }
+  check(request.op === "password");
+  check(Boolean(request.newDeviceOtp) === Boolean(flow.needsDevice));
+  check(Boolean(request.twoFactor) === Boolean(flow.providers));
+  if (flow.providers) {
+    check(flow.providers.includes(request.twoFactor.provider));
+    if (flow.provider !== undefined) check(request.twoFactor.provider === flow.provider);
+  }
+}
+
+async function accepted(ticket, request, outcome) {
+  const { email, deviceIdentifier } = request;
+  const tokens = sessionTokens(
+    outcome.tokens,
+    {
+      profile: profile(ticket),
+      email,
+      deviceIdentifier,
+      clientId: "web",
+    },
+    Date.now(),
+  );
+  check(tokens.refreshToken);
+  // Sync has no need to retain the grant's tokens until the owner stages
+  // the unlocked account. Legacy sync still needs its numeric KDF settings.
+  const legacy = {};
+  for (const field of ["Kdf", "KdfIterations", "KdfMemory", "KdfParallelism"]) {
+    const value = outcome.encryptedAccount[field];
+    if (value != null) {
+      check(Number.isSafeInteger(value));
+      legacy[field] = value;
+    }
+  }
+  return {
+    step: "sync",
+    email,
+    deviceIdentifier,
+    legacy,
+    userId: tokenClaims(tokens.accessToken, 0).sub.toLowerCase(),
+    expiresAt: tokens.expiresAt,
+    access: await fingerprint(tokens.accessToken),
+    refresh: await fingerprint(tokens.refreshToken),
+  };
+}
+
+async function mapped(ticket, flow, request, sync) {
+  const { email, userId, deviceIdentifier, expiresAt, access, refresh, legacy } = flow;
+  const prepared = prepareAccount(
+    { profile: profile(ticket), email, userId },
+    {
+      kind: "authenticated",
+      tokens: { accessToken: request.accessToken, tokenType: "Bearer", expiresIn: 1 },
+      encryptedAccount: legacy,
+    },
+    sync,
+  );
+  const { accountVersion } = prepared.binding;
+  // Only the browser and Vault can verify V2's signed security version.
+  // Commit the possible digests here. Vault then verifies the staged one.
+  const digests = [await fingerprint(JSON.stringify(prepared))];
+  if (accountVersion === "v2")
+    digests.push(await fingerprint(JSON.stringify({ ...prepared, minimumSecurityVersion: 2 })));
+  return {
+    step: "stage",
+    email,
+    deviceIdentifier,
+    expiresAt,
+    access,
+    refresh,
+    userId,
+    accountVersion,
+    kdf: prepared.kdf,
+    digests,
+  };
+}
+
+async function advance(ticket, flow, request, result) {
+  if (request.op === "prelogin") return { step: "password", email: request.email };
+  if (request.op === "sync") return mapped(ticket, flow, request, result);
+  if (request.op === "send-email") {
+    check(result.kind === "sent");
+    return { ...flow, emailSent: true };
+  }
+  const { deviceIdentifier } = request;
+  if (result.kind === "mfa-required") {
+    check(!flow.providers && result.supportedProviders.length > 0);
+    return { ...flow, step: "mfa", deviceIdentifier, providers: result.supportedProviders };
+  }
+  if (result.kind === "new-device-verification-required") {
+    check(!flow.needsDevice && !result.invalidOtp);
+    return {
+      ...flow,
+      step: "new-device",
+      deviceIdentifier,
+      needsDevice: true,
+      ...(request.twoFactor ? { provider: request.twoFactor.provider } : {}),
+    };
+  }
+  check(result.kind === "authenticated");
+  return accepted(ticket, request, result);
+}
+
+export async function relay(store, id, index, payload) {
+  return guarded(async () => {
+    const prior = await pending(store, id);
+    const { ticket, privateKey, next = 0, flow = { step: "prelogin" } } = prior.value;
+    check(Number.isSafeInteger(index) && index >= 0 && index < 7 && index === next);
+    const packet = await unseal(privateKey, "sync", binding(ticket, "relay-" + index), payload);
+    exact(packet, ["request", "replyKey"]);
+    const request = admitRelayRequest(packet.request);
+    validateStep(flow, request);
+    if (request.op === "sync") {
+      check(
+        flow.expiresAt > Date.now() && (await fingerprint(request.accessToken)) === flow.access,
+      );
+    }
+    const context = binding(ticket, "response-" + index);
+    // Validate the recipient with the same closed codec before any side effect.
+    await sealResponse(packet.replyKey, context, null);
+
+    // The durable reservation discards the private key. If the attempt
+    // dies here or delivery fails, no actor can replay this provider call.
+    const claim = await store.swap(prior, "pending", { ticket, busy: true });
+    live(ticket, id);
+    const result = await relayProvider(request, {
+      server: ticket.server,
+      connectionId,
+      email: flow.email,
+      userId: flow.userId,
+      fetch: store.fetch,
+    });
+    const progress = await advance(ticket, flow, request, result);
+    const response = await sealResponse(packet.replyKey, context, result);
+    live(ticket, id);
+    await store.swap(claim, "pending", { ticket, privateKey, next: index + 1, flow: progress });
+    return response;
+  });
+}
+
+function webSession(input) {
+  const session = admitProviderSession(input);
+  check(session.profile.connectionId === connectionId);
+  check(tokenClaims(session.accessToken, 0).client_id === "web");
+  return session;
+}
+
+function validDigest(digest) {
+  check(typeof digest === "string" && /^[a-f0-9]{64}$/u.test(digest));
+}
+
+export async function stage(store, id, payload) {
+  return guarded(async () => {
+    const prior = await pending(store, id);
+    const { ticket, privateKey, flow } = prior.value;
+    check(flow.step === "stage");
+    const packet = await unseal(privateKey, "sync", binding(ticket, "stage"), payload);
+    exact(packet, ["session", "digest"]);
+    const { digest } = packet;
+    validDigest(digest);
+    const session = webSession(packet.session);
+    check(same(session.profile, profile(ticket)) && session.email === flow.email);
+    check(session.userId === flow.userId && session.deviceIdentifier === flow.deviceIdentifier);
+    check(session.accountVersion === flow.accountVersion && same(session.kdf, flow.kdf));
+    check(digest === flow.digests[session.minimumSecurityVersion - 1]);
+    check((await fingerprint(session.accessToken)) === flow.access);
+    check((await fingerprint(session.refreshToken)) === flow.refresh);
+    session.expiresAt = Math.min(session.expiresAt, flow.expiresAt);
+    check(session.expiresAt > Date.now());
+    live(ticket, id);
+    await store.swap(prior, "active", { digest, session, ready: true, readUntil: 0 });
+    return true;
+  });
+}
+
+async function active(store, id) {
+  generation(id);
+  const record = await store.load();
+  check(record.phase === "active" && record.id === id);
+  exact(record.value, ["digest", "session", "ready", "readUntil"]);
+  const { digest, session, ready, readUntil } = record.value;
+  validDigest(digest);
+  check(typeof ready === "boolean" && Number.isSafeInteger(readUntil) && readUntil >= 0);
+  webSession(session);
+  return record;
+}
+
+export async function confirm(store, id, digest) {
+  try {
+    const { value } = await active(store, id);
+    return value.ready && value.readUntil === 0 && value.digest === digest;
+  } catch {
+    return false;
+  }
+}
+
+export async function pull(store, id) {
+  return guarded(async () => {
+    const prior = await active(store, id);
+    const { digest, session, readUntil } = prior.value;
+    check(readUntil <= Date.now());
+    // A read-only claim can be taken over after a crash. Its old holder
+    // must win another CAS before refreshing credentials or publishing.
+    const reading = (session) => ({
+      digest,
+      session,
+      ready: false,
+      readUntil: Date.now() + 45_000,
+    });
+    let claim = await store.swap(prior, "active", reading(session));
+    const upstream = store.fetch ?? globalThis.fetch.bind(globalThis);
+    try {
+      const result = await refreshProvider(session, {
+        async fetch(url, init) {
+          if (init.method === "POST") {
+            // Remove the single-use credential before the grant leaves
+            // Sync. An ambiguous refresh can only end in re-enrollment.
+            claim = await store.swap(claim, "active", { digest, rotating: true });
+          }
+          check(!init.signal.aborted);
+          return upstream(url, init);
+        },
+        async onRotate(replacement) {
+          check(claim.value.rotating === true);
+          claim = await store.swap(claim, "active", reading(replacement));
+          return true;
+        },
+      });
+      const ciphertext = JSON.stringify(result.prepared);
+      // This digest confirms only what Sync just fetched. Vault independently
+      // binds the enrolled account and keys and verifies any new generation.
+      await store.swap(claim, "active", {
+        digest: await fingerprint(ciphertext),
+        session: result.session,
+        ready: true,
+        readUntil: 0,
+      });
+      return ciphertext;
+    } catch {
+      // Safe to try a fresh read again. Never restore a spent token, mark
+      // an unverified generation current, or undo another actor's revoke.
+      if (claim.value.session) await store.swap(claim, "active", { ...claim.value, readUntil: 0 });
+      throw new Error("unavailable");
+    }
+  });
+}

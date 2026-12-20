@@ -1,0 +1,444 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:https";
+import { chromium } from "playwright";
+import { Miniflare, Log, LogLevel } from "miniflare";
+import { generateKeyPair, exportJWK, SignJWT } from "jose";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
+import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
+import { output, text, service, fixture } from "./runtime.mjs";
+import { rawFixture } from "./fixtures.mjs";
+import { owner } from "../workers/mcp/enroll.mjs";
+import { serve } from "../workers/mcp/server.mjs";
+
+const host = "owner.example.test";
+const origin = "https://" + host;
+const conf = {
+  MCP_HOST: host,
+  ACCESS_ISSUER: "https://example-test.cloudflareaccess.com",
+  ACCESS_AUDIENCE: "tools-app",
+  ENROLL_AUDIENCE: "setup-app",
+  OWNER_SUBJECT: "owner",
+};
+const { privateKey, publicKey } = await generateKeyPair("RS256");
+const jwk = { ...(await exportJWK(publicKey)), kid: "fixture" };
+async function issue(aud, extra = {}) {
+  return await new SignJWT({
+    type: "app",
+    sub: conf.OWNER_SUBJECT,
+    aud,
+    iss: conf.ACCESS_ISSUER,
+    ...extra,
+  })
+    .setProtectedHeader({ alg: "RS256", kid: jwk.kid })
+    .setIssuedAt()
+    .setExpirationTime("10m")
+    .sign(privateKey);
+}
+const jwt = await issue([conf.ENROLL_AUDIENCE]);
+const tools = await issue([conf.ACCESS_AUDIENCE]);
+const apiHeaders = {
+  "content-type": "application/json",
+  "x-recludat-owner": "v1",
+  "sec-fetch-site": "same-origin",
+  origin,
+  "cf-access-jwt-assertion": jwt,
+};
+const endpoint = origin + "/enroll/api";
+test("Owner assets and state changes require a separate owner audience and same-origin requests", async () => {
+  const request = (path, token = jwt, overrides = {}) =>
+    new Request(origin + path, {
+      headers: { "cf-access-jwt-assertion": token },
+      ...overrides,
+    });
+  const status = async (req, extra = {}) => {
+    const response = await owner(req, { ...conf, ...extra }, () => async () => publicKey);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("x-frame-options"), "DENY");
+    assert.ok(!response.headers.has("access-control-allow-origin"));
+    return response.status;
+  };
+  for (const path of [
+    "/enroll",
+    "/enroll/",
+    "/enroll/style.css",
+    "/enroll/provider-worker.mjs",
+    "/enroll/index.mjs",
+    "/enroll/provider.wasm",
+    "/enroll/api",
+  ]) {
+    assert.equal(await status(request(path, tools)), 401);
+    assert.equal(await status(request(path, "")), 401);
+    assert.equal(await status(request(path), { ENROLL_AUDIENCE: conf.ACCESS_AUDIENCE }), 503);
+    assert.equal(
+      await status(request(path, await issue([conf.ACCESS_AUDIENCE, conf.ENROLL_AUDIENCE]))),
+      401,
+    );
+    assert.equal(
+      await status(request(path, await issue([conf.ENROLL_AUDIENCE], { sub: "different" }))),
+      403,
+    );
+  }
+  for (const path of [
+    "/",
+    "/enroll/index.html",
+    "/enroll//",
+    "/enroll?other",
+    "/enroll/%69ndex.mjs",
+    "/enroll%2Fapi",
+    "/enroll/other",
+    "/mcp",
+  ]) {
+    assert.equal(await status(request(path)), 404);
+  }
+  assert.equal(
+    (
+      await serve(
+        request("/mcp", jwt),
+        { ...conf, ACCESS_AUDIENCE: conf.ENROLL_AUDIENCE },
+        () => async () => publicKey,
+      )
+    ).status,
+    503,
+  );
+  const change = (headers, body = "{}") =>
+    new Request(endpoint, { method: "POST", body, headers: { ...apiHeaders, ...headers } });
+  for (const headers of [
+    { origin: "null" },
+    { origin: "https://other.example.test" },
+    { "sec-fetch-site": "same-site" },
+    { "sec-fetch-site": "cross-site" },
+    { "x-recludat-owner": "" },
+    { "content-type": "text/plain" },
+    { "content-encoding": "gzip" },
+  ]) {
+    assert.equal(await status(change(headers)), 403);
+  }
+  assert.equal(await status(request("/enroll/api")), 405);
+  for (const body of [
+    "",
+    "x".repeat(410000),
+    '{"op":"download"}',
+    '{"op":"state","role":"other"}',
+  ]) {
+    assert.equal(await status(change({}, body)), 409);
+  }
+});
+function protectedKey() {
+  return text(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url"));
+}
+
+const identity = "https://identity.bitwarden.eu";
+const api = "https://api.bitwarden.eu";
+function cloud(base) {
+  const ops = [];
+  const events = [];
+  const raw = rawFixture("v2");
+  let device;
+  let changed = false;
+  const provider = async (req) => {
+    try {
+      const body = await req.text();
+      assert.ok(!body.includes(v1Password));
+      assert.ok(req.headers.get("device-type") === "9" && !req.headers.get("cookie"));
+      if (req.url === identity + "/accounts/prelogin/password") {
+        ops.push("prelogin");
+        return Response.json({
+          kdfSettings: { kdfType: 1, iterations: 6, memory: 32, parallelism: 4 },
+          salt: "Synthetic",
+        });
+      }
+      if (req.url === identity + "/connect/token") {
+        ops.push("password");
+        const form = new URLSearchParams(body);
+        assert.ok(form.get("grant_type") === "password" && form.get("client_id") === "web");
+        if (!device) {
+          device = form.get("deviceIdentifier");
+          return Response.json(
+            { error: "invalid_grant", TwoFactorProviders: [0], TwoFactorProviders2: { 0: null } },
+            { status: 400 },
+          );
+        }
+        assert.ok(
+          device === form.get("deviceIdentifier") && form.get("twoFactorToken") === "123456",
+        );
+        raw.token.access_token = syntheticJwt({ iss: identity, client_id: "web", device });
+        return Response.json(raw.token);
+      }
+      assert.ok(
+        req.url === api + "/sync" &&
+          req.method === "GET" &&
+          req.headers.get("authorization") === "Bearer " + raw.token.access_token,
+      );
+      ops.push("sync");
+      const value = structuredClone(raw.sync);
+      if (changed === "empty") value.ciphers = [];
+      if (changed === "tamper") value.ciphers[0].data = "a";
+      if (changed === "offline") return new Response(null, { status: 503 });
+      return Response.json(value);
+    } catch {
+      events.push("unexpected provider request");
+      return new Response(null, { status: 400 });
+    }
+  };
+  const runtime = (handler) => ({ outboundService: { type: "fetcher", handler } });
+  const mf = new Miniflare({
+    log: new Log(LogLevel.ERROR),
+    cf: false,
+    unsafeInspectDurableObjects: true,
+    workers: [
+      output(
+        "mcp",
+        Object.fromEntries(
+          Object.entries({ ...conf, MCP_HOST: new URL(base).host }).map(([key, v]) => [
+            key,
+            text(v),
+          ]),
+        ),
+        "recludat-mcp",
+        runtime((req) => {
+          assert.ok(req.url === conf.ACCESS_ISSUER + "/cdn-cgi/access/certs");
+          return Response.json({ keys: [jwk] });
+        }),
+      ),
+      output("vault", { PROTECTION_KEY: protectedKey() }),
+      output("sync", { PROTECTION_KEY: protectedKey() }, "recludat-sync", runtime(provider)),
+      fixture("tester", "export default {fetch(){return new Response(null,{status:404})}}", {
+        GUEST: service("recludat-sync", "Enrollment"),
+        SNOOP: service("recludat-vault", "Enrollment"),
+        SOURCE: service("recludat-sync", "Refresh"),
+      }),
+    ],
+  });
+  const client = new Client({ name: "fixture", version: "1.0.0" });
+  const connect = () =>
+    client.connect(
+      new StreamableHTTPClientTransport(new URL("/mcp", base), {
+        fetch: async (input, options) => {
+          const req = new Request(input, options);
+          const headers = new Headers(req.headers);
+          headers.set("cf-access-jwt-assertion", tools);
+          return mf.dispatchFetch(req.url, {
+            method: req.method,
+            headers,
+            ...(req.body ? { body: await req.text() } : {}),
+          });
+        },
+      }),
+    );
+  return {
+    mf,
+    events,
+    ops,
+    client,
+    connect,
+    change(next) {
+      changed = next;
+    },
+  };
+}
+
+test("The packaged web page connects both protected stores, reads a fresh synthetic account, and revokes", async () => {
+  // Real HTTPS exercises browser-generated Origin and Fetch Metadata.
+  // The one-use test certificate never touches disk or the system trust store.
+  const pem = execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-noenc",
+      "-subj",
+      "/CN=" + host,
+      "-addext",
+      "subjectAltName=DNS:" + host,
+      "-days",
+      "1",
+      "-keyout",
+      "-",
+      "-out",
+      "-",
+    ],
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const cert = pem.subarray(pem.indexOf("-----BEGIN CERTIFICATE-----"));
+  const pin = createHash("sha256")
+    .update(new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" }))
+    .digest("base64");
+  const listener = createServer({ key: pem, cert });
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const base = origin + ":" + listener.address().port;
+  const { mf, events, ops, client, connect, change } = cloud(base);
+  const history = [];
+  let saved;
+  const submit = (message) =>
+    mf.dispatchFetch(base + "/enroll/api", {
+      method: "POST",
+      headers: { ...apiHeaders, origin: base },
+      body: JSON.stringify(message),
+    });
+  const search = () => client.callTool({ name: "search_items", arguments: {} });
+  let browser;
+  listener.on("request", async (req, reply) => {
+    try {
+      if (req.url === "/favicon.ico") return reply.writeHead(404).end();
+      const url = new URL(req.url, base);
+      assert.ok(
+        url.origin === base &&
+          req.headers.host === url.host &&
+          !url.search &&
+          url.pathname.startsWith("/enroll"),
+      );
+      const headers = new Headers(req.headers);
+      headers.set("cf-access-jwt-assertion", jwt);
+      const init = { method: req.method, headers };
+      let action;
+      if (req.method === "POST") {
+        assert.ok(url.pathname === "/enroll/api");
+        assert.ok(
+          headers.get("origin") === base && headers.get("sec-fetch-site") === "same-origin",
+        );
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        assert.ok(!raw.includes(v1Password) && !raw.includes(v1Email));
+        assert.ok(!/masterPasswordHash|deviceIdentifier|accessToken|userKey|twoFactor/u.test(raw));
+        const message = JSON.parse(raw);
+        action = message.op;
+        if (action === "finish") saved = message;
+        init.body = raw;
+      }
+      const res = await mf.dispatchFetch(url.href, init);
+      if (action) history.push([action, res.status]);
+      reply
+        .writeHead(res.status, Object.fromEntries(res.headers))
+        .end(Buffer.from(await res.arrayBuffer()));
+    } catch {
+      events.push("unexpected browser request");
+      reply.writeHead(500).end();
+    }
+  });
+  try {
+    const tester = await mf.getBindings("tester");
+    assert.equal(await tester.GUEST.status(), null);
+    assert.equal(await tester.SNOOP.status(), null);
+    assert.equal(await tester.SOURCE.pull(crypto.randomUUID()), null);
+    assert.equal((await mf.dispatchFetch(base + "/enroll/provider.wasm")).status, 401);
+    assert.equal((await mf.dispatchFetch(base + "/enroll/index.html")).status, 404);
+    await connect();
+    assert.equal((await search()).isError, true);
+    browser = await chromium.launch({
+      channel: "chromium",
+      args: [
+        "--host-resolver-rules=MAP " + host + " 127.0.0.1, MAP * ~NOTFOUND",
+        "--ignore-certificate-errors-spki-list=" + pin,
+        "--no-proxy-server",
+      ],
+    });
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    const page = await context.newPage();
+    page.on("pageerror", () => events.push("script error"));
+    page.setDefaultTimeout(10000);
+    const checkUi = async (selector) => {
+      try {
+        await page.locator(selector).waitFor({ state: "visible" });
+      } catch {
+        // Never include page contents, form data or authentication responses.
+        assert.fail(JSON.stringify({ selector, history, ops, events }));
+      }
+    };
+    await page.goto(base + "/enroll");
+    await checkUi("#setup");
+    await page.selectOption("#server", "cloud-eu");
+    await page.fill("#email", v1Email);
+    await page.fill("#password", v1Password);
+    await page.check("#consent");
+    await page.click("#enroll");
+    await checkUi("#challenge");
+    await page.fill("#code", "123456");
+    await page.click("#verify");
+    await checkUi("#connected");
+    assert.deepEqual(events, []);
+    assert.deepEqual(ops, ["prelogin", "password", "password", "sync", "sync"]);
+    assert.ok(history.every(([, status]) => status === 200));
+    assert.ok(saved);
+    assert.equal((await submit(saved)).status, 409);
+    // Read only structure/booleans from the synthetic SQLite rows. Evict
+    // both isolates so the next read must reopen independent protected state.
+    async function restart(empty = false) {
+      for (const [serviceName, objectName] of [
+        ["recludat-sync", "SyncState"],
+        ["recludat-vault", "VaultState"],
+      ]) {
+        const account = { name: "primary" };
+        const storage = await mf.unsafeGetDurableObjectStorage(serviceName, objectName, account);
+        const rows = await storage.exec(
+          "SELECT phase, length(protected) AS size, instr(protected, '{') AS plain FROM account",
+        );
+        assert.equal(rows.length, 1);
+        assert.ok(rows[0].plain === 0);
+        assert.ok(
+          empty
+            ? rows[0].phase === "empty" && rows[0].size === 0
+            : rows[0].phase === "active" && rows[0].size > 0,
+        );
+        await mf.unsafeEvictDurableObject(serviceName, objectName, account);
+      }
+    }
+    await restart();
+    const result = await search();
+    assert.ok(!result.isError);
+    const data = JSON.parse(result.content[0].text);
+    assert.ok(data.items.length > 0);
+    for (const [name, args] of [
+      ["get_item", { id: data.items[0].id, snapshot: data.snapshot }],
+      ["list_folders", { snapshot: data.snapshot }],
+    ]) {
+      const reply = await client.callTool({ name, arguments: args });
+      assert.ok(!reply.isError);
+    }
+    change("empty");
+    const gone = JSON.parse((await search()).content[0].text);
+    assert.ok(gone.items.length === 0 && gone.snapshot !== data.snapshot);
+    assert.equal(
+      (await client.callTool({ name: "list_folders", arguments: { snapshot: data.snapshot } }))
+        .isError,
+      true,
+    );
+    change(false);
+    const again = JSON.parse((await search()).content[0].text);
+    assert.ok(
+      again.items.length === data.items.length &&
+        again.snapshot !== data.snapshot &&
+        again.snapshot !== gone.snapshot,
+    );
+    change("offline");
+    assert.equal((await search()).isError, true);
+    change("tamper");
+    assert.equal((await search()).isError, true);
+    change(false);
+    assert.ok(!(await search()).isError);
+    await page.click("#revoke");
+    await page.click("#confirm");
+    await checkUi("#reconnect");
+    await restart(true);
+    const count = ops.length;
+    assert.equal((await submit(saved)).status, 409);
+    assert.equal((await search()).isError, true);
+    assert.equal(ops.length, count);
+    assert.deepEqual(events, []);
+  } finally {
+    listener.closeAllConnections();
+    listener.close();
+    await browser?.close();
+    await client.close();
+    await mf.dispose();
+  }
+});

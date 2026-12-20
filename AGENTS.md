@@ -13,6 +13,9 @@ Follow the [license scopes](LICENSING.md) and retain the reference pins.
 
 Use synthetic fixtures only. Keep master passwords, real accounts, tokens,
 decrypted vault data and trace payloads out of logs, issues and artifacts.
-Neither Worker has a public ingress. Deployment is restricted to main through
-the production environment. Review any new credential, resource, external
+Sync and Vault have no public ingress. MCP is the only HTTPS Worker.
+Keep separate owner and MCP audiences, protect all static files, and never
+expose owner operations as tools.
+Deployment is restricted to main through the production environment.
+Review any new credential, resource, external
 endpoint or permission with the owner before enabling it.

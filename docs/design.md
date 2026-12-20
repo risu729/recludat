@@ -1,14 +1,11 @@
 # Recludat design
 
-The [verification record](research/README.md) covers the implementation,
-measured limits and conditions for connecting a real account. The private
-Workers currently have no live account or enrollment authority. The
-managed adapter and owner unlock path use synthetic fixtures.
-
 A managed browser needs to sign in without receiving the owner's Bitwarden
-master password. A separate Recludat MCP client should eventually help
-maintain logins, including generating credentials and writing changes. The
-browser MCP operates the browser. It receives no vault RPC or enrollment UI.
+master password. The management Worker offers three read-only tools and a
+separate [owner registration page](management.md). Register only in a trusted
+browser outside AI control. A browser MCP operates the managed browser.
+It receives no vault RPC or enrollment UI. See the
+[verification record](research/README.md) for tests and remaining limits.
 
 ## Responsibilities
 
@@ -18,16 +15,19 @@ browser MCP operates the browser. It receives no vault RPC or enrollment UI.
 | Sync | Provider authentication, refresh and encrypted records | No USK, decryption or field access |
 | Vault | Verify and decrypt one account generation, answer authorized requests | No public endpoint or provider bearer token |
 | Pateat in a managed browser | Enumerate the entire connected catalog and use selected logins | Enforce browser, account, item, site and field choices in the trusted extension |
-| Recludat MCP | Search, generate and manage logins, progressively authorized | Separate read, use, disclosure and change permissions |
+| Recludat MCP | Search, get visible item data and enumerate folders | Owner Access application, explicit disclosure rules and a separate future write path |
 | Browser MCP | Browser operations | Cannot choose a vault role, proxy arbitrary RPC or fetch the catalog |
 
-The two private JavaScript Workers share a Cloudflare account. Only a named
-[service binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
-can connect Sync to the intake. The managed extension will require a dedicated
-authenticated transport to Pateat's entrypoint. A page, browser profile,
-self-declared URL or MCP argument cannot establish that identity. There are no
-routes, custom domains, workers.dev or preview URLs. The current artifacts
-lack live source and authority bindings and refuse operations without them.
+Sync and Vault run as private Workers. The management Worker exposes only
+the authenticated `/mcp` and `/enroll` surfaces. Never publish a development
+or preview subdomain. Named
+[service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
+and their fixed properties select each caller's capabilities. An argument,
+browser profile, user-provided connection ID or URL cannot do so. Access
+validates the owner at the edge. The Worker validates the signature, issuer,
+owner, audience and expiry independently. It accepts a dedicated browser
+audience for enrollment and a different audience for MCP. The managed
+extension needs its own authenticated transport to Pateat's entrypoint.
 
 Rust and WebAssembly do not hide secrets from their hosts. Trust includes the
 enrollment page and its publisher, the managed transport, Pateat, Vault and
@@ -44,61 +44,71 @@ apply even if a future MCP tool returns no secret strings.
 
 ## Enrollment and freshness
 
-This section describes the required production behavior. The implementation
-uses synthetic unlock material, an isolated upstream and a test authority.
-The [owner browser test](../tests/enrollment.test.mjs) covers the local
-unlock step. Its trusted test host supplies the binding and the digest of
-the encrypted envelope. The receiver checks the submitted material against
-an independent fixture. A new unlock function can submit the same grant
-again, so the receiver must enforce single use. Authenticating the owner,
-transport and receiver in production remains open.
+One installation has one connected account. The enrollment flow in
+[registration.mjs](../enrollment/registration.mjs) is separate from Pateat.
+The [lower-level unlock test](../tests/enrollment.test.mjs) retains the
+standalone owner comparison. The
+[full HTTPS test](../tests/owner-connection.test.mjs) exercises the Worker
+builds, browser and encrypted durable state with a simulated provider.
 
-1. Bind an authenticated owner's one-time enrollment to the provider server,
-   user ID, connection, key generation, nonce and expiry. Email alone is
-   insufficient. Derive and open the USK in that browser, including Argon2id
-   and supported legacy accounts. Keep the password out of network requests,
-   storage and logs. Send any required derived authenticator only to its
-   intended provider endpoint. Keep both secrets out of AI tools, logs
-   and persistent storage. Stop if in-browser unlock cannot be supported.
-2. Stage provider tokens at Sync and protected key material at Vault
-   separately. Activate only after both halves match, the account-specific
-   cryptographic state opens and the one-use enrollment is current. Empty
-   vaults need the same identity checks. Reject replay, substitution,
-   expiration or a missing half. A restart uses protected enrollment.
-3. Check the provider revision on use. A missing, ambiguous or changed revision
-   requires a full sync. A missing local snapshot needs a full sync even when
-   the revision matches. Invalidate the previous generation before fetching.
-   Authenticate the source of the expected record digest separately from the
-   submitter. A digest supplied by Sync alone proves no authority. Verify the
-   entire generation, then atomically publish its immutable pointer. Failure
-   denies new uses. Parallel refreshes need serialization per account. On each
-   read, check the full envelope digest and structure, then pass at most one
-   64-item page or the selected record to the SDK. Do not retain a decrypted
-   snapshot between independent requests.
-4. A key rotation or re-enrollment always publishes a fresh snapshot ID.
-   Bind every page, field and assertion to the connection, user, key generation
-   and snapshot. Recheck freshness and revocation immediately before release.
-   Reject duplicates, gaps, partial results, stale handles and unknown fields.
-   A pointer restored from backup cannot override a separately maintained
-   revocation record. Unavailable or ambiguous revocation status stops use.
-5. Establish restart and rollback behavior before selecting durable storage.
-   A private immutable object plus a generation pointer is a candidate.
-   Measure memory, CPU, transfer and storage limits at realistic sizes.
-   Previously delivered values and site sessions cannot be recalled.
-
-An untrusted relay would require authenticated end-to-end protection
-with replay and destination checks before it can carry sensitive traffic.
+1. Issue a fresh four-minute challenge for the owner-selected Bitwarden
+   region. Bind all requests to the same connection, grant ID, role, step
+   and expiry. Each private Worker creates its own P-256 recipient. Store
+   pending private material under separate keys. The
+   [protection profiles](../workers/protection.mjs) use the maintained JOSE
+   library, ECDH-ES and A256GCM for delivery, and direct A256GCM at rest.
+   Recipient encryption alone cannot establish the sender's identity.
+   The owner application, its publisher and the authenticated bindings
+   are trusted. Reserve each step durably before a provider request.
+2. Derive the verifier and open the user symmetric key in a disposable
+   Worker in the owner's browser. The approved hosted flow relays the
+   verifier and any one-time codes through Sync during sign-in. Neither
+   is stored. The plaintext password never enters a server request. A
+   password verifier can authorize a login. This is an explicit trust in
+   Sync. The browser separately seals the provider session for Sync and
+   the user key for Vault. The user ID, email, account version, connection,
+   region and initial record digest must agree. Reject a changed digest
+   during activation even when the change would be allowed later.
+3. Sync and Vault use separate SQLite Durable Objects and protection keys.
+   A single conditional update advances a local generation. There is no
+   cross-object transaction. Neither half can serve a read alone. Confirm
+   both halves, full initial SDK verification and current owner revision
+   before reporting success. An interrupted activation either gets cleared
+   or needs explicit revocation. Unused pending material expires. No full
+   snapshot is kept in either database.
+4. Ordinary edits flow into reads automatically. The bound Sync service
+   is trusted for freshness. It obtains a complete account directly from
+   the pinned provider over HTTPS on each read, commits replacement tokens
+   before proceeding and denies ambiguous token reuse. It accepts no
+   caller-provided ciphertext or digest. A lost refresh can require new
+   enrollment. Canonicalize unordered sets before hashing and paging.
+   Retain display order in fields, URIs and other ordered data.
+5. Vault checks the original identity, account key material, KDF, security
+   version and organization keys. A differing account or key state stops
+   use. For an ordinary change Vault verifies every supported cipher and
+   the current Sync digest before publishing a new, random snapshot ID by
+   conditional write. A return to identical bytes still invalidates older
+   handles after an intervening change. Reject malformed items and unknown
+   key ownership. Unsupported kinds contribute only to a coverage count.
+   The managed Pateat path requires complete admission.
+6. Open a requested page of at most 64 supported items or one selected
+   record for the current read. Recheck both generations, the exact digest
+   and revocation before returning. Never serve a cached previous snapshot
+   on failure. Do not retain decrypted items across calls. Automatic
+   propagation trusts the deployed Sync code to report the current response.
+   The provider supplies no independent signed proof of freshness.
 
 ### Revocation and exposure
 
-A revocation ledger must survive data restoration. Exclude generations older
-than a reset, logout, explicit deletion or revocation, including late writes and
-replies from older runs. Check on startup, during continued use and immediately
-before releasing a result. Stop new grants, discard in-flight results and
-terminate affected managed sessions when necessary. A restored image or an older
-Worker version cannot clear a revocation. A reset invalidates profile history.
-An MCP disconnect concerns that connection. Bitwarden revocation cuts off
-provider access. Expiring a site session still requires action at that site.
+Revoke both records with conditional writes, advancing each generation even
+when clearing an empty half. A delayed request cannot restore an older
+generation. Verify a cleared state at both Workers. An Access logout, MCP
+disconnect, provider session termination and sign-out from a website affect
+different sessions. The two databases do not protect against a coordinated
+restore of both old generations and keys. Follow the
+[recovery procedure](management.md#deployment-and-recovery) before a restore.
+Terminate affected managed sessions separately.
+
 After an ordinary website logout
 [Pateat can log in again](https://github.com/risu729/pateat/blob/210f6d02b0bb616fa022246a13908800dcd382c4/docs/adr/0062-log-in-again-after-a-logout.md?plain=1#L183-L233)
 according to policy. It must respect a pause, manual lock or disabled
@@ -106,7 +116,7 @@ connection.
 
 | Hypothetical exposure | Consequence and response |
 | --- | --- |
-| Public router alone | No automatic bulk vault read. Check what the affected browser could see or do. |
+| Management Worker or enrollment publisher | Assume exposure of all permitted reads. A changed publisher could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
 | Site cookie, Chrome or site TLS termination | Revoke affected site sessions and assess any values visible while filling. |
 | Sync token | Revoke the provider connection. Review the upstream actions authorized by the token. |
 | Authorization signing key or epoch | Invalidate affected grants and generations independently of the stored records. |
@@ -157,11 +167,19 @@ selection logic through [pinned sources](../scripts/reference.mjs).
 
 ## Recludat MCP and changes
 
-Read/write support is a product goal. No management tools are enabled here.
-A proposed first contract lists only item ID, label, site, revision and an
-optional masked username. Exclude arbitrary notes, query strings, history
-and attachments. Never search secret values as a yes/no oracle. General
-disclosure of saved passwords remains undecided.
+The [management contract](management.md#tool-contract) implements
+`search_items`, `get_item` and `list_folders`. The MCP Worker owns policy.
+Use read-only schemas and a dedicated binding. No client can select raw
+passwords, hidden values, secret links, history, TOTP seeds, card numbers,
+security codes or private keys. Notes, URL queries, identity documents and
+other ordinary values can contain sensitive data. Never search a secret as
+a yes/no oracle.
+
+A separate write path is proposed. No management tool can mutate an item.
+Automatic synchronization of Bitwarden changes is a read operation.
+Do not reuse the read binding or treat its owner grant as approval to write.
+The [client gap list](https://github.com/risu729/recludat/issues/11)
+tracks the individual operations.
 
 1. Bind a generation operation to the authenticated caller, connection,
    destination, account, purpose and expiry. On update, include item ID and
@@ -189,5 +207,15 @@ disclosure of saved passwords remains undecided.
    fill authorization expires. Revocation ends AI use. Dispose of the copy
    on confirmation or owner resolution.
 
-The approval UI, recovery retention, account authentication, protected key
-storage, revocation authority and managed transport remain open decisions.
+Start with a save-only login using a generated password. Allow length and
+character classes with bounds and reject impossible policies before creation.
+Use a separate site-registration flow for filling. Append a custom field
+without overwriting any existing value. Permit folder creation, movement,
+archiving, trash and restoration only through distinct typed operations.
+Keep permanent deletion, full item replacement and overwrites on hold.
+[Bitwarden history](https://bitwarden.com/help/password-and-generator-history/)
+can contain old passwords and hidden values. It is limited and cannot
+restore an arbitrary item. Vaultwarden
+[stores the history supplied by the client](https://github.com/dani-garcia/vaultwarden/blob/6ed6921cc2b0e03b4d74189574d2a5e71c512e97/src/api/core/ciphers.rs#L560-L582).
+The write approval UI, result reconciliation, protected recovery and the
+managed browser transport remain open.
