@@ -14,7 +14,20 @@ async function derive(input) {
         resolve(null);
       };
       worker.onmessageerror = () => resolve(null);
-      worker.onmessage = ({ data }) => resolve(data);
+      worker.onmessage = (event) => {
+        // Only accept the browser's reply on this attempt's dedicated channel.
+        if (
+          event.origin !== "" ||
+          event.source !== null ||
+          !event.isTrusted ||
+          event.currentTarget !== worker ||
+          event.ports.length !== 0
+        ) {
+          resolve(null);
+          return;
+        }
+        resolve(event.data);
+      };
       worker.postMessage(input);
     });
   } finally {

@@ -36,10 +36,10 @@ of inspecting a production vault.
 | [Page selection](../../tests/pagination.test.mjs) | 3 | Whole-generation verification, page and field selection, revocation, duplicates and byte limits |
 | [Vaultwarden](../../tests/vaultwarden.test.mjs) | 1 | Isolated registration, login, encrypted create and update, sync, revision and stale selection |
 | [MV3 extension](../../tests/browser.test.mjs) | 1 | Packaged client WASM, the Pateat adapter, an isolated regex Worker, one-use choice and revocation after reload |
-| [Owner browser](../../tests/enrollment.test.mjs) | 6 | Local unlock, isolated Worker, empty and populated snapshots, replay and failure checks |
+| [Owner browser](../../tests/enrollment.test.mjs) | 7 | Local unlock, dedicated Worker, channel checks, empty and populated snapshots, replay and failure checks |
 | [Native Rust client](../../crates/credential-client/src/lib.rs) | 2 | Correlation and permitted field identifiers |
 
-The first ten rows total 84 Node tests. The last row runs under Cargo. The
+The first ten rows total 85 Node tests. The last row runs under Cargo. The
 [fixture matrix](../../tests/fixtures.mjs) covers legacy, modern, v2 and
 organization records, custom fields, multiple login items in one connection,
 passkeys, TOTP, URI modes, equivalent domains, archived and deleted records,

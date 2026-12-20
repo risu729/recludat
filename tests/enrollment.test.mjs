@@ -72,6 +72,7 @@ async function browserProbe(run) {
     assert.equal(seen.size, pages.size);
     assert.ok(
       workerPaths.length >= 2 && workerPaths.every((path) => path === "/unlock-worker.mjs"),
+      "Expected at least two isolated unlock Workers",
     );
     let timeout;
     try {
@@ -153,6 +154,62 @@ for (const name of ["v1", "modern", "v2", "org", "empty"]) {
     }),
   );
 }
+
+test("Owner unlock rejects a Window import, forged replies and transferred ports", () =>
+  compare("v1", async ({ prepared }) => {
+    await browserProbe(async (tab) => {
+      const grant = await issue(prepared);
+      let submissions = 0;
+      await tab.exposeFunction("syntheticVault", () => {
+        submissions += 1;
+        return true;
+      });
+      // Importing the built Worker in the wrong global must have no side effects.
+      const refused = await tab.evaluate(async () => {
+        const original = [globalThis.fetch, console.error, globalThis.onmessage];
+        try {
+          const path = "/unlock-worker.mjs";
+          await import(path);
+          return false;
+        } catch {
+          return (
+            original[0] === globalThis.fetch &&
+            original[1] === console.error &&
+            original[2] === globalThis.onmessage
+          );
+        }
+      });
+      assert.equal(refused, true);
+      for (const kind of ["forged", "foreign", "port"]) {
+        const result = await tab.evaluate(
+          async ({ grant, envelope, kind }) => {
+            const send = Worker.prototype.postMessage;
+            Worker.prototype.postMessage = function (message) {
+              if (kind === "port") {
+                const { port1, port2 } = new MessageChannel();
+                send.call(this, message, [port1]);
+                port2.close();
+              } else {
+                const origin = kind === "foreign" ? "https://other.example.test" : "";
+                this.dispatchEvent(new MessageEvent("message", { data: {}, origin }));
+              }
+            };
+            try {
+              return await globalThis.probe({ grant, envelope });
+            } finally {
+              Worker.prototype.postMessage = send;
+            }
+          },
+          { grant, envelope: prepared, kind },
+        );
+        assert.deepEqual(result, [false, false]);
+      }
+      assert.equal(submissions, 0);
+      // A fresh attempt on an untampered channel must still succeed.
+      assert.deepEqual(await probe(tab, grant, prepared), [true, false]);
+      assert.equal(submissions, 1);
+    });
+  }));
 
 test("Owner unlock refuses substitution, downgrade, unsupported input and expiry", () =>
   compare("v1", async ({ prepared }) => {
