@@ -105,8 +105,8 @@ production identity, durable replay protection or secure transport.
 
 ## December 21 JST · Hosted owner and read-only MCP builds
 
-The first combined local CI run after adding these paths passed 148 Node
-tests and two native Rust tests with no skips. That count includes the
+The combined local CI run passed 150 Node tests and two native Rust tests
+with no skips. That count includes the
 earlier comparison suite. The standalone client WASM was 200,005 bytes.
 The provider WASM was 2,465,098 bytes. The owner page loads a separate
 8,712,803-byte WASM module from the pinned npm SDK. Cloudflare dry runs

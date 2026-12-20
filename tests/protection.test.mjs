@@ -138,7 +138,7 @@ test("Both profiles reject malformed or modified compact serialization and overs
       null,
       "",
       compact + ".",
-      compact.replace("..", ".AA."),
+      changePart(compact, 1, () => "AA"),
       "x".repeat(192 * 1024 + 1),
     ]) {
       await rejected(decrypt(malformed));

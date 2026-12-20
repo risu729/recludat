@@ -302,6 +302,23 @@ test("Enrollment rejects unsafe inputs, unexpected challenges and inconsistent p
     await reject({ cancel: "challenge", challenges: [mfa] }, attempted);
     await reject({ challenges: [mfa], answers: [{ provider: 7, code: "123456" }] }, attempted);
     await reject({ challenges: [mfa], answers: [{ provider: 0, code: "bad" }] }, attempted);
+    await reject(
+      { challenges: [mfa], answers: [{ sendEmail: true, recipient: v1Email }] },
+      attempted,
+    );
+    await reject(
+      { challenges: [mfa], answers: [{ sendEmail: true, provider: 1, code: "123456" }] },
+      attempted,
+    );
+    await reject(
+      {
+        challenges: [
+          { error: "invalid_grant", TwoFactorProviders: [0], TwoFactorProviders2: { 0: null } },
+        ],
+        answers: [{ sendEmail: true }],
+      },
+      attempted,
+    );
     await reject({ challenges: [mfa], answers: [{ sendEmail: true }, { sendEmail: true }] }, [
       ...attempted,
       emailPath,

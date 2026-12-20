@@ -102,22 +102,32 @@ async function secondFactor(transport, request, providers) {
       providers.every((value) => value === 0 || value === 1),
   );
   const prompt = { kind: "mfa-required", providers };
-  let answer = await ownerRequest(prompt);
-  if (answer.sendEmail === true) {
-    exact(answer, ["sendEmail"]);
-    check(providers.includes(1));
-    const sent = await transport.sendEmailLoginCode({
-      connectionId: request.connectionId,
-      email: request.email,
-      masterPasswordHash: request.masterPasswordHash,
-      deviceIdentifier: request.device.identifier,
-    });
-    check(sent.ok && sent.data.kind === "sent");
-    answer = await ownerRequest(prompt);
-  }
-  exact(answer, ["provider", "code"]);
-  check(providers.includes(answer.provider));
-  return { provider: answer.provider, token: code(answer.code), remember: false };
+  const challengeCode = v.strictObject({
+    provider: v.picklist(providers),
+    code: v.pipe(v.string(), v.regex(/^\d{6}$/u)),
+  });
+  const factor = (answer) => ({
+    provider: answer.provider,
+    token: answer.code,
+    remember: false,
+  });
+  // The server challenge defines the available factors. A delivery
+  // request cannot count as verification or choose another recipient.
+  const first = await ownerRequest(prompt);
+  const entered = v.safeParse(challengeCode, first);
+  if (entered.success) return factor(entered.output);
+  check(providers.includes(1));
+  check(v.is(v.strictObject({ sendEmail: v.literal(true) }), first));
+  const sent = await transport.sendEmailLoginCode({
+    connectionId: request.connectionId,
+    email: request.email,
+    masterPasswordHash: request.masterPasswordHash,
+    deviceIdentifier: request.device.identifier,
+  });
+  check(sent.ok && sent.data.kind === "sent");
+  const answer = v.safeParse(challengeCode, await ownerRequest(prompt));
+  check(answer.success);
+  return factor(answer.output);
 }
 
 async function authorize(
