@@ -29,7 +29,7 @@ jobs:
       - name: Install tools
         uses: jdx/mise-action@v5.6.2
         with:
-          version: 2026.12.12
+          version: 2026.12.13
       - name: Install the extension test browser
         run: mise run browser:install --with-deps
       - name: Check repository
@@ -85,7 +85,7 @@ jobs:
       - name: Install locked tools
         uses: jdx/mise-action@v5.6.2
         with:
-          version: 2026.12.12
+          version: 2026.12.13
           cache: 'false'
       # Install the locked dependencies before any step that holds the token.
       - name: Install locked dependencies
