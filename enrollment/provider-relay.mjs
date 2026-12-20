@@ -3,10 +3,10 @@
 // at most PROVIDER_REQUEST_LIMIT bytes before parsing the request. The
 // password grant verifier and bearer tokens are secrets, never telemetry.
 import * as v from "valibot";
-import { tokenClaims, uuid } from "pateat/packages/bitwarden/src/account-response";
-import { bitwardenEmail } from "pateat/packages/bitwarden/src/email";
-import { bitwardenEndpoints } from "pateat/packages/bitwarden/src/environment";
-import { createBitwardenTransport } from "pateat/packages/bitwarden/src/transport";
+import { tokenClaims, uuid } from "../packages/provider/src/account-response.ts";
+import { bitwardenEmail } from "../packages/provider/src/email.ts";
+import { bitwardenEndpoints } from "../packages/provider/src/environment.ts";
+import { createBitwardenTransport } from "../packages/provider/src/transport.ts";
 import { check, identifier } from "../workers/wire.mjs";
 import {
   PROVIDER_REQUEST_LIMIT,

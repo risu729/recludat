@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { initSync } from "../.build/credential_client.js";
-import { createClient } from "../client/connection.mjs";
+import { createClient, initSync } from "../packages/client/src/index.ts";
 
 initSync({ module: new WebAssembly.Module(readFileSync(".build/credential_client_bg.wasm")) });
 

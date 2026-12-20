@@ -19,6 +19,18 @@ the derived verifier and one-time codes during sign-in.
 - [Test results, limitations and earlier experiments](docs/research/README.md)
 - [License scopes and source obligations](LICENSING.md)
 
+## npm packages
+
+| Package | Purpose | License |
+| --- | --- | --- |
+| [@risu729/recludat-client](packages/client) | Managed host exchange and wire validation with standalone WASM | MIT |
+| [@risu729/recludat-provider](packages/provider) | Local provider, browser SDK adapter, Vault WASM and shared interpretation rules | GPL-3.0-only |
+
+Use the same released version for both packages. Consumers select their own
+entry points. No managed browser needs an SDK, a provider login or a key to
+decrypt the vault. The [release procedure](docs/npm-release.md) covers the
+one-time npm setup, automatic versioning, provenance and recovery.
+
 ## Build and test
 
 On Linux, install [mise](https://mise.jdx.dev/), Git, tar and OpenSSL. The
@@ -29,6 +41,7 @@ root.
 ```sh
 mise install
 mise run browser:install
+mise run packages
 mise run build
 mise run test
 mise run check:output
@@ -40,10 +53,14 @@ mise run check
 Rust target are in [mise.toml](mise.toml). Bun installs the locked JavaScript
 dependencies. Cargo builds both crates for `wasm32-unknown-unknown` in
 release mode. The pinned wasm-bindgen CLI produces the web glue.
-[Source extraction](scripts/reference.mjs) fetches a fixed Pateat commit and
-checks that the npm reference and the Rust SDK have the same source revision.
-An existing local Git checkout with that commit can be supplied as
-`PATEAT_ROOT`. Only the committed sources are exported.
+The [package build](scripts/packages.mjs) checks that the npm and Rust SDKs
+use the same source revision. It generates the ESM, declarations, WASM and
+notices for each package. Production builds and npm releases are independent
+of the Pateat checkout.
+
+Only compatibility tests use [source extraction](scripts/reference.mjs).
+They fetch a fixed Pateat commit or use an existing Git checkout containing
+that commit if supplied as `PATEAT_ROOT`. Only committed sources are exported.
 
 The standalone browser client is `.build/connection.mjs` and
 `.build/credential_client_bg.wasm`. The trusted host calls
@@ -51,7 +68,7 @@ The standalone browser client is `.build/connection.mjs` and
 exchange function into `createClient`. The client checks response identity,
 limits, pagination and generation. It has no built-in destination.
 
-The separate `.build/pateat.mjs` bundle includes Pateat's managed adapter.
+The test-only `.build/pateat.mjs` bundle includes the pinned managed adapter.
 Keep `.build/regex-worker.mjs` and the client WASM beside it. It expects a
 trusted extension host and packaged WASM permission. A temporary MV3 page
 exercises this boundary in Chromium. Use `mise run browser:install --with-deps`

@@ -1,4 +1,4 @@
-import { bitwardenEndpoints } from "pateat/packages/bitwarden/src/environment";
+import { bitwardenEndpoints } from "../packages/provider/src/environment.ts";
 import { check } from "../workers/wire.mjs";
 
 export const PROVIDER_REQUEST_LIMIT = 24 * 1024;

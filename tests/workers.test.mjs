@@ -5,7 +5,7 @@ import { Miniflare, Log, LogLevel } from "miniflare";
 import { compare } from "./setup.mjs";
 import { repeatCipher } from "./fixtures.mjs";
 import { assertion, makeBackend, password, setupSnapshot, unavailable } from "./managed.mjs";
-import { createClient } from "../client/connection.mjs";
+import { createClient } from "../packages/client/src/index.ts";
 
 import { output, service, fixture, text } from "./runtime.mjs";
 

@@ -1,6 +1,6 @@
 import { check, exact, identifier, parse, fingerprint, stampOf, sameStamp } from "../wire.mjs";
 import { openProvider, readField, signSelection } from "../provider.mjs";
-import { cipherFieldEvidence } from "pateat/apps/extension/src/connections/field-evidence";
+import { cipherFieldEvidence } from "../../packages/provider/src/field-evidence.ts";
 
 // CONTROL is a private, independent enrollment and revocation authority. This
 // release exercises its contract with an isolated test double only. Missing

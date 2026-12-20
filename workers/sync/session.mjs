@@ -1,6 +1,6 @@
 // Provider traffic belongs to Sync alone. AccountStore protects the small
 // state transitions below. No snapshot, grant verifier or OTP is persisted.
-import { same, tokenClaims } from "pateat/packages/bitwarden/src/account-response";
+import { same, tokenClaims } from "../../packages/provider/src/account-response.ts";
 import { admitRelayRequest, relayProvider } from "../../enrollment/provider-relay.mjs";
 import { prepareAccount, sessionTokens } from "../../enrollment/provider-session.mjs";
 import { admitProviderSession, refreshProvider } from "../../enrollment/provider-sync.mjs";

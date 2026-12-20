@@ -1,8 +1,8 @@
 // One dedicated Worker per owner attempt. No network or diagnostic sink.
 // The SDK's lowest verbosity still emits errors on incorrect credentials.
 import * as sdk from "@bitwarden/sdk-internal/index.js";
-import { admitPreparedBitwardenAccount } from "pateat/packages/bitwarden/src/account";
-import { createLocalCryptoSession } from "pateat/packages/bitwarden/src/local-crypto";
+import { admitPreparedBitwardenAccount } from "../packages/provider/src/account.ts";
+import { createLocalCryptoSession } from "../packages/provider/src/local-crypto.ts";
 import { check } from "../workers/wire.mjs";
 
 // A Window, service worker or shared worker must never install this handler

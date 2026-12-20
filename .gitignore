@@ -15,3 +15,7 @@ node_modules/
 mise.local.toml
 mise.local.lock
 hk.local.pkl
+/packages/*/dist/
+/packages/*/LICENSE
+/packages/*/NOTICE.md
+/packages/*/*.tsbuildinfo

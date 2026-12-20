@@ -19,6 +19,7 @@ rumdl = "0.4.2"
 "aqua:owenlamont/ryl" = "0.30.1"
 pkl = "0.33.2"
 betterleaks = "2.0.3"
+"npm:semantic-release" = "26.0.3"
 
 [settings]
 # Required by [deps].
@@ -43,7 +44,7 @@ _.path = ["{{config_root}}/node_modules/.bin"]
 # decides the node_modules layout.
 [deps.bun]
 auto = true
-sources = ["package.json", "bun.lock", "bunfig.toml"]
+sources = ["package.json", "packages/*/package.json", "bun.lock", "bunfig.toml"]
 run = "bun install --frozen-lockfile"
 
 [tasks.reference]
@@ -52,16 +53,16 @@ run = "node scripts/reference.mjs"
 
 [tasks.wasm]
 description = "Build the provider and standalone client for WebAssembly."
-run = """
-cargo build --locked --release --target wasm32-unknown-unknown --workspace
-for wasm in bw_client credential_client; do
-  wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir .build "target/wasm32-unknown-unknown/release/$wasm.wasm"
-done
-"""
+run = "node scripts/wasm.mjs"
+
+[tasks.packages]
+description = "Build the two npm packages and verify SDK revisions."
+depends = ["wasm"]
+run = "node scripts/packages.mjs"
 
 [tasks.build]
 description = "Build the independent browser client and the three Workers."
-depends = ["reference", "wasm"]
+depends = ["packages"]
 run = """
 node scripts/workers.mjs
 tsc --noEmit
@@ -77,9 +78,11 @@ run = "playwright install {% if usage.with_deps %}--with-deps{% endif %} --no-sh
 
 [tasks.test]
 description = "Test the wire protocol, both clients, isolated Vaultwarden and Workers."
-depends = ["build"]
+depends = ["build", "reference"]
 run = """
 cargo test --locked -p credential-client
+tsc -p packages/provider --noEmit
+vitest run --root packages/provider
 node scripts/test.mjs
 """
 

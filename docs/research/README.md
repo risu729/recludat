@@ -10,6 +10,27 @@ readiness.
 - [Catalog and field measurements, December 20](catalog.md)
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 
+## December 21 JST · npm migration
+
+Production builds now load [the local provider](../../packages/provider).
+Only the comparison suite exports the pinned Pateat tree. The provider's
+tests moved with its sources. Pateat keeps the destination-authorization
+checks that depend on the extension's settings.
+
+- Linux, Node 26.15.1 and the pinned SDK passed 1,545 provider cases. The
+  extension interface, wire protocol, local Vaultwarden and Worker tests
+  ran on synthetic data. The old results below describe their original
+  revisions.
+- [Package tests](../../tests/packages.test.mjs) pack and extract the
+  actual archives. An isolated consumer type-checks their public entry
+  points without the SDK. Both WASM modules initialize, a mismatched
+  response is rejected and managed imports exclude provider runtime code.
+  The separate browser SDK entry bundles its local asset.
+- [Release tests](../../tests/release.test.mjs) use local fixtures for
+  bootstrap and recovery. The [publication checks](../npm-release.md)
+  still require the registry's actual signatures and provenance. Local
+  packing cannot demonstrate a successful OIDC publication.
+
 ## December 20 · Implementation comparison
 
 Run [the pinned build](../../README.md#build-and-test) from a clean checkout.

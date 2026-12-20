@@ -3,14 +3,14 @@ import * as v from "valibot";
 import {
   createBitwardenAccountMapper,
   admitPreparedBitwardenAccount,
-} from "pateat/packages/bitwarden/src/account";
-import { same, tokenClaims, uuid } from "pateat/packages/bitwarden/src/account-response";
-import { bitwardenEmail } from "pateat/packages/bitwarden/src/email";
+} from "../packages/provider/src/account.ts";
+import { same, tokenClaims, uuid } from "../packages/provider/src/account-response.ts";
+import { bitwardenEmail } from "../packages/provider/src/email.ts";
 import {
   bitwardenEndpoints,
   normalizeBitwardenProfile,
-} from "pateat/packages/bitwarden/src/environment";
-import { kdfSchema } from "pateat/packages/bitwarden/src/local-crypto-admission";
+} from "../packages/provider/src/environment.ts";
+import { kdfSchema } from "../packages/provider/src/local-crypto-admission.ts";
 import { check, identifier } from "../workers/wire.mjs";
 import { orderPrepared } from "./provider-order.mjs";
 
