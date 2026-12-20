@@ -23,8 +23,19 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
   assert.equal(config.compatibilityDate, compatibilityDate);
   assert.equal(config.routes, undefined);
   assert.equal(config.domains, undefined);
+  // Check the release contract before substituting synthetic local bindings.
+  // The private protocol fixtures run without any connected owner account.
+  const env = { ...config.env };
+  const required =
+    worker === "mcp"
+      ? ["MCP_HOST", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE", "OWNER_SUBJECT"]
+      : ["PROTECTION_KEY"];
+  for (const key of required) {
+    assert.deepEqual(env[key], { type: "secret" });
+    delete env[key];
+  }
   assert.deepEqual(
-    config.env ?? {},
+    env,
     worker === "sync"
       ? {
           INGEST: service("recludat-vault", "SyncIngress"),
@@ -79,7 +90,6 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
     modules[file] = { type: "wasm", contents: readFileSync(modulesRoot + "/" + file) };
   }
   assert.equal(Object.keys(modules).length, worker === "vault" ? 2 : 1);
-  const env = { ...config.env, ...bindings };
   return {
     config: {
       name,
@@ -88,7 +98,7 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
       ...(config.assets
         ? { assets: { ...config.assets, directory: path + "/assets", hasUserWorker: true } }
         : {}),
-      env,
+      env: { ...env, ...bindings },
       exports: config.exports,
     },
     dev: runtime,

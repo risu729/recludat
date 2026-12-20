@@ -13,6 +13,9 @@ export default defineConfig({
       Enrollment: exports.worker(),
       SyncState: exports.durableObject({ storage: "sqlite" }),
     },
-    env: { INGEST: bindings.worker({ worker: "recludat-vault", exportName: "SyncIngress" }) },
+    env: {
+      PROTECTION_KEY: bindings.secret(),
+      INGEST: bindings.worker({ worker: "recludat-vault", exportName: "SyncIngress" }),
+    },
   },
 });

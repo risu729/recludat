@@ -71,7 +71,7 @@ jobs:
       security-events: write  # Publish CodeQL results.
     uses: $/.github/workflows/codeql.yml
   deploy:
-    name: Deploy private Workers
+    name: Deploy Workers
     # Every main push or manual run whose checks pass deploys that commit.
     needs:
       - checks
@@ -116,7 +116,7 @@ jobs:
             echo "Main moved to ${current_sha}. Skipping release." \
               >> "${GITHUB_STEP_SUMMARY}"
           fi
-      # Sync uses a named entrypoint on Vault. Publish Vault first.
+      # Upgrade the private entrypoints before their MCP caller.
       - name: Deploy the Vault Worker
         if: ${{ steps.current.outputs.release == 'true' }}
         uses: risu729/wrangler-deploy-action@v4.2.0
@@ -139,6 +139,17 @@ jobs:
           production-strategy: versions
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy the MCP Worker
+        if: ${{ steps.current.outputs.release == 'true' }}
+        uses: risu729/wrangler-deploy-action@v4.2.0
+        with:
+          mode: production
+          working-directory: workers/mcp
+          worker: recludat-mcp
+          build-mode: production
+          production-strategy: versions
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       - name: Record the deployed commit
         if: ${{ steps.current.outputs.release == 'true' }}
         run: |-
@@ -148,7 +159,7 @@ jobs:
             printf 'Run: %s/%s/actions/runs/%s\n\n' \
               "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" \
               "${GITHUB_RUN_ID}"
-            printf 'Verified both Workers at 100%% traffic.\n'
+            printf 'Verified Vault, Sync and MCP at 100%% traffic.\n'
           } >> "${GITHUB_STEP_SUMMARY}"
   actions-timeline:
     name: Generate Actions Timeline

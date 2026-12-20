@@ -126,11 +126,29 @@ provider objects away from the management service binding.
    as retained Worker secrets. The issuer is the HTTPS team origin without
    a trailing slash. The host has no scheme or path. Keep development and
    preview URLs off. Attach only the exact protected custom domain.
+   Limit the production token to Individual Workers Editor on these three
+   existing Workers. Manage the domain separately. The workflow only
+   uploads and activates versions. Each
+   `bindings.secret()` declaration
+   [inherits a binding by name](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/#inherit-bindings)
+   from the most recent upload. A dry run only verifies the declaration.
+   Before the first release or recovery, check that the newest upload
+   serves all traffic and has exactly the expected `secret_text` bindings
+   on each Worker. Avoid concurrent uploads and key changes. Verify the
+   effective version and private routes before opening ingress. Never pass
+   runtime keys through the deployment workflow.
 4. Verify unauthenticated denial, owner access and rejection of each
    audience on the other path. Check both cookies together, direct asset
    requests and aliases. Register only `/mcp` in the Portal. Confirm the
    upstream OAuth grant, three read-only tools, downstream tool refresh
    and synthetic calls before any owner registration.
+   With no account connected, expect valid tool calls to return a generic
+   error. Check the empty state separately on the owner page. This tests
+   routing and denial. The [isolated test](../tests/owner-connection.test.mjs)
+   exercises successful reads with a synthetic account. Before connecting
+   real data, review the Portal's inspection of tool inputs and results,
+   any log forwarding and the retention policies of each connected client.
+   Any client sharing the grant can explicitly request current TOTP codes.
 5. Test failed refresh, interruption, restart and revocation. Do not restore
    a database, version or credential backup into an active deployment.
    [Point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api)

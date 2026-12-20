@@ -16,6 +16,7 @@ export default defineConfig({
       VaultState: exports.durableObject({ storage: "sqlite" }),
     },
     env: {
+      PROTECTION_KEY: bindings.secret(),
       PROVIDER: bindings.worker({
         worker: "recludat-sync",
         exportName: "Refresh",
