@@ -14,11 +14,12 @@ use bitwarden_vault::{
 };
 use chrono::DateTime;
 use js_sys::Function;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
 mod assertion;
+mod management;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,6 +28,7 @@ struct Account {
     organizations: InitOrgCryptoRequest,
     minimum_security_version: u64,
     ciphers: Vec<Cipher>,
+    management: Option<management::Read>,
 }
 
 #[wasm_bindgen]
@@ -176,8 +178,12 @@ pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, Js
             .await
             .map_err(|_| denied())?;
     }
-    let mut items = Vec::new();
+    let mut items = match &account.management {
+        Some(read) => read.start(&client, account.ciphers.len())?,
+        None => Vec::new(),
+    };
     let mut ciphers = HashMap::new();
+    let mut projected = HashSet::new();
     for cipher in account.ciphers {
         let id = cipher.id.ok_or_else(denied)?.to_string();
         if ciphers.contains_key(&id)
@@ -188,8 +194,17 @@ pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, Js
             return Err(denied());
         }
         let view = verify(&client, &cipher).await?;
-        items.push(describe(&view, check)?);
-        ciphers.insert(id, cipher);
+        if let Some(read) = &account.management {
+            // Never retain a cipher for later field or signing operations on
+            // a management snapshot.
+            if !projected.insert(id) {
+                return Err(denied());
+            }
+            items.push(read.project(&view, check)?);
+        } else {
+            items.push(describe(&view, check)?);
+            ciphers.insert(id, cipher);
+        }
     }
     let metadata = json!({"securityVersion": version, "items": items}).to_string();
     Ok(Snapshot {
@@ -216,7 +231,15 @@ fn text_value(value: &Option<String>) -> Result<Value, JsValue> {
     Ok(json!({"kind":"text", "value": value.as_ref().ok_or_else(denied)?}))
 }
 
-fn code_value(value: &str, now_ms: f64) -> Result<Value, JsValue> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CurrentCode {
+    value: String,
+    period: u32,
+    valid_until_ms: i64,
+}
+
+fn current_code(value: &str, now_ms: f64) -> Result<CurrentCode, JsValue> {
     if value.is_empty()
         || value.len() > 8192
         || !now_ms.is_finite()
@@ -232,9 +255,18 @@ fn code_value(value: &str, now_ms: f64) -> Result<Value, JsValue> {
     if period == 0 {
         return Err(denied());
     }
+    Ok(CurrentCode {
+        value: otp.code,
+        period: otp.period,
+        valid_until_ms: (now / period + 1) * period,
+    })
+}
+
+fn code_value(value: &str, now_ms: f64) -> Result<Value, JsValue> {
+    let otp = current_code(value, now_ms)?;
     Ok(json!({
-        "kind": "otp", "value": otp.code, "period": otp.period,
-        "validUntilMs": (now / period + 1) * period,
+        "kind": "otp", "value": otp.value, "period": otp.period,
+        "validUntilMs": otp.valid_until_ms,
     }))
 }
 

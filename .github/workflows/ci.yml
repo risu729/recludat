@@ -52,6 +52,14 @@ jobs:
           worker: recludat-sync
           build-mode: production
           production-strategy: versions
+      - name: Validate the MCP Worker
+        uses: risu729/wrangler-deploy-action@v4.2.0
+        with:
+          mode: dry-run
+          working-directory: workers/mcp
+          worker: recludat-mcp
+          build-mode: production
+          production-strategy: versions
   security:
     name: Security
     # The CodeQL gate before a production deployment.

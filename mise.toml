@@ -60,12 +60,12 @@ done
 """
 
 [tasks.build]
-description = "Build the independent browser client and both private Workers."
+description = "Build the independent browser client and the three Workers."
 depends = ["reference", "wasm"]
 run = """
 node scripts/workers.mjs
 tsc --noEmit
-for worker in vault sync; do
+for worker in vault sync mcp; do
   (cd workers/$worker && vite build --mode production)
 done
 """
@@ -84,10 +84,10 @@ node scripts/test.mjs
 """
 
 [tasks."check:output"]
-description = "Validate both prebuilt Workers without Cloudflare credentials."
+description = "Validate the three prebuilt Workers without Cloudflare credentials."
 depends = ["build"]
 run = """
-for worker in vault sync; do
+for worker in vault sync mcp; do
   (cd workers/$worker && cf workers versions create --prebuilt --mode production --worker "recludat-$worker" --dry-run)
 done
 """

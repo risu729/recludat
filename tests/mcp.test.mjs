@@ -1,0 +1,354 @@
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { generateKeyPair, exportJWK, SignJWT } from "jose";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { Miniflare, Log, LogLevel } from "miniflare";
+import { serve } from "../workers/mcp/server.mjs";
+import { readTool } from "../workers/mcp/read.mjs";
+import { compare } from "./setup.mjs";
+import { setupSnapshot } from "./managed.mjs";
+import { repeatCipher } from "./fixtures.mjs";
+import { output, fixture, service, text } from "./runtime.mjs";
+
+const conf = {
+  ACCESS_ISSUER: "https://owner-test.cloudflareaccess.com",
+  ACCESS_AUDIENCE: "test-app",
+  ENROLL_AUDIENCE: "enrollment",
+  OWNER_SUBJECT: "test-user",
+  MCP_HOST: "mcp.example.test",
+};
+const endpoint = new URL("https://" + conf.MCP_HOST + "/mcp");
+const { privateKey, publicKey } = await generateKeyPair("RS256");
+const now = Math.floor(Date.now() / 1000);
+function token(extra = {}, key = privateKey) {
+  return new SignJWT({
+    type: "app",
+    exp: now + 600,
+    iat: now,
+    iss: conf.ACCESS_ISSUER,
+    aud: [conf.ACCESS_AUDIENCE],
+    sub: conf.OWNER_SUBJECT,
+    ...extra,
+  })
+    .setProtectedHeader({ alg: "RS256", kid: "test" })
+    .sign(key);
+}
+function request(jwt, url = endpoint, options = {}) {
+  return new Request(url, {
+    method: "POST",
+    ...options,
+    headers: { ...(jwt ? { "cf-access-jwt-assertion": jwt } : {}), ...options.headers },
+  });
+}
+const resolve = () => async () => publicKey;
+test("The owner Access application is mandatory before the MCP transport", async () => {
+  const jwt = await token();
+  const failures = [
+    [request(jwt, new URL("/other", endpoint)), 404],
+    [request(jwt, new URL("/mcp?source=other", endpoint)), 404],
+    [request(jwt, "https://different.example.test/mcp"), 404],
+    [request(jwt, "http://mcp.example.test/mcp"), 404],
+    [request(jwt, endpoint, { headers: { origin: "null" } }), 403],
+    [request(jwt, endpoint, { headers: { origin: "https://other.example.test" } }), 403],
+    [request(jwt, endpoint, { method: "GET" }), 405],
+    [request(null), 401],
+    [request("broken"), 401],
+    [request(await token({ aud: ["enrollment"] })), 401],
+    [request(await token({ aud: [conf.ACCESS_AUDIENCE, "enrollment"] })), 401],
+    [request(await token({ iss: "https://other.cloudflareaccess.com" })), 401],
+    [request(await token({ iat: undefined })), 401],
+    [request(await token({ iat: now + 120 })), 401],
+    [request(await token({ exp: now - 60 })), 401],
+    [request(await token({ type: "org" })), 401],
+    [request(await token({ sub: "other" })), 403],
+    [request(await token({ common_name: "service" })), 403],
+    [request(await token({}, (await generateKeyPair("RS256")).privateKey)), 401],
+  ];
+  for (const [req, status] of failures) {
+    const response = await serve(req, conf, resolve);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(await response.text(), "");
+  }
+  for (const name of ["OWNER_SUBJECT", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE"]) {
+    assert.equal((await serve(request(jwt), { ...conf, [name]: "" }, resolve)).status, 503);
+  }
+});
+
+const id = "90000000-0000-4000-8000-000000000001";
+const snap = "a".repeat(64);
+// Exercise URL serialization, including a delimiter in synthetic userinfo.
+function withUserinfo(uri, name, value) {
+  const url = new URL(uri);
+  url.username = name;
+  url.password = value;
+  return url.href;
+}
+
+const entry = {
+  id,
+  name: "Example",
+  type: 1,
+  folderId: null,
+  organizationId: null,
+  collectionIds: [],
+  favorite: false,
+  revisionDate: "2026-12-17T00:00:00Z",
+  archived: false,
+  deleted: false,
+  username: "Synthetic",
+  uris: [withUserinfo("https://example.test/sensitive?q=sentinel#x", "user", "example")],
+  hasTotp: false,
+};
+const detail = {
+  ...entry,
+  notes: "Visible note",
+  fields: [],
+  card: null,
+  identity: null,
+  passkeys: [],
+  totp: null,
+};
+const data = (value) => ({ read: async () => value });
+const items = [entry];
+test("The MCP Worker has closed input and response schemas, including links", async () => {
+  const unavailable = async (patch, input = { id }) =>
+    assert.rejects(
+      readTool(
+        "get_item",
+        input,
+        data({ snapshot: snap, unsupportedCount: 0, item: { ...detail, ...patch } }),
+      ),
+    );
+  for (const patch of [
+    { id: id.slice(0, -1) + "2" },
+    { password: entry.name },
+    { fields: [{ name: "a", type: "hidden", value: "never" }] },
+    ...[101, 303, 305, 399, 999].map((linkedId) => ({
+      fields: [{ name: "a", type: "linked", value: "never", linkedId }],
+    })),
+    { passkeys: [{ keyValue: "never" }] },
+    { card: { code: "never", number: "never" } },
+    { hasTotp: true, totp: { value: "123456", validUntilMs: Date.now() + 30000, period: 30 } },
+    { notes: { unexpected: true } },
+  ])
+    await unavailable(patch);
+  await unavailable(
+    { hasTotp: true, totp: { value: "123456", validUntilMs: 0, period: 30 } },
+    { id, totp: true },
+  );
+  await unavailable({}, { id, snapshot: "b".repeat(64) });
+  for (const args of [
+    { id, slot: "login.password" },
+    { id, caller: "other" },
+    { id, totp: 1 },
+    { id, connectionId: "other" },
+    { id, includeHidden: true },
+  ])
+    await unavailable({}, args);
+  const page = { items, offset: 0, total: 1, snapshot: snap, unsupportedCount: 0 };
+  const first = await readTool("search_items", { query: "EXAMPLE.TEST" }, data(page));
+  assert.equal(first.items.length, 1);
+  assert.deepEqual(first.items[0].hosts, ["example.test"]);
+  for (const needle of ["sentinel", "sensitive", "user:"]) {
+    assert.ok(!JSON.stringify(first).includes(needle));
+    assert.deepEqual((await readTool("search_items", { query: needle }, data(page))).items, []);
+  }
+  await assert.rejects(readTool("search_items", { offset: 64 }, data(page)));
+  await assert.rejects(readTool("search_items", {}, data({ ...page, total: 4 })));
+  await assert.rejects(
+    readTool("search_items", {}, data({ ...page, items: [{ ...entry, password: entry.name }] })),
+  );
+  await assert.rejects(readTool("read_field", {}, data(page)));
+});
+
+test("Management must declare bounded, snapshot-wide coverage on every response", async () => {
+  const page = { items, offset: 0, total: 1, snapshot: snap };
+  const row = { snapshot: snap, item: detail };
+  for (const patch of [
+    {},
+    { unsupportedCount: null },
+    { unsupportedCount: 0.25 },
+    { unsupportedCount: -1 },
+    { unsupportedCount: 10_000 },
+    { unsupportedCount: "1" },
+    { unsupportedCount: 1, complete: true },
+  ]) {
+    await assert.rejects(readTool("search_items", {}, data({ ...page, ...patch })));
+    await assert.rejects(readTool("get_item", { id }, data({ ...row, ...patch })));
+  }
+  const folders = { items: [], offset: 0, total: 0, snapshot: snap };
+  await assert.rejects(readTool("list_folders", {}, data(folders)));
+  const omitted = await readTool(
+    "list_folders",
+    {},
+    data({ ...folders, unsupportedCount: 10_000 }),
+  );
+  assert.equal(omitted.complete, false);
+  assert.equal(omitted.unsupportedCount, 10_000);
+  for (const count of [0, 1, 9999]) {
+    const source = data({ ...page, unsupportedCount: count });
+    const found = await readTool("search_items", {}, source);
+    const empty = await readTool("search_items", { query: "not present" }, source);
+    const single = await readTool("get_item", { id }, data({ ...row, unsupportedCount: count }));
+    assert.equal(found.items.length, 1);
+    assert.deepEqual(empty.items, []);
+    for (const result of [found, empty, single]) {
+      assert.equal(result.coverage, "received-envelope");
+      assert.equal(result.unsupportedCount, count);
+      assert.equal(result.complete, count === 0);
+    }
+  }
+});
+
+test("MCP itself removes credential-bearing userinfo and standalone OTP URIs", async () => {
+  const keep = "https://example.test/path?q=abc%2Bdef&x=%40cell#part";
+  const sensitive = [
+    "\u001f  OtPaUtH://totp/test?secret=omit",
+    "\u007f \u0001 otpauth-migration://offline?data=omit",
+    "\t\nSTEAM:omit",
+    "oT\tpAuTh:omit",
+    "otpauth-migration://[bad host]/omit",
+    withUserinfo("https://example.test/private?a=1#section", "omit", "p@ss"),
+    withUserinfo("ftp://example.test/file", "", "omit"),
+    "//omit:password@example.test",
+    "\u007f https://omit@example.test",
+    "https://omit:password@[invalid/",
+  ];
+  const fields = [...sensitive, keep, "Ordinary text"].map((value) => ({
+    type: "text",
+    name: null,
+    value,
+  }));
+  const item = {
+    ...detail,
+    uris: [...sensitive, keep, "not a URL", "custom:omit@example.test"],
+    fields,
+  };
+  const result = await readTool(
+    "get_item",
+    { id },
+    data({ snapshot: snap, unsupportedCount: 0, item }),
+  );
+  assert.deepEqual(result.item.uris, [
+    "https://example.test/private?a=1#section",
+    "ftp://example.test/file",
+    keep,
+  ]);
+  assert.deepEqual(result.item.fields, fields.slice(-2));
+  assert.ok(!JSON.stringify(result).includes("omit"));
+});
+
+async function instance(record, ciphertext) {
+  const jwt = await token();
+  const bindings = Object.fromEntries(Object.entries(conf).map(([key, val]) => [key, text(val)]));
+  const jwk = { ...(await exportJWK(publicKey)), kid: "test", alg: "RS256", use: "sig" };
+  const mf = new Miniflare({
+    log: new Log(LogLevel.ERROR),
+    cf: false,
+    workers: [
+      output("mcp", bindings, "recludat-mcp", {
+        outboundService: {
+          type: "fetcher",
+          handler(req) {
+            assert.equal(req.url, conf.ACCESS_ISSUER + "/cdn-cgi/access/certs");
+            assert.equal(req.headers.get("cf-access-jwt-assertion"), null);
+            return Response.json({ keys: [jwk] });
+          },
+        },
+      }),
+      output("vault", {
+        CONTROL: service("authority", "Control"),
+        MANAGEMENT_CONNECTION: text(record.connectionId),
+      }),
+      output("sync", {}),
+      fixture("authority", readFileSync("tests/control.mjs", "utf8"), {
+        FIXTURE: text(JSON.stringify(record)),
+        OLD: text(ciphertext),
+      }),
+      fixture("tester", "export default {fetch(){return new Response(null,{status:404})}}", {
+        AUTH: service("authority"),
+        NO_PROPS: service("recludat-vault", "Management"),
+      }),
+    ],
+  });
+  const client = new Client({ name: "synthetic", version: "1.0.0" });
+  const transport = new StreamableHTTPClientTransport(endpoint, {
+    fetch: async (input, options) => {
+      const req = new Request(input, options);
+      const headers = new Headers(req.headers);
+      headers.set("cf-access-jwt-assertion", jwt);
+      return mf.dispatchFetch(req.url, {
+        method: req.method,
+        headers,
+        ...(req.body ? { body: await req.text() } : {}),
+      });
+    },
+  });
+  return { mf, client, transport };
+}
+test("An MCP client can list and call the three packaged tools through authenticated Workers", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const mixed = repeatCipher(prepared, 65);
+    const unsupportedId = "a0000000-0000-4000-8000-000000000005";
+    mixed.unavailableItems.push({ itemId: unsupportedId, reason: "unsupported-cipher-type" });
+    const mock = await setupSnapshot(mixed, enrollment);
+    const { mf, client, transport } = await instance(mock.record, mock.ciphertext);
+    const invoke = (name, args) => client.callTool({ name, arguments: args });
+    const read = async (name, args) => {
+      const result = await invoke(name, args);
+      assert.ok(!result.isError, "Read should have succeeded");
+      return JSON.parse(result.content[0].text);
+    };
+    try {
+      assert.equal((await mf.dispatchFetch(endpoint.href, { method: "POST" })).status, 401);
+      await client.connect(transport);
+      const { tools } = await client.listTools();
+      assert.deepEqual(tools.map((t) => t.name).sort(), [
+        "get_item",
+        "list_folders",
+        "search_items",
+      ]);
+      for (const tool of tools) {
+        assert.equal(tool.annotations.readOnlyHint, true);
+        assert.equal(tool.inputSchema.additionalProperties, false);
+      }
+      assert.equal((await invoke("search_items", {})).isError, true);
+      const env = await mf.getBindings("tester");
+      await env.AUTH.restoreOldData();
+      assert.equal(await env.NO_PROPS.read({ op: "items", offset: 0, snapshot: null }), null);
+      const page = await read("search_items", {});
+      assert.equal(page.items.length, 64);
+      assert.equal(page.nextOffset, 64);
+      const last = await read("search_items", { offset: page.nextOffset, snapshot: page.snapshot });
+      assert.equal(last.nextOffset, null);
+      assert.equal(last.items.length, 1);
+      const args = { id: last.items[0].id, snapshot: last.snapshot };
+      const item = await read("get_item", args);
+      assert.equal(item.item.id, args.id);
+      assert.equal(item.item.totp, null);
+      assert.equal(item.item.password, undefined);
+      const code = await read("get_item", { ...args, totp: true });
+      assert.ok(/^[0-9]{6}$/u.test(code.item.totp.value));
+      const list = await read("list_folders", { snapshot: page.snapshot });
+      assert.ok(Array.isArray(list.folders));
+      for (const result of [page, last, item, code, list]) {
+        assert.equal(result.coverage, "received-envelope");
+        assert.equal(result.unsupportedCount, 1);
+        assert.equal(result.complete, false);
+        assert.ok(!JSON.stringify(result).includes(unsupportedId));
+      }
+      const omitted = await invoke("get_item", { id: unsupportedId, snapshot: page.snapshot });
+      assert.equal(omitted.isError, true);
+      assert.ok(!JSON.stringify(omitted).includes(unsupportedId));
+      const bad = await invoke("get_item", { ...args, slot: "synthetic_private_argument" });
+      assert.equal(bad.isError, true);
+      assert.ok(!JSON.stringify(bad).includes("synthetic_private_argument"));
+      await env.AUTH.revoke();
+      assert.equal((await invoke("get_item", args)).isError, true);
+    } finally {
+      await client.close();
+      await mf.dispose();
+    }
+  }));

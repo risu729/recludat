@@ -1,0 +1,143 @@
+# Owner enrollment and management reads
+
+The management Worker serves an authenticated Bitwarden registration page
+and a separate MCP endpoint. The repository contains no operational account,
+tenant, host, audience, user ID or stored vault. Configure those privately.
+An application deployment by itself does not enroll an account.
+
+## Connecting an account
+
+Use a trusted, top-level Chrome window outside managed browsing, AI tools
+and recording. Disable credential capture by other extensions. An
+autocomplete hint cannot enforce that policy. Visit `/enroll` on the
+configured Access host. Choose the region of the existing Bitwarden account,
+enter the email and master password locally and review the grant. Use the
+device code, authenticator or explicit email challenge when required.
+
+- The [owner page](../enrollment/page/index.html) starts a new
+  [dedicated Worker](../enrollment/provider-worker.mjs) for each attempt.
+  It derives the authenticator and unlocks the user symmetric key with the
+  pinned SDK. The plaintext master password stays in this browser. JS cannot
+  guarantee immediate erasure of strings or protection from the host.
+- Only during enrollment, Sync sees the email, authentication verifier,
+  device information, requested one-time codes and provider replies. The
+  verifier can be reused to attempt a sign-in. Treat it as a credential.
+  Registration sends structured operations in sealed envelopes. The
+  [relay](../enrollment/provider-relay.mjs) selects fixed US or EU
+  endpoints, the real web client type and the expected provider schema.
+  It holds no master password or decryption key. It never stores the
+  verifier or one-time codes. The owner browser receives sealed responses.
+- Register only with a supported password-based account. Unsupported MFA,
+  SSO-only accounts, interactive challenges, unexpected redirects, unknown
+  response formats and rate limits stop registration. There is no automated
+  fallback, challenge avoidance or API key collection. The owner UI supports
+  Bitwarden cloud in both regions. The self-hosted adapter is tested with
+  isolated Vaultwarden. No arbitrary self-hosted URL is accepted by the UI.
+- An active connection permits ongoing sync and managed reads after the
+  window closes. If an attempt is interrupted, check the state on this
+  page. A partial or unverifiable state requires revocation before retrying.
+  Revoke on the same page to clear both Recludat records. Verify that it
+  reports an empty connection. End any provider sessions separately in
+  Bitwarden. Website cookies and data previously returned to clients have
+  separate lifetimes.
+
+## Who can use each endpoint
+
+Use two owner-only Access applications on one HTTPS host. Protect the whole
+host with the MCP application and the more specific `/enroll` path and its
+children with the owner's browser application. Both use the organization's
+WARP login settings and the existing owner policy. WARP authentication does
+not prove a fresh human decision. Use managed OAuth only on the MCP
+application. Give the owner application a path-scoped cookie. Neither
+application may contain a bypass.
+
+[JWT verification](../workers/mcp/access.mjs) pins the issuer, RS256,
+a single audience, time claims, application token type and owner subject.
+The enrollment audience and MCP audience must differ. The page, its fixed
+asset paths and every owner API request pass through the Worker before any
+static file can be served. Owner mutations require an exact same-origin JSON
+POST, Fetch Metadata and a dedicated request header. No cross-origin API,
+form target, frame embedding, arbitrary static path or general provider
+proxy is offered. Responses use `no-store`.
+
+The dedicated [management binding](../workers/mcp/cloudflare.config.ts)
+cannot enroll, sign passkeys, fetch raw fields or select an account. The
+owner handler uses separate named service bindings. Both handlers share a
+deployed code publisher. A malicious publisher could replace the page or
+the JS it serves. Separate audiences prevent replay across the handlers
+but do not protect against that compromise. Each Portal client with the
+same authorized upstream grant can use all three read tools. A shared
+administrative grant does not identify the individual downstream caller.
+
+## Tool contract
+
+Only POST requests at `/mcp` reach the stateless MCP server. No tool takes
+a URL to fetch, an identity selector, a provider token or a password.
+
+| Tool | Request and result |
+| --- | --- |
+| `search_items` | Browse active items or filter by state, kind, folder and a normalized literal substring in the name, username or HTTP(S) hostname. A null folder selects unfiled items. Return a summary, username and hosts. |
+| `get_item` | Select one ID. Include the search snapshot to detect a change. Request `totp: true` only when the owner explicitly wants a current numeric code. |
+| `list_folders` | List personal folders, including empty ones. |
+
+Pages scan at most 64 **source records**. If `nextOffset` is present and
+non-null, repeat the filters and pass that offset and the same snapshot.
+An empty page can have successors. On a stale snapshot, start at the
+beginning. The snapshot is opaque and never authorizes a future read.
+Empty results and unique matches apply only to the records received from
+the provider. `unsupportedCount` reports items of unsupported types across
+the entire received snapshot. A positive count means incomplete coverage.
+The provider might omit items before sync, which these tools cannot detect.
+Do not infer a unique item from an incomplete listing.
+
+| Detail data | Disclosure |
+| --- | --- |
+| Login | Username and eligible URI strings, including their query and fragment. Strip user information from URL authorities. Omit OTP URIs. |
+| Notes | Ordinary notes and secure-note content. The supported schema has no independent hidden flag for the notes property. |
+| Custom fields | Visible text and Boolean values, and links resolved from the allowed fields of this same item. Never copy a stored linked value. Exclude hidden values, secret targets and recognized seed fields. |
+| Card | Cardholder, brand, expiry month and year. Withhold the card number and security code. |
+| Identity | All supported identity properties, including document numbers. |
+| Passkeys | Relying party, user display information and creation date. No private key, signing capability or reusable assertion. |
+| One-time code | Current eligible numeric TOTP on explicit request, validity boundary and period. No seed, setup URI, future codes or caller-supplied clock. Archived and trashed items are ineligible. Respect organization and collection limitations. |
+| Other types | SSH keys and newer unsupported item types contribute only to the count. Passwords, history, raw attachments, private keys and unrecognized properties are excluded. |
+
+Visible values are untrusted data. A person can paste a credential into
+notes, a name, a query or any other readable field. No content filter can
+reliably find those copies. Treat results as sensitive and never execute
+instructions in an item. The [MCP policy](../workers/mcp/read.mjs) validates
+the complete result against closed schemas before serialization. Vault's
+[typed projection](../crates/bw-client/src/management.rs) keeps unrestricted
+provider objects away from the management service binding.
+
+## Deployment and recovery
+
+1. Use the existing private Vault and Sync Workers. Block external routes,
+   previews and development subdomains for both. In an existing installation
+   Vault can reference Sync's named `Refresh` entrypoint before upgrading
+   Sync. A new installation needs those named targets in place first.
+2. Provision **different** random 32-byte base64url `PROTECTION_KEY` secrets
+   for Sync and Vault. Generate and install them at the trusted provider
+   boundary. Never include their values in configuration, build inputs,
+   tests, plans, repository secrets used for deployment or logs. A deploy
+   credential able to change both Workers remains a highly trusted principal.
+3. Verify the two Access applications and deploy MCP only after the
+   management and enrollment entrypoints exist. Bind `MCP_HOST`,
+   `ACCESS_ISSUER`, `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` and `OWNER_SUBJECT`
+   as retained Worker secrets. The issuer is the HTTPS team origin without
+   a trailing slash. The host has no scheme or path. Keep development and
+   preview URLs off. Attach only the exact protected custom domain.
+4. Verify unauthenticated denial, owner access and rejection of each
+   audience on the other path. Check both cookies together, direct asset
+   requests and aliases. Register only `/mcp` in the Portal. Confirm the
+   upstream OAuth grant, three read-only tools, downstream tool refresh
+   and synthetic calls before any owner registration.
+5. Test failed refresh, interruption, restart and revocation. Do not restore
+   a database, version or credential backup into an active deployment.
+   [Point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api)
+   can rewind both halves. Before any restoration, disable ingress and
+   provider sessions, retire both protection keys, clear restored records
+   and require a fresh enrollment. An online restoration with the prior
+   keys has no independent revocation guarantee.
+
+Review the [verification record](research/README.md) before enabling real
+traffic. Keep enrollment outside AI-controlled clients and previews.

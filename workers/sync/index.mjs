@@ -1,12 +1,90 @@
-import { WorkerEntrypoint } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { authorized, ownerEntry, registration } from "../owner.mjs";
+import { AccountStore } from "../state.mjs";
+import { relay, stage, pull, confirm } from "./session.mjs";
 import { envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
 
-// The only outbound binding in the deployment is Vault's narrow intake.
-// An upstream client is injected in synthetic tests. No provider access has
-// been enabled for production. No arbitrary URL, content or token argument.
+export class SyncState extends DurableObject {
+  #store;
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.#store = new AccountStore(ctx.storage, "sync", env.PROTECTION_KEY);
+  }
+  status() {
+    return this.#store.ownerStatus();
+  }
+  alarm() {
+    return this.#store.expire(this.ctx.storage);
+  }
+  async begin(expected, ticket) {
+    const key = await this.#store.begin(expected, ticket);
+    await this.ctx.storage.setAlarm(ticket.expiresAt);
+    return key;
+  }
+  revoke(id) {
+    return this.#store.revoke(id);
+  }
+  async relay(id, index, payload) {
+    try {
+      return await relay(this.#store, id, index, payload);
+    } catch {
+      return null;
+    }
+  }
+  async stage(id, payload) {
+    try {
+      return await stage(this.#store, id, payload);
+    } catch {
+      return false;
+    }
+  }
+  async pull(id) {
+    try {
+      return await pull(this.#store, id);
+    } catch {
+      return null;
+    }
+  }
+  async confirm(id, digest) {
+    try {
+      return await confirm(this.#store, id, digest);
+    } catch {
+      return false;
+    }
+  }
+}
+export class Enrollment extends ownerEntry("sync") {
+  async relay(id, index, payload) {
+    try {
+      return await registration(this.ctx, "sync").relay(id, index, payload);
+    } catch {
+      return null;
+    }
+  }
+}
+// The bound source for a live read is selected at deployment.
 export class Refresh extends WorkerEntrypoint {
+  #state() {
+    authorized(this.ctx.props, "recludat-vault", "source-v1");
+    return this.ctx.exports.SyncState.getByName("primary");
+  }
+  async pull(id) {
+    try {
+      return await this.#state().pull(id);
+    } catch {
+      return null;
+    }
+  }
+  async confirm(id, digest) {
+    try {
+      return await this.#state().confirm(id, digest);
+    } catch {
+      return false;
+    }
+  }
   async refresh(connectionId) {
     try {
+      if (this.ctx.props?.scope || this.env.PROTECTION_KEY) return false;
       identifier(connectionId);
       // Begin marks the old generation stale before reading from the source.
       if ((await this.env.INGEST.begin(connectionId)) !== true) return false;

@@ -103,16 +103,66 @@ cookies and browser storage. It contains no form, user session or real
 credentials. It does not establish memory erasure, browser crash safety,
 production identity, durable replay protection or secure transport.
 
+## December 21 JST · Hosted owner and read-only MCP builds
+
+The first combined local CI run after adding these paths passed 148 Node
+tests and two native Rust tests with no skips. That count includes the
+earlier comparison suite. The standalone client WASM was 200,005 bytes.
+The provider WASM was 2,465,098 bytes. The owner page loads a separate
+8,712,803-byte WASM module from the pinned npm SDK. Cloudflare dry runs
+validated all three build outputs. They did not install an account, enable
+a hostname, inspect production logging or establish live memory limits.
+
+- [Browser and Worker round trip](../../tests/owner-connection.test.mjs).
+  A loopback HTTPS listener with an ephemeral test certificate exercised
+  Chrome's origin and Fetch Metadata headers. A synthetic issuer signed
+  separate owner and MCP grants. The unmodified three Worker builds served
+  the owner page, handled an Argon2id and two-step login, sealed each
+  operation and activated separate encrypted SQLite records. A real MCP
+  SDK client called all three tools. Both objects were evicted and reopened
+  before use and after revocation. Ordinary changes propagated on the next
+  read. An old handle failed after an item was removed and restored.
+  Unavailable or corrupt responses and replayed setup attempts failed.
+- [Transport tests](../../tests/enrollment-provider-relay.test.mjs) used
+  controlled cloud responses. An ordinary cross-origin browser cannot assume
+  access to the identity service. The relay uses the real Chrome web client
+  type. The [provider protocol](../../enrollment/provider-protocol.mjs) supports
+  the tested V2 baseline in the
+  [server constants](https://github.com/bitwarden/server/blob/416c90ae0a4025ac4ce9b209c9d78beabebfe60c/src/Core/KeyManagement/Constants.cs#L5-L6).
+  The [Vaultwarden tests](../../tests/vaultwarden.test.mjs) used an isolated
+  instance of 1.37.5 with no host port. They exercised genuine provider
+  registration, login, encrypted updates, sync and browser origin checks.
+  Neither suite used an operational account.
+- [Sync](../../tests/sync-session.test.mjs) checked durable reservation,
+  one-use material, rotation, failure between writes, interrupted reads,
+  late revocation, ordinary changes and an enrollment interrupted by an
+  edit. [Ordering](../../tests/enrollment-provider-order.test.mjs) checked
+  that the same admitted bytes define both the digest and page order.
+  A change entirely inside an already unsupported item need not change
+  its marker. The count describes only the received envelope.
+- [Management](../../tests/management.test.mjs) and
+  [MCP](../../tests/mcp.test.mjs) checked strict field projection, linked
+  values, explicit current codes, unsupported markers, URL credentials,
+  pagination, invalid schemas and service binding selection.
+- [Response protection](../../tests/response-packet.test.mjs) exercised
+  2, 4 and 16 MiB synthetic messages between local workerd and Chrome.
+  In a separate one-process measurement, encryption at 16 MiB increased
+  peak process RSS by about 121 MiB over a warmed empty response. This
+  includes synthetic input generation and measures neither isolate memory
+  nor a full upstream exchange. Treat 16 MiB as a wire limit. Test small
+  inputs first and measure realistic peak usage at the edge.
+
 ## Conditions for real enrollment
 
-- Verify the same browser-only unlock with an authenticated owner session,
-  a complete provider exchange and protected storage. Include Argon2id and
-  supported legacy accounts, rejection of unsupported formats, server and
-  account substitution, empty vaults and single use across restarts.
-- Test protected durable restart, successful key rotation against Pateat,
-  organization changes, rollback and independent revocation, including a
-  real interruption before atomic publication. Measure realistic vault
-  sizes, concurrency, storage, peak memory and latency.
+- Verify the live Access owner, the two distinct audiences and all path
+  boundaries, protected assets, anonymous rejection, Portal authorization
+  and client discovery with synthetic data. Verify that no sensitive
+  values are recorded by any enabled logging or tracing path.
+- Verify restart, key rotation, organization changes, interrupted
+  publication and revocation with the deployed storage. Keep restoration
+  offline. Both records together lack independent protection against a
+  coordinated rollback under the same keys. Follow the
+  [recovery procedure](../management.md#deployment-and-recovery).
 - Measure the cost of admitting and hashing the full envelope on every request.
   At 10,000 items with full 64-item pages, two complete listings and a field
   require 315 requests. Vault opens a page or one selected item after validating
@@ -133,10 +183,10 @@ production identity, durable replay protection or secure transport.
   [narrow maintenance advisory](../../deny.toml) for chrono. Check for a
   maintained compatible release on each update. Keep enrollment and all
   real-account tests subject to separate approval.
-- Check every caller's named entrypoints. Neither Sync nor a public router
-  may request arbitrary decryption. Public pages, routers and both MCP
-  clients must lack Pateat's catalog binding. Verify that no public or
-  preview URL can invoke the Workers.
+- Check every caller's named entrypoints. Neither Sync nor the public
+  router may request arbitrary decryption. Both MCP clients must lack
+  Pateat's catalog binding. Verify the private Workers have no public
+  routes and that none of the three has a preview or development URL.
 - Test missing state, partial sync, concurrent refreshes, delayed responses,
   manual locks, logout, expiry, revocation and image or extension updates.
   Never release stale data after a failed sync.
@@ -148,12 +198,11 @@ production identity, durable replay protection or secure transport.
 
 ## Conditions for management operations
 
-Before enabling management reads, test responses, search and errors for
-unintended disclosure. The
-[management design](../design.md#recludat-mcp-and-changes) keeps saved password
-disclosure undecided. A write handler needs separate entrypoints, schema and
-authorization, preservation of unknown fields and reconciliation after ambiguous
-results.
+The [management design](../design.md#recludat-mcp-and-changes) limits
+the three tools to read access. Verify deployed responses, search and
+errors for unintended disclosure. Each write operation needs a separate
+entrypoint, schema and authorization, preservation of unknown fields and
+reconciliation after ambiguous results.
 
 ### Limits imposed by the provider
 

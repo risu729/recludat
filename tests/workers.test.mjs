@@ -1,71 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { compare } from "./setup.mjs";
 import { repeatCipher } from "./fixtures.mjs";
 import { assertion, makeBackend, password, setupSnapshot, unavailable } from "./managed.mjs";
 import { createClient } from "../client/connection.mjs";
 
-const compatibilityDate = "2026-12-17";
-const dev = {
-  outboundService: {
-    type: "fetcher",
-    handler: () => {
-      throw new Error("Outbound HTTP disabled");
-    },
-  },
-};
-const service = (worker, exportName) => ({ type: "worker", worker, exportName });
-const text = (value) => ({ type: "text", value });
-
-function output(worker, bindings, name = "recludat-" + worker) {
-  const path = resolve(`workers/${worker}/.cloudflare/output/v1/workers/default`);
-  const config = JSON.parse(readFileSync(path + "/worker.config.json", "utf8"));
-  assert.equal(config.name, "recludat-" + worker);
-  assert.equal(config.workersDev, false);
-  assert.equal(config.previewUrls, false);
-  assert.equal(config.compatibilityDate, compatibilityDate);
-  assert.equal(config.routes, undefined);
-  assert.equal(config.domains, undefined);
-  assert.deepEqual(
-    config.env ?? {},
-    worker === "sync"
-      ? {
-          INGEST: service("recludat-vault", "SyncIngress"),
-        }
-      : {},
-  );
-  const modulesRoot = path + "/bundle";
-  const { mainModule } = config.manifest;
-  const modules = {
-    [mainModule]: { type: "esm", contents: readFileSync(modulesRoot + "/" + mainModule, "utf8") },
-  };
-  for (const [file, module] of Object.entries(config.manifest.modules)) {
-    assert.equal(module.type, "wasm");
-    modules[file] = { type: "wasm", contents: readFileSync(modulesRoot + "/" + file) };
-  }
-  assert.equal(Object.keys(modules).length, worker === "sync" ? 1 : 2);
-  const env = { ...config.env, ...bindings };
-  return {
-    config: {
-      name,
-      compatibilityDate,
-      manifest: { modulesRoot, modules, mainModule },
-      env,
-      exports: config.exports,
-    },
-    dev,
-  };
-}
-function fixture(name, source, env) {
-  const manifest = {
-    mainModule: "index.mjs",
-    modules: { "index.mjs": { type: "esm", contents: source } },
-  };
-  return { config: { name, compatibilityDate, manifest, env }, dev };
-}
+import { output, service, fixture, text } from "./runtime.mjs";
 
 function suite({ stamp, account, record, ciphertext }) {
   return new Miniflare({

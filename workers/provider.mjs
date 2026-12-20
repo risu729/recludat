@@ -12,16 +12,45 @@ function requireValue(result) {
   return result.data;
 }
 
+// This metadata comes exclusively from the verified envelope. Never accept
+// permission flags, folder ciphertexts or a clock from a management caller.
+function managementRead({ encryptedMetadata: { folders, collections } }, selection) {
+  const ids = new Set();
+  for (const group of [...folders, ...collections]) {
+    const id = group.id.toLowerCase();
+    if (ids.has(id)) throw new Error("unavailable");
+    ids.add(id);
+  }
+  const { op, offset } = selection;
+  if (op === "folders") return { op, folders: folders.slice(offset, offset + 64) };
+  const permitted = Object.fromEntries(
+    collections
+      .filter((group) => group.hidePasswords === false)
+      .map((group) => [group.id.toLowerCase(), group.organizationId.toLowerCase()]),
+  );
+  if (op === "items") return { op, collections: permitted };
+  return { op, collections: permitted, totp: selection.totp, nowMs: selection.nowMs };
+}
+
 export async function openProvider(openSnapshot, envelope, enrollment, selection) {
   const data = requireValue(admitPreparedBitwardenAccount(envelope, enrollment.profile));
   const own = enrollment.metadata;
+  const verifyManagement = selection?.op === "verify-management";
+  const managementReadOnly = ["folders", "items", "item"].includes(selection?.op);
+  // The pinned mapper strips unsupported kinds to unique ID/reason markers.
+  // Only the management channel can report those omissions to the caller.
+  // Account admission normalizes IDs and checks duplicates across both lists.
   if (
     data.binding.profile.connectionId !== own.connectionId ||
     data.binding.userId !== own.userId ||
     data.binding.accountVersion !== own.accountVersion ||
     data.binding.email !== enrollment.email ||
     ![1, 2].includes(own.securityVersion) ||
-    data.unavailableItems.length ||
+    data.ciphers.length + data.unavailableItems.length > 10_000 ||
+    data.unavailableItems.some(
+      ({ reason }) =>
+        !(verifyManagement || managementReadOnly) || reason !== "unsupported-cipher-type",
+    ) ||
     !data.uriMatchContext
   )
     throw new Error("unavailable");
@@ -29,13 +58,19 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
   // missing organization keys. Publication opens every cipher. A read of
   // that verified generation opens only its page or selected item.
   let ciphers = data.ciphers;
-  if (selection !== undefined) {
-    if (selection.op === "catalog") {
+  let management;
+  if (selection !== undefined && !verifyManagement) {
+    if (managementReadOnly) {
+      management = managementRead(data, selection);
+    }
+    if (selection.op === "folders") {
+      ciphers = [];
+    } else if (selection.op === "catalog" || selection.op === "items") {
       ciphers = ciphers.slice(selection.offset, selection.offset + 64);
-    } else {
+    } else if (["field", "assertion", "item"].includes(selection.op)) {
       ciphers = ciphers.filter((cipher) => cipher.id === selection.item);
       if (ciphers.length !== 1) throw new Error("unavailable");
-    }
+    } else throw new Error("unavailable");
   }
   const args = {
     user: {
@@ -52,10 +87,21 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
     },
     minimumSecurityVersion: Math.max(data.minimumSecurityVersion, own.securityVersion),
     ciphers,
+    management,
   };
   const opened = await openSnapshot(JSON.stringify(args), isTotpSeed);
   try {
     const { securityVersion, items } = JSON.parse(opened.describe());
+    if (verifyManagement) {
+      // Verify every supported cipher before activation. Never hand this
+      // unrestricted verification handle to the management read path.
+      if (
+        items.length !== ciphers.length ||
+        items.some((item, index) => item.id !== ciphers[index].id)
+      )
+        throw new Error("unavailable");
+      return { securityVersion, close: () => opened.free() };
+    }
     return {
       items,
       securityVersion,

@@ -1,0 +1,630 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
+import { fidoPrivateKey } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
+import { isTotpSeed } from "pateat/packages/bitwarden/src/totp";
+import { openSnapshot } from "../.build/bw_client.js";
+import { openProvider } from "../workers/provider.mjs";
+import { manage } from "../workers/vault/management.mjs";
+import { readTool } from "../workers/mcp/read.mjs";
+import { now, page, prepare, rawFixture, repeatCipher, rp } from "./fixtures.mjs";
+import { openVerified } from "../workers/vault/operations.mjs";
+import { localValue } from "./local.mjs";
+import { setupSnapshot } from "./managed.mjs";
+import { compare } from "./setup.mjs";
+
+const firstPage = { op: "items", offset: 0, snapshot: null };
+const folders = { ...firstPage, op: "folders" };
+const detail = (id, snapshot = null, totp = false) => ({ op: "item", id, snapshot, totp });
+const unavailable = /^Error: unavailable$/u;
+const clock = () => now;
+
+async function service(data, enrollment) {
+  const fixture = await setupSnapshot(data, enrollment);
+  assert.equal(await fixture.stage(), true);
+  const read = (request) =>
+    manage(fixture.control, openSnapshot, fixture.account.connectionId, request, clock);
+  return { ...fixture, read };
+}
+
+// Only encrypt synthetic values with the existing public test fixture.
+function seal(enrollment, text) {
+  const key = Uint8Array.fromBase64(enrollment.userKey);
+  try {
+    return nodeSdk.PureCrypto.symmetric_encrypt_string(text, key);
+  } finally {
+    key.fill(0);
+  }
+}
+
+function exclude(value, forbidden) {
+  const output = JSON.stringify(value);
+  for (const key of forbidden) assert.ok(!output.includes(key), "Protected data in response");
+}
+
+test("Management and the MCP reader agree on visible login data and opt-in codes", () =>
+  compare("uri-totp", async ({ prepared, enrollment, local }) => {
+    const cipher = prepared.ciphers[0];
+    const source = local.items[0];
+    const { id } = cipher;
+    const url = page + "?client=sample&mode=signup#demo";
+    cipher.login.uris.push({ uri: seal(enrollment, url), uriChecksum: null, match: 3 });
+    cipher.login.uris.push({
+      uri: seal(enrollment, "otpauth://totp/demo?secret=ignored"),
+      uriChecksum: null,
+      match: 3,
+    });
+    cipher.notes = seal(enrollment, "Visible note");
+    cipher.attachments = [
+      {
+        id: "synthetic-attachment",
+        url: "https://files.invalid/temporary-link",
+        fileName: seal(enrollment, "Attachment label"),
+        size: "16",
+        key: null,
+      },
+    ];
+    cipher.passwordHistory = [
+      { password: seal(enrollment, "History sentinel"), lastUsedDate: cipher.revisionDate },
+    ];
+    cipher.fields.push(
+      { name: null, type: 3, linkedId: 100, value: cipher.login.password },
+      { name: null, type: 0, linkedId: null, value: cipher.login.totp },
+      { name: null, type: 0, linkedId: null, value: seal(enrollment, "STEAM://ignored") },
+      {
+        name: null,
+        type: 0,
+        linkedId: null,
+        value: seal(enrollment, "otpauth://totp/demo?SECRET=redacted"),
+      },
+      { name: null, type: 0, linkedId: 101, value: cipher.login.password },
+    );
+    const api = await service(prepared, enrollment);
+    const result = await readTool("search_items", { query: rp }, api, clock);
+    assert.equal(result.items.length, 1);
+    assert.equal(result.unsupportedCount, 0);
+    assert.equal(result.complete, true);
+    const [row] = result.items;
+    assert.equal(row.username, source.login.username);
+    assert.equal(row.hasTotp, true);
+    assert.deepEqual(row.hosts, [rp]);
+    assert.equal(row.kind, "login");
+    exclude(result, ["client=sample", "Visible note"]);
+    const { snapshot } = result;
+    assert.match(snapshot, /^[a-f0-9]{64}$/u);
+    const { item } = await readTool("get_item", { id, snapshot }, api, clock);
+    assert.equal(item.notes, "Visible note");
+    assert.equal(item.totp, null);
+    assert.deepEqual(item.uris, [page, url]);
+    assert.equal(item.fields.length, 3);
+    assert.deepEqual(
+      item.fields.map((f) => f.type),
+      ["text", "boolean", "linked"],
+    );
+    assert.equal(item.fields[0].value, source.fields[0].value);
+    assert.equal(item.fields[1].value, source.fields[2].value === "true");
+    assert.deepEqual(item.fields[2], {
+      type: "linked",
+      name: null,
+      linkedId: 100,
+      value: source.login.username,
+    });
+    const withCode = await readTool("get_item", { id, totp: true }, api, clock);
+    const expected = localValue(source, prepared, "login.totp-code", true);
+    assert.equal(withCode.item.totp.period, expected.period);
+    assert.equal(withCode.item.totp.validUntilMs, expected.validUntilMs);
+    assert.ok(withCode.item.totp.value === expected.value);
+    exclude(
+      [result, item, withCode],
+      [
+        source.login.password,
+        source.login.totp,
+        source.fields[1].value,
+        "History sentinel",
+        "Attachment label",
+        "synthetic-attachment",
+        "temporary-link",
+        "STEAM://",
+        "otpauth://",
+        enrollment.userKey,
+      ],
+    );
+  }));
+
+test("Management snapshots cannot redeem a Pateat field or expand unbounded links", () =>
+  compare("v1", async ({ prepared, enrollment }) => {
+    const cipher = prepared.ciphers[0];
+    const selection = { op: "item", item: cipher.id, totp: false, nowMs: now };
+    const projection = await openProvider(openSnapshot, prepared, enrollment, selection);
+    try {
+      await assert.rejects(
+        projection.opened.field(cipher.id, "login.password", false, now, isTotpSeed),
+      );
+    } finally {
+      projection.close();
+    }
+    cipher.login.username = seal(enrollment, "x".repeat(80_000));
+    cipher.fields = Array.from({ length: 30 }, () => ({
+      name: null,
+      type: 3,
+      linkedId: 100,
+      value: null,
+    }));
+    const api = await service(prepared, enrollment);
+    assert.equal((await api.read(firstPage)).total, 1);
+    // The private provider enforces the limit before the RPC response is serialized.
+    await assert.rejects(openProvider(openSnapshot, prepared, enrollment, selection));
+    await assert.rejects(api.read(detail(cipher.id)), unavailable);
+  }));
+
+test("Only safe links, public card details, identity numbers and secure notes are projected", () =>
+  compare("v1", async ({ prepared, enrollment }) => {
+    const encode = (text) => seal(enrollment, text);
+    const linked = (linkedId) => ({
+      linkedId,
+      type: 3,
+      name: null,
+      value: encode("Ignored alias"),
+    });
+    const data = repeatCipher(prepared, 3);
+    const [note, card, identity] = data.ciphers;
+    for (const row of data.ciphers) row.login = null;
+    Object.assign(note, {
+      type: 2,
+      secureNote: { type: 0 },
+      notes: encode("Plain note"),
+      fields: [{ name: null, type: 0, linkedId: null, value: encode("Custom text") }, linked(100)],
+    });
+    Object.assign(card, {
+      type: 3,
+      card: {
+        cardholderName: encode("Sample Owner"),
+        expMonth: encode("02"),
+        expYear: encode("2032"),
+        brand: encode("Example"),
+        number: encode("Card sentinel"),
+        code: encode("Security sentinel"),
+      },
+      fields: [100, 300, 301, 302, 303, 304, 305, 412].map(linked),
+    });
+    Object.assign(identity, {
+      type: 4,
+      identity: {
+        title: encode("Dr"),
+        firstName: encode("Test"),
+        lastName: encode("Person"),
+        ssn: encode("ID-1"),
+        passportNumber: encode("ID-2"),
+        licenseNumber: encode("ID-3"),
+        email: encode("person@example.test"),
+      },
+      fields: [100, 101, 305, 412, 414, 415, 418].map(linked),
+    });
+    const api = await service(data, enrollment);
+    const details = [];
+    for (const row of data.ciphers) {
+      const { item } = await readTool("get_item", { id: row.id, totp: true }, api, clock);
+      assert.equal(item.totp, null);
+      assert.equal(item.hasTotp, false);
+      details.push(item);
+    }
+    const [n, c, i] = details;
+    assert.equal(n.notes, "Plain note");
+    assert.deepEqual(n.fields, [{ name: null, type: "text", value: "Custom text" }]);
+    assert.deepEqual(c.card, {
+      cardholderName: "Sample Owner",
+      expMonth: "02",
+      expYear: "2032",
+      brand: "Example",
+    });
+    assert.deepEqual(
+      c.fields.map((f) => f.linkedId),
+      [300, 301, 302, 304],
+    );
+    assert.deepEqual(
+      c.fields.map((f) => f.value),
+      ["Sample Owner", "02", "2032", "Example"],
+    );
+    assert.equal(i.identity.email, "person@example.test");
+    assert.equal(i.identity.ssn, "ID-1");
+    assert.equal(i.identity.passportNumber, "ID-2");
+    assert.equal(i.identity.licenseNumber, "ID-3");
+    assert.deepEqual(
+      i.fields.map((f) => f.value),
+      ["ID-1", "ID-2", "ID-3", "Dr Test Person"],
+    );
+    exclude(details, ["Ignored alias", "Card sentinel", "Security sentinel"]);
+  }));
+
+test("Only public passkey labels reach management", () =>
+  compare("uri-passkey", async ({ prepared, enrollment, remote }) => {
+    const api = await service(prepared, enrollment);
+    const { item } = await readTool("get_item", { id: prepared.ciphers[0].id }, api, clock);
+    assert.equal(item.passkeys.length, 1);
+    const [entry] = item.passkeys;
+    assert.equal(entry.rpId, rp);
+    assert.equal(entry.userName, remote.items[0].credentials[0].userName);
+    assert.deepEqual(Object.keys(entry).sort(), [
+      "creationDate",
+      "rpId",
+      "rpName",
+      "userDisplayName",
+      "userName",
+    ]);
+    exclude(item, [fidoPrivateKey, "keyValue", "credentialId", "userHandle"]);
+  }));
+
+test("Browse whole snapshots and personal folders with a pinned continuation", () =>
+  compare("v1", async ({ prepared, enrollment, local }) => {
+    const data = repeatCipher(structuredClone(prepared), 65);
+    const [first] = data.ciphers;
+    data.encryptedMetadata.folders = data.ciphers.map(({ name, revisionDate }, i) => ({
+      id: "70000000-0000-4000-8000-" + String(i + 1).padStart(12, "0"),
+      name,
+      revisionDate,
+    }));
+    first.folderId = data.encryptedMetadata.folders[0].id;
+    first.deletedDate = first.revisionDate;
+    data.ciphers[1].archivedDate = first.revisionDate;
+    const api = await service(data, enrollment);
+    const records = await api.read(firstPage);
+    const { snapshot } = records;
+    assert.equal(records.total, 65);
+    assert.deepEqual(
+      records.items.map((row) => row.id),
+      data.ciphers.slice(0, 64).map((row) => row.id),
+    );
+    assert.equal(records.items[0].deleted, true);
+    assert.equal(records.items[1].archived, true);
+    assert.equal(records.items[0].folderId, first.folderId);
+    const continuation = await api.read({ ...firstPage, offset: 64, snapshot });
+    assert.equal(continuation.items.length, 1);
+    assert.equal(continuation.items[0].id, data.ciphers.at(-1).id);
+    const match = await readTool(
+      "search_items",
+      { state: "trash", folderId: first.folderId },
+      api,
+      clock,
+    );
+    assert.equal(match.items.length, 1);
+    assert.equal(match.nextOffset, 64);
+    assert.equal(match.complete, false);
+    const page1 = await readTool("list_folders", {}, api, clock);
+    assert.equal(page1.snapshot, snapshot);
+    assert.equal(page1.folders.length, 64);
+    assert.equal(page1.folders[0].name, local.items[0].name);
+    assert.equal(page1.nextOffset, 64);
+    const page2 = await readTool("list_folders", { offset: 64, snapshot }, api, clock);
+    assert.equal(page2.nextOffset, null);
+    assert.equal(page2.complete, true);
+    assert.deepEqual(
+      page2.folders.map((entry) => entry.id),
+      [data.encryptedMetadata.folders.at(-1).id],
+    );
+    for (const op of ["items", "folders"]) {
+      await assert.rejects(api.read({ op, offset: 64, snapshot: null }), unavailable);
+      await assert.rejects(api.read({ op, offset: 64, snapshot: "0".repeat(64) }), unavailable);
+      await assert.rejects(api.read({ op, offset: 65, snapshot }), unavailable);
+    }
+    const empty = await service({ ...prepared, ciphers: [] }, enrollment);
+    for (const request of [firstPage, folders]) {
+      const result = await empty.read(request);
+      assert.equal(result.total, 0);
+      assert.deepEqual(result.items, []);
+    }
+  }));
+
+test("Ambiguous folder identities and unreadable names cannot yield an incomplete page", () =>
+  compare("v1", async ({ prepared, enrollment }) => {
+    const { id, name, revisionDate } = prepared.ciphers[0];
+    const entry = { id, name, revisionDate };
+    const metadata = prepared.encryptedMetadata;
+    metadata.folders = [entry, { ...entry, id: id.toUpperCase() }];
+    const conflict = await service(prepared, enrollment);
+    await assert.rejects(conflict.read(folders), unavailable);
+    // The SDK otherwise reports a failed folder name as an empty label.
+    metadata.folders = [{ ...entry, name: name.replace(/^2\..{2}/u, "2.DF") }];
+    const corrupt = await service(prepared, enrollment);
+    await assert.rejects(corrupt.read(folders), unavailable);
+  }));
+
+test("Organization and collection controls restrict opt-in codes", () =>
+  compare("org", async ({ prepared, enrollment }) => {
+    const cipher = prepared.ciphers[0];
+    const { id, organizationId, name } = cipher;
+    const group = {
+      id: "70000000-0000-4000-8000-000000000007",
+      name,
+      organizationId,
+      hidePasswords: false,
+      readOnly: true,
+      manage: false,
+      type: 0,
+    };
+    // Use this fixture's synthetic organization-encrypted text as the
+    // test input for the SDK's permissive, bare-key code generator.
+    cipher.login.totp = cipher.login.username;
+    cipher.collectionIds = [group.id];
+    cipher.organizationUseTotp = true;
+    prepared.encryptedMetadata.collections = [group];
+    const inspect = async (data) => {
+      const api = await service(data, enrollment);
+      const available = (await api.read(firstPage)).items[0].hasTotp;
+      const { item } = await api.read(detail(id, null, true));
+      assert.equal(item.hasTotp, available);
+      return item;
+    };
+    const allowed = await inspect(prepared);
+    assert.ok(allowed.hasTotp && /^[0-9]{6}$/u.test(allowed.totp.value));
+    for (const change of [
+      (row) => {
+        row.organizationUseTotp = false;
+      },
+      (row) => {
+        row.viewPassword = false;
+      },
+      (row) => {
+        row.collectionIds = [];
+      },
+      (row) => {
+        row.collectionIds.push(crypto.randomUUID());
+      },
+      (_row, collection) => {
+        collection.hidePasswords = true;
+      },
+      (_row, collection) => {
+        collection.organizationId = crypto.randomUUID();
+      },
+    ]) {
+      const data = structuredClone(prepared);
+      change(data.ciphers[0], data.encryptedMetadata.collections[0]);
+      const item = await inspect(data);
+      assert.equal(item.hasTotp, false);
+      assert.equal(item.totp, null);
+    }
+  }));
+
+test("Inactive and protected logins withhold codes; a code cannot outlive final confirmation", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const data = repeatCipher(prepared, 4);
+    const [active, deleted, archived, restricted] = data.ciphers;
+    deleted.deletedDate = active.revisionDate;
+    archived.archivedDate = active.revisionDate;
+    restricted.viewPassword = false;
+    const api = await service(data, enrollment);
+    for (const cipher of [deleted, archived, restricted]) {
+      const { item } = await api.read(detail(cipher.id, null, true));
+      assert.equal(item.totp, null);
+      assert.equal(item.hasTotp, false);
+    }
+    const request = detail(active.id, null, true);
+    const valid = await api.read(request);
+    let instant = now;
+    const confirm = api.control.confirm;
+    api.control.confirm = async (...args) => {
+      instant = valid.item.totp.validUntilMs;
+      return confirm(...args);
+    };
+    await assert.rejects(
+      manage(api.control, openSnapshot, api.account.connectionId, request, () => instant),
+      unavailable,
+    );
+  }));
+
+test("Only the fixed read vocabulary is accepted, with no caller-selected account or generation", () =>
+  compare("v1", async ({ prepared, enrollment }) => {
+    const api = await service(prepared, enrollment);
+    const { id } = prepared.ciphers[0];
+    const { snapshot } = await api.read(firstPage);
+    for (const bad of [
+      null,
+      { op: "folders", offset: 0 },
+      { ...firstPage, op: "catalog" },
+      { ...firstPage, userId: api.account.userId },
+      { ...firstPage, connectionId: api.account.connectionId },
+      { ...firstPage, offset: -1 },
+      { ...firstPage, offset: 0.5 },
+      { ...firstPage, offset: 10000 },
+      { ...firstPage, snapshot: "" },
+      { op: "field", item: id, slot: "login.password", code: false },
+      { ...detail(id), op: "assertion" },
+      { ...detail(id), slot: "login.password" },
+      { ...detail(id), totp: 1 },
+      { ...detail(id), nowMs: now },
+      { ...detail(id), includeHidden: true },
+      detail(crypto.randomUUID(), snapshot),
+      detail(id, "0".repeat(64)),
+      detail(id, api.stamp.snapshotId),
+    ])
+      await assert.rejects(api.read(bad), unavailable);
+    await assert.rejects(manage(api.control, openSnapshot, "other", firstPage), unavailable);
+    await assert.rejects(
+      manage(undefined, openSnapshot, api.account.connectionId, firstPage),
+      unavailable,
+    );
+  }));
+
+test("Management denies uncommitted, mismatched, revoked or unconfirmed data", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const { control, account, stage, record } = await setupSnapshot(prepared, enrollment);
+    const read = (request) => manage(control, openSnapshot, account.connectionId, request, clock);
+    await assert.rejects(read(firstPage), unavailable);
+    assert.equal(await stage(), true);
+    const { snapshot } = await read(firstPage);
+    const { id } = prepared.ciphers[0];
+    const query = detail(id, snapshot, true);
+    const original = control.current;
+    const confirm = control.confirm;
+    // An otherwise affirmative final check cannot repair an inconsistent
+    // record or move a pinned read to the following generation.
+    control.confirm = async () => true;
+    for (const patch of [
+      { active: false },
+      { userId: crypto.randomUUID() },
+      { connectionId: "other" },
+      { snapshotId: crypto.randomUUID() },
+      { keyGeneration: crypto.randomUUID() },
+      { digest: "0".repeat(64) },
+      { ciphertext: JSON.stringify(prepared) + " " },
+    ]) {
+      control.current = async (...args) => ({ ...(await original(...args)), ...patch });
+      await assert.rejects(read(query), unavailable);
+    }
+    control.current = original;
+    for (const value of [false, null, 1, "true"]) {
+      control.confirm = async () => value;
+      for (const request of [firstPage, folders, query])
+        await assert.rejects(read(request), unavailable);
+    }
+    control.confirm = async () => {
+      throw new Error("private diagnostic");
+    };
+    await assert.rejects(read(query), unavailable);
+    control.confirm = confirm;
+    assert.equal((await read(query)).snapshot, snapshot);
+    record.active = false;
+    for (const request of [firstPage, folders, query])
+      await assert.rejects(read(request), unavailable);
+  }));
+
+// Exercise the owner-only activation route, including the full SDK opening.
+// The synthetic authority is committed only after that verification.
+async function managementOnly(prepared, enrollment) {
+  const fixture = await setupSnapshot(prepared, enrollment);
+  const { control, account, stamp, record, ciphertext } = fixture;
+  const { provider } = await openVerified(openSnapshot, record, ciphertext, {
+    op: "verify-management",
+  });
+  try {
+    assert.equal(provider.securityVersion, enrollment.metadata.securityVersion);
+    assert.equal(provider.opened, undefined);
+    assert.equal(provider.items, undefined);
+  } finally {
+    provider.close();
+  }
+  assert.equal(await control.commit(account.connectionId, stamp, record.digest, ciphertext), true);
+  const read = (request) => manage(control, openSnapshot, account.connectionId, request, clock);
+  return { ...fixture, read };
+}
+
+test("Mixed and unsupported-only envelopes visibly report every omitted type, including on the last page", () =>
+  compare("v1", async ({ enrollment }) => {
+    const raw = rawFixture("v1");
+    raw.sync = repeatCipher(raw.sync, 65);
+    const upstream = prepare(raw);
+    assert.deepEqual(upstream.unavailableItems, []);
+    const opaque = seal(enrollment, "Unsupported example");
+    const types = [
+      [5, { sshKey: { privateKey: opaque, publicKey: opaque, fingerprint: opaque } }],
+      [6, { bankAccount: { bankName: opaque, accountNumber: opaque } }],
+      [7, { driversLicense: { licenseNumber: opaque } }],
+      [8, { passport: { passportNumber: opaque } }],
+      [99, { unknown: opaque }],
+    ];
+    const unknown = types.map(([type, contents]) => ({
+      object: "cipherDetails",
+      id: "a0000000-0000-4000-8000-" + String(type).padStart(12, "0"),
+      name: opaque,
+      organizationId: null,
+      folderId: null,
+      type,
+      ...contents,
+    }));
+    // A server that omits these records cannot be detected. Only the
+    // received envelope can supply the distinction between these cases.
+    raw.sync.ciphers.push(...unknown);
+    const prepared = prepare(raw);
+    assert.deepEqual(prepared.ciphers, upstream.ciphers);
+    assert.deepEqual(
+      prepared.unavailableItems,
+      unknown.map(({ id }) => ({ itemId: id, reason: "unsupported-cipher-type" })),
+    );
+    exclude(prepared, [opaque, "Unsupported example"]);
+    const unaffected = await managementOnly(upstream, enrollment);
+    const before = await readTool("search_items", {}, unaffected);
+    assert.equal(before.coverage, "received-envelope");
+    assert.equal(before.unsupportedCount, 0);
+
+    // Neither normal publication nor Pateat can treat a partial account as
+    // the complete set of available sign-in choices.
+    await assert.rejects((await setupSnapshot(prepared, enrollment)).stage(), unavailable);
+    for (const op of ["catalog", "field", "assertion"]) {
+      await assert.rejects(
+        openProvider(openSnapshot, prepared, enrollment, {
+          op,
+          offset: 0,
+          item: prepared.ciphers[0].id,
+        }),
+        unavailable,
+      );
+    }
+    const api = await managementOnly(prepared, enrollment);
+    const first = await readTool("search_items", {}, api);
+    const { snapshot } = first;
+    assert.equal(first.nextOffset, 64);
+    assert.equal(first.items.length, 64);
+    const last = await readTool("search_items", { offset: 64, snapshot }, api);
+    assert.equal(last.items.length, 1);
+    assert.equal(last.nextOffset, null);
+    const noMatch = await readTool(
+      "search_items",
+      { query: "not present", offset: 64, snapshot },
+      api,
+    );
+    assert.deepEqual(noMatch.items, []);
+    const item = await readTool("get_item", { id: last.items[0].id, snapshot }, api);
+    const list = await readTool("list_folders", { snapshot }, api);
+    for (const result of [first, last, noMatch, item, list]) {
+      assert.equal(result.coverage, "received-envelope");
+      assert.equal(result.unsupportedCount, types.length);
+      assert.equal(result.complete, false);
+      exclude(result, [opaque, "Unsupported example", ...unknown.map(({ id }) => id)]);
+    }
+    for (const { id } of unknown) {
+      await assert.rejects(readTool("get_item", { id, snapshot }, api), unavailable);
+    }
+
+    raw.sync.ciphers = unknown;
+    const none = await managementOnly(prepare(raw), enrollment);
+    const empty = await readTool("search_items", {}, none);
+    assert.equal(empty.unsupportedCount, types.length);
+    assert.deepEqual(empty.items, []);
+    assert.equal(empty.nextOffset, null);
+    assert.equal(empty.complete, false);
+  }));
+
+test("Unsupported type markers do not excuse malformed or over-limit snapshots", () =>
+  compare("v1", async ({ prepared, enrollment }) => {
+    const marker = {
+      itemId: "a0000000-0000-4000-8000-000000000007",
+      reason: "unsupported-cipher-type",
+    };
+    const bad = [
+      ...["unknown-organization", "malformed-item", "unsupported-item"].map((reason) => [
+        { ...marker, reason },
+      ]),
+      [{ ...marker, itemId: prepared.ciphers[0].id.toUpperCase() }],
+      [marker, { ...marker, itemId: marker.itemId.toUpperCase() }],
+      [{ ...marker, sshKey: {} }],
+      Array.from({ length: 10_000 }, (_, index) => ({
+        ...marker,
+        itemId: "a0000000-0000-4000-8000-" + String(index).padStart(12, "0"),
+      })),
+    ];
+    for (const unavailableItems of bad) {
+      const data = { ...prepared, unavailableItems };
+      for (const selection of [
+        { op: "verify-management" },
+        firstPage,
+        folders,
+        { op: "item", item: data.ciphers[0].id, totp: false, nowMs: 0 },
+      ]) {
+        await assert.rejects(openProvider(openSnapshot, data, enrollment, selection), unavailable);
+      }
+    }
+    const corrupt = repeatCipher(prepared, 65);
+    corrupt.unavailableItems.push(marker);
+    const last = corrupt.ciphers.at(-1);
+    last.name = last.name.replace(/^2\..{2}/u, "2.DF");
+    await assert.rejects(managementOnly(corrupt, enrollment));
+  }));

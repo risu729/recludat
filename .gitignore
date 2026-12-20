@@ -5,6 +5,7 @@ node_modules/
 /workers/*/.cf/
 /workers/*/.cloudflare/
 /workers/*/dist/
+/workers/mcp/public/
 .env
 .env.*
 !.env.example

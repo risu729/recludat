@@ -1,0 +1,31 @@
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "../../.build/mcp.mjs" with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: {
+    name: "recludat-mcp",
+    entrypoint,
+    compatibilityDate: "2026-12-17",
+    workersDev: false,
+    previewUrls: false,
+    assets: { runWorkerFirst: true, htmlHandling: "none" },
+    env: {
+      ASSETS: bindings.assets(),
+      OWNER_SYNC: bindings.worker({
+        worker: "recludat-sync",
+        exportName: "Enrollment",
+        props: { consumer: "recludat-owner", scope: "enroll-v1" },
+      }),
+      OWNER_VAULT: bindings.worker({
+        worker: "recludat-vault",
+        exportName: "Enrollment",
+        props: { consumer: "recludat-owner", scope: "enroll-v1" },
+      }),
+      MANAGEMENT: bindings.worker({
+        worker: "recludat-vault",
+        exportName: "Management",
+        props: { consumer: "recludat-mcp", scope: "read-v1" },
+      }),
+    },
+  },
+});

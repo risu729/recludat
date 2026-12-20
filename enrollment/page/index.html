@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Recludat · Vault enrollment</title>
+    <link rel="stylesheet" href="/enroll/style.css" />
+    <script type="module" src="/enroll/index.mjs"></script>
+  </head>
+  <body>
+    <main>
+      <aside aria-label="Enrollment privacy">
+        <div class="brand">
+          <svg
+            aria-hidden="true"
+            width="36"
+            height="40"
+            viewBox="0 0 36 40"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+          >
+            <path d="M18 2 33 8v10c0 9-7 16-15 20C10 34 3 27 3 18V8Z" />
+            <circle cx="18" cy="16" r="4" />
+            <path d="M18 20v7" />
+          </svg>
+          Recludat
+        </div>
+        <p class="notice">
+          Use a trusted, unmanaged browser without AI control or screen recording.
+        </p>
+        <dl>
+          <dt>On this device</dt>
+          <dd>Your master password stays here. Your browser unlocks the account key.</dd>
+          <dt>Sync</dt>
+          <dd>
+            Sync relays your email, password verifier and one-time codes to Bitwarden only during
+            enrollment. It keeps the protected session and latest digest. It stores no vault
+            snapshot.
+          </dd>
+          <dt>Vault</dt>
+          <dd>
+            Vault keeps the protected key separately and can decrypt items for authorized requests
+            after you leave.
+          </dd>
+        </dl>
+      </aside>
+      <section aria-labelledby="title">
+        <p class="eyebrow">Owner access</p>
+        <h1 id="title" tabindex="-1">Checking connection…</h1>
+        <p id="status" role="status">
+          If this page does not load, check that JavaScript is enabled and reload.
+        </p>
+        <p id="error" role="alert" hidden></p>
+        <!-- No form, named inputs or submit buttons, even if the script fails. -->
+        <fieldset id="setup" aria-labelledby="title" hidden disabled>
+          <label for="server">Bitwarden region</label>
+          <select id="server" required autocomplete="off">
+            <option value="" disabled selected>Select your account region</option>
+            <option value="cloud-us">US · bitwarden.com</option>
+            <option value="cloud-eu">EU · bitwarden.eu</option>
+          </select>
+          <label for="email">Email address</label>
+          <input
+            id="email"
+            type="email"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+          />
+          <label for="password">Master password</label>
+          <input id="password" type="password" autocomplete="off" spellcheck="false" required />
+          <label class="consent">
+            <input id="consent" type="checkbox" autocomplete="off" />
+            I authorize Recludat to sync and unlock my vault for ongoing use.
+          </label>
+          <button id="enroll" type="button" disabled>Enroll vault</button>
+        </fieldset>
+        <fieldset id="challenge" aria-labelledby="title" hidden disabled>
+          <div id="methods">
+            <label for="provider">Verification method</label>
+            <select id="provider" autocomplete="off">
+              <option value="0">Authenticator app</option>
+              <option value="1">Email</option>
+            </select>
+          </div>
+          <button id="send" type="button" class="secondary" hidden>Send email code</button>
+          <label for="code">Six-digit code</label>
+          <input
+            id="code"
+            type="password"
+            inputmode="numeric"
+            pattern="[0-9]{6}"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+          <button id="verify" type="button">Verify code</button>
+        </fieldset>
+        <button id="cancel" type="button" class="secondary" hidden>Cancel enrollment</button>
+        <fieldset id="connected" aria-labelledby="title" hidden disabled>
+          <p id="updates">
+            Vault edits appear automatically on the next read. Revoke and enroll again if your
+            account or keys change, or if Recludat loses access.
+          </p>
+          <button id="revoke" type="button" class="secondary danger">Revoke connection</button>
+        </fieldset>
+        <fieldset id="confirmation" aria-labelledby="title" hidden disabled>
+          <button id="keep" type="button" class="secondary">Keep connection</button>
+          <button id="confirm" type="button" class="danger">Confirm revocation</button>
+        </fieldset>
+        <button id="retry" type="button" class="secondary" hidden>Check again</button>
+        <button id="reconnect" type="button" hidden>Start new enrollment</button>
+      </section>
+    </main>
+  </body>
+</html>
