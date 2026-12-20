@@ -1,0 +1,10 @@
+{
+  "extends": "@risu729/tsconfigs",
+  "compilerOptions": {
+    // Read the generated ESM entrypoints while checking the Worker configuration.
+    "allowJs": true,
+    "incremental": false,
+    "types": ["node"]
+  },
+  "include": ["workers/*/*.config.ts"]
+}

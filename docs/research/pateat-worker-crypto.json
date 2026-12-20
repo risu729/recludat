@@ -1,0 +1,47 @@
+{
+  "date": "2026-12-15",
+  "runtime": "local workerd 2026-12-14 Windows x64, v8 16.0.141.12, esbuild 0.28.2",
+  "compatibility_date": "2026-12-10",
+  "pateat": "210f6d02b0bb616fa022246a13908800dcd382c4",
+  "sdk": "@bitwarden/sdk-internal@0.2.0-main.1293",
+  "sdk_commit": "f946b437c9c99f1f598d5a22d0596a704538ffc4",
+  "inputs": "Synthetic only. packages/bitwarden/src/__fixtures__/unlock.ts preparedVault plus local-unlock.test.ts assertions. No live account, provider HTTP or deployment.",
+  "sizes_bytes": {
+    "worker_js": 401964,
+    "sdk_wasm": 8712803
+  },
+  "steps": [
+    "Import precompiled WASM in workerd instead of extension loader. Use SDK init with matching wasm-bindgen JS glue.",
+    "Use preparedVault, createLocalCryptoSession with fixture password, exportUnlockMaterial and dispose. JSON round trip and admitPreparedBitwardenAccount. Reopen via decrypted-key, decryptCipher and compare expected fields.",
+    "Start fresh workerd; v2 fixture with synthetic V2_DECRYPTED_USER_KEY, no password path."
+  ],
+  "wasm_linear_memory_bytes_after_check_not_peak_or_heap": {
+    "single_process_in_order": [
+      {
+        "kind": "v1",
+        "match": true,
+        "bytes": 3145728
+      },
+      {
+        "kind": "v2",
+        "match": true,
+        "bytes": 36765696
+      },
+      {
+        "kind": "organization",
+        "match": true,
+        "bytes": 36765696
+      }
+    ],
+    "fresh_process_v2": {
+      "match": true,
+      "bytes": 3145728
+    }
+  },
+  "transport": {
+    "mode": "Injected local fetch, new Request(url,init), verify endpoint URLs, return rawV1Account token and sync shapes and synthetic revision. No real outbound calls.",
+    "profiles": ["cloud US", "self-hosted test.invalid"],
+    "without_flag": "Request rejected redirect:error, mapped to network for all 3 methods",
+    "with_fetch_redirect_error": ["refreshToken authenticated", "revisionDate ok", "sync parsed"]
+  }
+}

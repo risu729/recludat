@@ -1,0 +1,35 @@
+amends "https://raw.githubusercontent.com/risu729/hk-config/v11.0.0/presets.pkl"
+
+import "https://raw.githubusercontent.com/risu729/hk-config/v11.0.0/helpers.pkl"
+
+local picked =
+  helpers.withNativeOxfmt(
+    helpers.pick(new Listing {
+      "oxlint"
+      "oxfmt"
+      "github-actions"
+      "tombi"
+      "rumdl"
+      "ryl"
+      "repository"
+      "renovate-policy"
+      "hygiene"
+      "mise"
+      "hk-validate"
+      "pkl"
+      "betterleaks"
+      "rust"
+    }),
+  )
+
+steps = (picked) {
+  // The SDK uses JS platform bindings and is built only for the Worker target.
+  ["rust"] = (picked["rust"] as Group) {
+    steps = ((picked["rust"] as Group).steps) {
+      ["clippy"] = ((picked["rust"] as Group).steps["clippy"]) {
+        env { ["CARGO_BUILD_TARGET"] = "wasm32-unknown-unknown" }
+      }
+    }
+  }
+  ["rumdl"] = helpers.markdown(helpers.prose, List())
+}

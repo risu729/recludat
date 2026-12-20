@@ -1,0 +1,20 @@
+[graph]
+targets = ["wasm32-unknown-unknown"]
+
+[advisories]
+# The upstream SDK exposes chrono::DateTime in its TOTP API and depends on
+# chrono throughout. No maintained source-compatible release exists. Keep
+# the exception specific to the maintenance notice and reject it once stale.
+ignore = ["RUSTSEC-2026-0543"]
+unused-ignored-advisory = "deny"
+yanked = "deny"
+patched = "deny"
+
+[licenses]
+allow = ["Apache-2.0", "BSD-3-Clause", "GPL-3.0-only", "MIT", "Unicode-3.0"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"
+allow-git = ["https://github.com/bitwarden/sdk-internal.git"]
