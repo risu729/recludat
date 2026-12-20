@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openSnapshot } from "../.build/bw_client.js";
-import { createClient } from "../client/connection.mjs";
+import { createClient } from "../packages/client/src/index.ts";
 import { exchange, publish } from "../workers/vault/operations.mjs";
 import { fingerprint } from "../workers/wire.mjs";
 import { compare } from "./setup.mjs";

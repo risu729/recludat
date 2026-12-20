@@ -3,11 +3,11 @@
 // are also visible to the private relay when explicitly using hosted mode.
 import * as sdk from "@bitwarden/sdk-internal/index.js";
 import * as v from "valibot";
-import { uuid } from "pateat/packages/bitwarden/src/account-response";
-import { derivePasswordAuthentication } from "pateat/packages/bitwarden/src/auth-crypto";
-import { bitwardenEmail } from "pateat/packages/bitwarden/src/email";
-import { createLocalCryptoSession } from "pateat/packages/bitwarden/src/local-crypto";
-import { createBitwardenTransport } from "pateat/packages/bitwarden/src/transport";
+import { uuid } from "../packages/provider/src/account-response.ts";
+import { derivePasswordAuthentication } from "../packages/provider/src/auth-crypto.ts";
+import { bitwardenEmail } from "../packages/provider/src/email.ts";
+import { createLocalCryptoSession } from "../packages/provider/src/local-crypto.ts";
+import { createBitwardenTransport } from "../packages/provider/src/transport.ts";
 import { check, exact } from "../workers/wire.mjs";
 import {
   checkSize,

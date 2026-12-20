@@ -158,12 +158,30 @@ behavior and cannot be used as evidence of a fresh human approval.
 Return current codes and full assertions. Seeds, private keys and arbitrary
 signing operations stay outside the consumer interface.
 
-The standalone Rust client checks the correlated wire reply and bounds. The
-provider client keeps SDK types private. Keep request construction, response
-decoding and validation in Rust where practical. Use narrow JS adapters for
-host-specific I/O. Ordinary JS calls
-the WASM modules. The two implementations share Pateat's admission and
-selection logic through [pinned sources](../scripts/reference.mjs).
+## Shared packages
+
+[The managed client](../packages/client) is an independent TypeScript
+adapter around the Rust wire validator. It accepts an authenticated exchange
+from its host. It has no provider dependencies, remote endpoint, persistent
+store or key. The returned payload still needs the consumer's domain checks.
+
+[The provider](../packages/provider) owns the local protocol, transport,
+account mapping, vault access and credential operations migrated from Pateat.
+The local extension uses the browser SDK for its own login and unlock. The
+separate Vault WASM module reopens prepared snapshots with existing keys.
+Public declarations expose only the operations and data the caller needs.
+Tests verify those types against the installed upstream SDK.
+
+Managed consumers import only the metadata, WebAuthn and field-evidence
+helpers they need. The extension owns destination authorization, settings,
+account choice and browser interaction. Vault still checks each request and
+assembles the signed result. Sync imports only the protocol and transport
+code it needs. No provider SDK belongs in Sync, MCP or the managed client.
+
+[The pinned Pateat revision](../scripts/reference.mjs) is a compatibility
+oracle. Only the test and measurement bundles resolve its imports. A release
+build has no dependency on Pateat. The [release process](npm-release.md)
+publishes both packages at one semantic version through GitHub OIDC.
 
 ## Recludat MCP and changes
 

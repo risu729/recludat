@@ -16,6 +16,10 @@ workflows:
         - 'github/codeql-action@v4.39.7'
         - 'jdx/mise-action@v5.6.2'
         - 'risu729/hk-config@v11.1.0'
+    '.github/workflows/release.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'jdx/mise-action@v5.6.2'
+        - 'kesin11/actions-timeline@v4.0.0'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'

@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
-import { initSync } from "../.build/credential_client.js";
 import { openSnapshot } from "../.build/bw_client.js";
 import { createRecludatBackend } from "pateat/apps/extension/src/vault/recludat";
 import { createDefaultSettings } from "@pateat/contracts";
-import { createClient } from "../client/connection.mjs";
+import { createClient, initSync } from "../packages/client/src/index.ts";
 import { exchange, publish } from "../workers/vault/operations.mjs";
 import { fingerprint } from "../workers/wire.mjs";
 import { now, origin, page, snapshot } from "./fixtures.mjs";

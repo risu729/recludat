@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "noEmitOnError": true,
+    "allowImportingTsExtensions": false,
+    "declaration": true,
+    "incremental": false,
+    "rootDir": "src",
+    "outDir": "dist",
+    "types": []
+  },
+  "exclude": ["src/**/*.test.ts", "src/**/__fixtures__/**"]
+}

@@ -1,11 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 
 // Export committed public source files only. Never run setup or read local changes
 // from the comparison checkout, even if it moves to a different revision.
 export const pateat = "c1097523dc5d04b36970f1e31b221ae510659972";
-const sdk = "f946b437c9c99f1f598d5a22d0596a704538ffc4";
 const root = resolve(process.env.PATEAT_ROOT ?? ".build/pateat.git");
 if (!process.env.PATEAT_ROOT) {
   mkdirSync(".build", { recursive: true });
@@ -21,10 +20,6 @@ if (!process.env.PATEAT_ROOT) {
       `${pateat}:refs/pins/${pateat}`,
     ]);
   }
-}
-const sdkVersion = readFileSync("node_modules/@bitwarden/sdk-internal/VERSION", "utf8").trim();
-if (sdkVersion !== sdk || !readFileSync("Cargo.lock", "utf8").includes(`rev=${sdk}#${sdk}`)) {
-  throw new Error("The two provider SDK revisions must agree");
 }
 const paths = [
   "packages/bitwarden/src",

@@ -1,8 +1,8 @@
 // Sync has only the access-token read and refresh grants. Its fetch runs
 // in workerd, where redirect: "manual" lets us reject every redirect before
 // following it. Do not import the extension's password transport here.
-import { bitwardenEndpoints } from "pateat/packages/bitwarden/src/environment";
-import { tokenClaims } from "pateat/packages/bitwarden/src/account-response";
+import { bitwardenEndpoints } from "../packages/provider/src/environment.ts";
+import { tokenClaims } from "../packages/provider/src/account-response.ts";
 import { check } from "../workers/wire.mjs";
 import { protocolHeaders, PROVIDER_RESPONSE_LIMIT } from "./provider-protocol.mjs";
 import { admitProviderSession, prepareAccount, sessionTokens } from "./provider-session.mjs";

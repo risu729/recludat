@@ -18,7 +18,7 @@ import { derivePasswordAuthentication } from "pateat/packages/bitwarden/src/auth
 import { rawFixture, requireOk, now, prepare, page } from "./fixtures.mjs";
 import { localAccount, localCandidates, localValue } from "./local.mjs";
 import { restore } from "./setup.mjs";
-import { createClient } from "../client/connection.mjs";
+import { createClient } from "../packages/client/src/index.ts";
 import { makeBackend, setupSnapshot, password, unavailable } from "./managed.mjs";
 import {
   checkVaultwardenEnrollment,

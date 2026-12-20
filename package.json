@@ -1,6 +1,9 @@
 {
   "name": "recludat",
   "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
   "type": "module",
   "devDependencies": {
     "@bitwarden/sdk-internal": "0.2.0-main.1293",
@@ -23,6 +26,7 @@
     "uuid": "14.0.3",
     "valibot": "1.5.0",
     "vite": "8.4.4",
+    "vitest": "5.1.2",
     "workerd": "1.20261217.1",
     "xstate": "5.33.5"
   },

@@ -1,9 +1,8 @@
 import { build } from "esbuild";
 import { mkdirSync } from "node:fs";
-import { resolve } from "node:path";
 
 mkdirSync(".build", { recursive: true });
-export async function bundle(source, name, platform = "neutral") {
+export async function bundle(source, name, platform = "neutral", alias) {
   const result = await build({
     entryPoints: [source],
     outfile: `.build/${name}.mjs`,
@@ -16,15 +15,7 @@ export async function bundle(source, name, platform = "neutral") {
     metafile: true,
     minify: true,
     legalComments: "inline",
-    alias: {
-      pateat: resolve(".reference"),
-      "@pateat/bitwarden": resolve(
-        platform === "browser"
-          ? "client/pateat-metadata.mjs"
-          : ".reference/packages/bitwarden/src/index.ts",
-      ),
-      "@pateat/contracts": resolve(".reference/packages/contracts/src/index.ts"),
-    },
+    alias,
     plugins: [
       {
         name: "worker-wasm",
@@ -44,6 +35,17 @@ export async function bundle(source, name, platform = "neutral") {
         : []),
     ],
   });
+  if (
+    !alias &&
+    Object.keys(result.metafile.inputs).some(
+      (path) =>
+        path.startsWith(".reference/") ||
+        path.startsWith("tests/") ||
+        path.includes("/__fixtures__/") ||
+        path.endsWith(".test.ts"),
+    )
+  )
+    throw new Error("Comparison sources cannot be production dependencies");
   return [
     ...new Set(
       Object.values(result.metafile.outputs).flatMap((output) =>
