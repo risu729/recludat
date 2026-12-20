@@ -209,13 +209,18 @@ tracks the individual operations.
 
 Start with a save-only login using a generated password. Allow length and
 character classes with bounds and reject impossible policies before creation.
-Use a separate site-registration flow for filling. Append a custom field
-without overwriting any existing value. Permit folder creation, movement,
+Use a separate site-registration flow for filling. An append must preserve
+every existing field. Hold it if the provider requires a full replacement
+and cannot protect concurrent edits. Permit folder creation, movement,
 archiving, trash and restoration only through distinct typed operations.
 Keep permanent deletion, full item replacement and overwrites on hold.
 [Bitwarden history](https://bitwarden.com/help/password-and-generator-history/)
 can contain old passwords and hidden values. It is limited and cannot
 restore an arbitrary item. Vaultwarden
 [stores the history supplied by the client](https://github.com/dani-garcia/vaultwarden/blob/6ed6921cc2b0e03b4d74189574d2a5e71c512e97/src/api/core/ciphers.rs#L560-L582).
+The [isolated tests](research/README.md#vaultwarden-personal-item-updates)
+also found that moves and archives can leave the item revision unchanged.
+Check the full current state and reconcile even an unsuccessful response.
+Start with one explicitly selected item per operation.
 The write approval UI, result reconciliation, protected recovery and the
 managed browser transport remain open.
