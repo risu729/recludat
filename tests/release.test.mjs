@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -77,6 +85,7 @@ test("both tarballs use the release version and the sources stay unchanged", (t)
   const archives = packPair(root, version);
   t.after(() => rmSync(dirname(archives[0].dir), { recursive: true, force: true }));
   for (const [index, pkg] of archives.entries()) {
+    assert.deepEqual(JSON.parse(readFileSync(join(pkg.dir, "package.json"))), { private: true });
     assert.equal(pkg.name, pair[index].name);
     assert.equal(pkg.version, version);
     assert.equal(readFileSync(pkg.tarball).length > 0, true);
@@ -88,6 +97,8 @@ test("both tarballs use the release version and the sources stay unchanged", (t)
     assert.equal(readFileSync(join(source, "NOTICE.md"), "utf8"), placeholder);
     const original = JSON.parse(readFileSync(join(source, "package.json")));
     assert.equal(original.version, "0.0.0-development");
+    assert.equal(statSync(join(source, "dist/index.js")).mode & 0o777, 0o600);
+    assert.equal(statSync(join(pkg.dir, "source/dist/index.js")).mode & 0o777, 0o644);
     chmodSync(join(source, "dist/index.js"), 0o644);
   }
   const retry = packPair(root, version);

@@ -92,6 +92,9 @@ export function packPair(root, version) {
     const dir = join(work, part);
     const source = join(dir, "source");
     mkdirSync(source, { recursive: true });
+    // An ancestor of the temporary directory may itself be an npm project.
+    // Stop npm discovering a scoped registry or hooks in its .npmrc.
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true }));
     for (const file of ["package.json", "README.md", "LICENSE", "NOTICE.md", "dist"]) {
       cpSync(join(root, "packages", part, file), join(source, file), { recursive: true });
     }
