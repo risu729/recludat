@@ -1,0 +1,17 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>risu729/renovate-config#3.26.0"],
+  "packageRules": [
+    {
+      "description": "Keep the cf build and Workers test runtimes together, including prereleases.",
+      "matchPackageNames": ["cf", "miniflare", "@cloudflare/**"],
+      "groupName": "cloudflare workers",
+      "ignoreUnstable": false
+    },
+    {
+      "description": "Review TypeScript and the shared compiler configuration together.",
+      "matchPackageNames": ["typescript", "npm:typescript", "@risu729/tsconfigs", "@types/**"],
+      "groupName": "typescript"
+    }
+  ]
+}

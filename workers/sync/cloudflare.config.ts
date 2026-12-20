@@ -1,0 +1,14 @@
+import { bindings, defineConfig, exports } from "cf/config";
+import * as entrypoint from "../../.build/sync.mjs" with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: {
+    name: "recludat-sync",
+    entrypoint,
+    compatibilityDate: "2026-12-17",
+    workersDev: false,
+    previewUrls: false,
+    exports: { Refresh: exports.worker() },
+    env: { INGEST: bindings.worker({ worker: "recludat-vault", exportName: "SyncIngress" }) },
+  },
+});

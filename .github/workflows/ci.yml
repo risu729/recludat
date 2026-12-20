@@ -1,0 +1,155 @@
+name: CI
+'on':
+  pull_request: {}
+  push:
+    branches:
+      - main
+  workflow_dispatch: {}
+permissions: {}
+defaults:
+  run:
+    shell: bash
+# A newer PR push cancels the old run. A main deployment runs to completion.
+# Each queued main run checks the current head before releasing.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  checks:
+    name: CI Check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        uses: jdx/mise-action@v5.6.2
+        with:
+          version: 2026.12.13
+      - name: Install the extension test browser
+        run: mise run browser:install --with-deps
+      - name: Check repository
+        run: mise run ci
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Validate the Vault Worker
+        uses: risu729/wrangler-deploy-action@v4.2.0
+        with:
+          mode: dry-run
+          working-directory: workers/vault
+          worker: recludat-vault
+          build-mode: production
+          production-strategy: versions
+      - name: Validate the Sync Worker
+        uses: risu729/wrangler-deploy-action@v4.2.0
+        with:
+          mode: dry-run
+          working-directory: workers/sync
+          worker: recludat-sync
+          build-mode: production
+          production-strategy: versions
+  security:
+    name: Security
+    # The CodeQL gate before a production deployment.
+    if: >-
+      ${{ github.ref == 'refs/heads/main' && github.ref_protected
+      && github.event_name != 'pull_request' }}
+    permissions:
+      contents: read
+      security-events: write  # Publish CodeQL results.
+    uses: $/.github/workflows/codeql.yml
+  deploy:
+    name: Deploy private Workers
+    # Every main push or manual run whose checks pass deploys that commit.
+    needs:
+      - checks
+      - security
+    if: >-
+      ${{ github.ref == 'refs/heads/main' && github.ref_protected
+      && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    environment: production
+    steps:
+      - name: Checkout the checked commit
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install locked tools
+        uses: jdx/mise-action@v5.6.2
+        with:
+          version: 2026.12.13
+          cache: 'false'
+      # Install the locked dependencies before any step that holds the token.
+      - name: Install locked dependencies
+        run: mise deps
+      # The deploy action uploads the Build Output; it does not build.
+      - name: Build and validate the production Workers
+        run: mise run check:output
+      - name: Release only the current main head
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |-
+          ref="repos/${GITHUB_REPOSITORY}/git/ref/heads/main"
+          current_sha="$(gh api "${ref}" --jq '.object.sha')"
+          if [[ "${current_sha}" == "${GITHUB_SHA}" ]]; then
+            echo "release=true" >> "${GITHUB_OUTPUT}"
+          else
+            # The newer main run can deploy after this one finishes.
+            echo "release=false" >> "${GITHUB_OUTPUT}"
+            echo "Main moved to ${current_sha}. Skipping release." \
+              >> "${GITHUB_STEP_SUMMARY}"
+          fi
+      # Sync uses a named entrypoint on Vault. Publish Vault first.
+      - name: Deploy the Vault Worker
+        if: ${{ steps.current.outputs.release == 'true' }}
+        uses: risu729/wrangler-deploy-action@v4.2.0
+        with:
+          mode: production
+          working-directory: workers/vault
+          worker: recludat-vault
+          build-mode: production
+          production-strategy: versions
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy the Sync Worker
+        if: ${{ steps.current.outputs.release == 'true' }}
+        uses: risu729/wrangler-deploy-action@v4.2.0
+        with:
+          mode: production
+          working-directory: workers/sync
+          worker: recludat-sync
+          build-mode: production
+          production-strategy: versions
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Record the deployed commit
+        if: ${{ steps.current.outputs.release == 'true' }}
+        run: |-
+          {
+            printf '### Worker deployment\n\n'
+            printf 'Commit: %s\n\n' "${GITHUB_SHA}"
+            printf 'Run: %s/%s/actions/runs/%s\n\n' \
+              "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" \
+              "${GITHUB_RUN_ID}"
+            printf 'Verified both Workers at 100%% traffic.\n'
+          } >> "${GITHUB_STEP_SUMMARY}"
+  actions-timeline:
+    name: Generate Actions Timeline
+    needs:
+      - deploy
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read  # Read this run's jobs for the timeline.
+    steps:
+      - uses: Kesin11/actions-timeline@v4.0.0

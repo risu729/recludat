@@ -1,0 +1,114 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+min_version = "2026.12.11"
+
+[tools]
+bun = "1.5.0"
+node = "26.15.1"
+rust = { version = "1.99.0", profile = "minimal", components = "clippy,rustfmt", targets = "wasm32-unknown-unknown" }
+cargo-deny = "0.22.3"
+"github:wasm-bindgen/wasm-bindgen" = "0.2.130"
+hk = "2.18.0"
+oxlint = "1.98.0"
+"aqua:oxc-project/oxc/oxfmt" = "0.83.0"
+arbitre = "3.1.0"
+shellcheck = "0.12.0"
+gh-actions-lock = "0.5.1"
+tombi = "1.12.1"
+rumdl = "0.4.2"
+"aqua:owenlamont/ryl" = "0.30.1"
+pkl = "0.33.2"
+betterleaks = "2.0.3"
+
+[settings]
+# Required by [deps].
+experimental = true
+# Create mise.lock for new configs as well (unset only maintains existing ones).
+# Lock mise's default platforms except Intel macOS.
+lockfile = true
+lockfile_platforms = [
+  "linux-x64",
+  "linux-x64-musl",
+  "linux-arm64",
+  "linux-arm64-musl",
+  "macos-arm64",
+  "windows-x64",
+]
+
+[env]
+_.path = ["{{config_root}}/node_modules/.bin"]
+
+# mise run and mise exec install the locked dependencies first when an input changed.
+# bunfig.toml joins the default sources (bun.lock, package.json): its isolated linker
+# decides the node_modules layout.
+[deps.bun]
+auto = true
+sources = ["package.json", "bun.lock", "bunfig.toml"]
+run = "bun install --frozen-lockfile"
+
+[tasks.reference]
+description = "Export and validate the pinned Pateat comparison sources."
+run = "node scripts/reference.mjs"
+
+[tasks.wasm]
+description = "Build the provider and standalone client for WebAssembly."
+run = """
+cargo build --locked --release --target wasm32-unknown-unknown --workspace
+for wasm in bw_client credential_client; do
+  wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir .build "target/wasm32-unknown-unknown/release/$wasm.wasm"
+done
+"""
+
+[tasks.build]
+description = "Build the independent browser client and both private Workers."
+depends = ["reference", "wasm"]
+run = """
+node scripts/workers.mjs
+tsc --noEmit
+for worker in vault sync; do
+  (cd workers/$worker && vite build --mode production)
+done
+"""
+
+[tasks."browser:install"]
+description = "Install the Chromium build used for the extension test."
+usage = 'flag "--with-deps" help="Install Linux system dependencies as well."'
+run = "playwright install {% if usage.with_deps %}--with-deps{% endif %} --no-shell chromium"
+
+[tasks.test]
+description = "Test the wire protocol, both clients, isolated Vaultwarden and Workers."
+depends = ["build"]
+run = """
+cargo test --locked -p credential-client
+node scripts/test.mjs
+"""
+
+[tasks."check:output"]
+description = "Validate both prebuilt Workers without Cloudflare credentials."
+depends = ["build"]
+run = """
+for worker in vault sync; do
+  (cd workers/$worker && cf workers versions create --prebuilt --mode production --worker "recludat-$worker" --dry-run)
+done
+"""
+
+[tasks.ci]
+description = "Run the same checks as GitHub Actions."
+depends = ["check", "test", "check:output"]
+
+[tasks.check]
+description = "Run repository, formatting and security checks."
+# In GitHub Actions, also report findings as annotations and in the job summary.
+# There it also runs hk's `ci` profile (GitHub API checks, hk-config ADR 0004).
+run = "hk check {% if env.GITHUB_ACTIONS is defined %}--github-annotations --profile ci {% endif %}--all --no-progress --no-fail-fast"
+
+[tasks.fix]
+description = "Apply formatter and linter fixes."
+run = "hk fix --all --no-progress --no-fail-fast"
+
+[hooks]
+postinstall = """
+{% if env.CI is undefined %}
+  hk install --mise
+{% endif %}
+"""

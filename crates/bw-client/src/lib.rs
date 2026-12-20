@@ -1,0 +1,302 @@
+//! Private provider for the synthetic comparison. A session owns one verified
+//! snapshot. No network client, SDK object or key is returned by this API.
+use std::collections::{HashMap, HashSet};
+
+use bitwarden_core::{
+    Client,
+    key_management::{
+        PrivateKeySlotId,
+        crypto::{InitOrgCryptoRequest, InitUserCryptoMethod, InitUserCryptoRequest},
+    },
+};
+use bitwarden_vault::{
+    Cipher, CipherRepromptType, CipherType, CipherView, FieldType, VaultClientExt, generate_totp,
+};
+use chrono::DateTime;
+use js_sys::Function;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use wasm_bindgen::prelude::*;
+
+mod assertion;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Account {
+    user: InitUserCryptoRequest,
+    organizations: InitOrgCryptoRequest,
+    minimum_security_version: u64,
+    ciphers: Vec<Cipher>,
+}
+
+#[wasm_bindgen]
+pub struct Snapshot {
+    client: Client,
+    ciphers: HashMap<String, Cipher>,
+    metadata: String,
+}
+
+fn denied() -> JsValue {
+    JsValue::from_str("provider-refused")
+}
+
+fn present(value: &Option<String>) -> bool {
+    value.as_ref().is_some_and(|s| !s.is_empty())
+}
+
+// Keep Pateat's TOTP classification, including its treatment of ambiguous
+// custom text. This callback lives inside the private, trusted host.
+fn seed(check: &Function, text: &str) -> Result<bool, JsValue> {
+    check
+        .call1(&JsValue::UNDEFINED, &JsValue::from_str(text))
+        .map_err(|_| denied())?
+        .as_bool()
+        .ok_or_else(denied)
+}
+
+fn describe(item: &CipherView, check: &Function) -> Result<Value, JsValue> {
+    let login = item.login.as_ref();
+    let mut fields = Vec::new();
+    for f in item.fields.iter().flatten() {
+        let code = matches!(f.r#type, FieldType::Text | FieldType::Hidden)
+            && seed(check, f.value.as_deref().unwrap_or_default())?;
+        fields.push(json!({
+            "type": f.r#type, "name": f.name, "linkedId": f.linked_id, "code": code
+        }));
+    }
+    let credentials: Vec<_> = login
+        .and_then(|l| l.fido2_credentials.as_ref())
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            json!({
+                "credentialId": c.credential_id, "keyType": c.key_type,
+                "keyAlgorithm": c.key_algorithm, "keyCurve": c.key_curve,
+                "rpId": c.rp_id, "userHandle": c.user_handle, "userName": c.user_name,
+                "counter": c.counter, "discoverable": c.discoverable,
+            })
+        })
+        .collect();
+    let uris: Vec<_> = login
+        .and_then(|l| l.uris.as_ref())
+        .into_iter()
+        .flatten()
+        .map(|uri| json!({"uri": uri.uri, "match": uri.r#match}))
+        .collect();
+    Ok(json!({
+        "id": item.id, "name": item.name, "type": item.r#type,
+        "folder": item.folder_id, "collections": item.collection_ids,
+        "inactive": item.archived_date.is_some() || item.deleted_date.is_some(),
+        "reprompt": item.reprompt == CipherRepromptType::Password,
+        "username": login.is_some_and(|l| present(&l.username)),
+        "password": login.is_some_and(|l| present(&l.password)),
+        "totp": login.is_some_and(|l| present(&l.totp)),
+        "fields": fields, "uris": uris, "credentials": credentials,
+    }))
+}
+
+async fn verify(client: &Client, cipher: &Cipher) -> Result<CipherView, JsValue> {
+    let view = client
+        .vault()
+        .ciphers()
+        .decrypt(cipher.clone())
+        .await
+        .map_err(|_| denied())?;
+    let expected = cipher
+        .login
+        .as_ref()
+        .and_then(|l| l.fido2_credentials.as_ref());
+    let actual = view
+        .login
+        .as_ref()
+        .and_then(|l| l.fido2_credentials.as_ref());
+    if view.id != cipher.id
+        || view.partial
+        || view
+            .attachment_decryption_failures
+            .as_ref()
+            .is_some_and(|f| !f.is_empty())
+        || expected.is_some_and(|e| e.len() != actual.map_or(0, Vec::len))
+    {
+        return Err(denied());
+    }
+    Ok(view)
+}
+
+/// The caller has bound this encrypted envelope to an enrollment and has
+/// supplied the corresponding key privately. Reject every other unlock mode.
+#[wasm_bindgen(js_name = openSnapshot)]
+pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, JsValue> {
+    let account: Account = serde_json::from_str(input).map_err(|_| denied())?;
+    if !matches!(
+        account.user.method,
+        InitUserCryptoMethod::DecryptedKey { .. }
+    ) || account.user.upgrade_token.is_some()
+        || account.user.user_id.is_none()
+        || !matches!(account.minimum_security_version, 1 | 2)
+        || account.ciphers.len() > 10_000
+    {
+        return Err(denied());
+    }
+    let client = Client::new(None);
+    client
+        .flags()
+        .load(HashMap::from([("strict-cipher-decryption".into(), true)]))
+        .await;
+    if !client.flags().get().await.strict_cipher_decryption {
+        return Err(denied());
+    }
+    client
+        .crypto()
+        .initialize_user_crypto(account.user)
+        .await
+        .map_err(|_| denied())?;
+    let version = {
+        let ctx = client.internal.get_key_store().context();
+        // The upstream V1 initializer tolerates an unreadable private key.
+        // Require the key to have opened, as Pateat does.
+        if !ctx.has_private_key(PrivateKeySlotId::UserPrivateKey) {
+            return Err(denied());
+        }
+        ctx.get_security_state_version()
+    };
+    if version < account.minimum_security_version || version > 2 {
+        return Err(denied());
+    }
+    let organizations: HashSet<_> = account
+        .organizations
+        .organization_keys
+        .keys()
+        .copied()
+        .collect();
+    if !organizations.is_empty() {
+        client
+            .crypto()
+            .initialize_org_crypto(account.organizations)
+            .await
+            .map_err(|_| denied())?;
+    }
+    let mut items = Vec::new();
+    let mut ciphers = HashMap::new();
+    for cipher in account.ciphers {
+        let id = cipher.id.ok_or_else(denied)?.to_string();
+        if ciphers.contains_key(&id)
+            || cipher
+                .organization_id
+                .is_some_and(|id| !organizations.contains(&id))
+        {
+            return Err(denied());
+        }
+        let view = verify(&client, &cipher).await?;
+        items.push(describe(&view, check)?);
+        ciphers.insert(id, cipher);
+    }
+    let metadata = json!({"securityVersion": version, "items": items}).to_string();
+    Ok(Snapshot {
+        client,
+        ciphers,
+        metadata,
+    })
+}
+
+impl Snapshot {
+    async fn login(&self, id: &str) -> Result<CipherView, JsValue> {
+        let item = verify(&self.client, self.ciphers.get(id).ok_or_else(denied)?).await?;
+        if item.r#type != CipherType::Login
+            || item.deleted_date.is_some()
+            || item.archived_date.is_some()
+        {
+            return Err(denied());
+        }
+        Ok(item)
+    }
+}
+
+fn text_value(value: &Option<String>) -> Result<Value, JsValue> {
+    Ok(json!({"kind":"text", "value": value.as_ref().ok_or_else(denied)?}))
+}
+
+fn code_value(value: &str, now_ms: f64) -> Result<Value, JsValue> {
+    if value.is_empty()
+        || value.len() > 8192
+        || !now_ms.is_finite()
+        || now_ms.fract() != 0.0
+        || !(0.0..=8_640_000_000_000_000.0).contains(&now_ms)
+    {
+        return Err(denied());
+    }
+    let now = now_ms as i64;
+    let time = DateTime::from_timestamp_millis(now).ok_or_else(denied)?;
+    let otp = generate_totp(value.to_owned(), Some(time)).map_err(|_| denied())?;
+    let period = i64::from(otp.period) * 1000;
+    if period == 0 {
+        return Err(denied());
+    }
+    Ok(json!({
+        "kind": "otp", "value": otp.code, "period": otp.period,
+        "validUntilMs": (now / period + 1) * period,
+    }))
+}
+
+#[wasm_bindgen]
+impl Snapshot {
+    /// Login metadata for the authenticated managed extension.
+    pub fn describe(&self) -> String {
+        self.metadata.clone()
+    }
+
+    /// Linked custom fields resolve to an authorized built-in in the host.
+    /// A custom TOTP seed cannot be returned as text.
+    pub async fn field(
+        &self,
+        id: &str,
+        slot: &str,
+        code: bool,
+        now_ms: f64,
+        check: &Function,
+    ) -> Result<String, JsValue> {
+        let item = self.login(id).await?;
+        let login = item.login.ok_or_else(denied)?;
+        let result = match (slot, code) {
+            ("login.username", false) => text_value(&login.username)?,
+            ("login.password", false) => text_value(&login.password)?,
+            ("login.totp-code", true) => {
+                code_value(login.totp.as_deref().ok_or_else(denied)?, now_ms)?
+            }
+            _ => {
+                let index = slot
+                    .strip_prefix("custom.")
+                    .and_then(|i| i.parse::<usize>().ok())
+                    .ok_or_else(denied)?;
+                let field = item
+                    .fields
+                    .as_ref()
+                    .and_then(|fields| fields.get(index))
+                    .ok_or_else(denied)?;
+                match field.r#type {
+                    FieldType::Text | FieldType::Hidden => {
+                        let value = field.value.as_deref().ok_or_else(denied)?;
+                        if seed(check, value)? != code {
+                            return Err(denied());
+                        }
+                        if code {
+                            code_value(value.trim(), now_ms)?
+                        } else {
+                            text_value(&field.value)?
+                        }
+                    }
+                    FieldType::Boolean if !code => {
+                        let checked = match field.value.as_deref() {
+                            Some("true") => true,
+                            Some("false") | None => false,
+                            _ => return Err(denied()),
+                        };
+                        json!({"kind":"boolean", "checked":checked})
+                    }
+                    _ => return Err(denied()),
+                }
+            }
+        };
+        Ok(result.to_string())
+    }
+}

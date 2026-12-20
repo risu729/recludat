@@ -1,0 +1,27 @@
+[package]
+name = "bw-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-only"
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+base64 = "0.23.1"
+bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "f946b437c9c99f1f598d5a22d0596a704538ffc4", features = ["internal", "wasm"] }
+bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "f946b437c9c99f1f598d5a22d0596a704538ffc4" }
+chrono = { version = "0.4.46", default-features = false }
+js-sys = "=0.3.107"
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.1"
+wasm-bindgen.workspace = true
+wasm-bindgen-futures = "=0.4.80"
+zeroize = "1.9.1"
+
+[lints]
+workspace = true

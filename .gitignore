@@ -1,0 +1,16 @@
+node_modules/
+/.build/
+/target/
+/.reference/
+/workers/*/.cf/
+/workers/*/.cloudflare/
+/workers/*/dist/
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+mise.local.toml
+mise.local.lock
+hk.local.pkl
