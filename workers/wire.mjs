@@ -28,8 +28,13 @@ export function parse(raw, limit) {
   check(typeof raw === "string" && raw.length <= limit);
   return JSON.parse(raw);
 }
-export async function fingerprint(text) {
+export function envelopeBytes(text) {
   check(typeof text === "string" && text.length <= 16 * 1024 * 1024);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  const bytes = new TextEncoder().encode(text);
+  check(bytes.byteLength <= 16 * 1024 * 1024);
+  return bytes;
+}
+export async function fingerprint(text) {
+  const digest = await crypto.subtle.digest("SHA-256", envelopeBytes(text));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }

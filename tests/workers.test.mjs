@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { compare } from "./setup.mjs";
+import { repeatCipher } from "./fixtures.mjs";
 import { assertion, makeBackend, password, setupSnapshot, unavailable } from "./managed.mjs";
 import { createClient } from "../client/connection.mjs";
 
@@ -174,3 +175,36 @@ for (const scenario of ["revocation", "interrupted", "offline", "before-publicat
       }
     }));
 }
+
+test("Built Workers publish 129 encrypted items and serve three ordered pages", () =>
+  compare("uri-totp", async ({ prepared, enrollment, local }) => {
+    const data = repeatCipher(prepared);
+    const mock = await setupSnapshot(data, enrollment);
+    const mf = suite(mock);
+    try {
+      const env = await mf.getBindings("host");
+      assert.equal(await env.REFRESH.refresh(mock.account.connectionId), true);
+      const offsets = [];
+      const client = createClient({
+        ...mock.account,
+        exchange: (raw) => {
+          const { action } = JSON.parse(raw);
+          if (action.op === "catalog") offsets.push(action.offset);
+          return env.BROWSE.exchange(raw);
+        },
+      });
+      const catalog = await client.catalog();
+      assert.deepEqual(offsets, [0, 64, 128]);
+      assert.deepEqual(
+        catalog.items.map((item) => item.id),
+        data.ciphers.map((item) => item.id),
+      );
+      const read = () => client.field(catalog, catalog.items.at(-1).id, password.slot, false);
+      const reply = await read();
+      assert.ok(reply.value === local.items[0].login.password);
+      await env.AUTH.revoke();
+      await assert.rejects(read());
+    } finally {
+      await mf.dispose();
+    }
+  }));

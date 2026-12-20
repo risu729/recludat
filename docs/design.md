@@ -69,6 +69,9 @@ transport and receiver in production remains open.
    from the submitter. A digest supplied by Sync alone proves no authority.
    Verify the entire generation, then atomically publish its immutable pointer.
    Failure denies new uses. Parallel refreshes need serialization per account.
+   On each read, check the full envelope digest and structure, then pass at
+   most one 64-item page or the selected record to the SDK. Do not retain
+   a decrypted snapshot between independent requests.
 4. A key rotation or re-enrollment always publishes a fresh snapshot ID.
    Bind every page, field and assertion to the connection, user, key generation
    and snapshot. Recheck freshness and revocation immediately before release.

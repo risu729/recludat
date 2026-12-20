@@ -32,13 +32,14 @@ of inspecting a production vault.
 | [Managed client](../../tests/managed.test.mjs) | 21 | Same 20 cases with the extension adapter, another check for navigation, replay, invalidation and revocation |
 | [WebAuthn](../../tests/passkey.test.mjs) | 2 | Local and remote assertions, independently verified signatures and negative controls |
 | [Wire protocol](../../tests/protocol.test.mjs) | 3 | Empty catalog, 129 items over three pages, malformed or changed pages, cancellation and bounded errors |
-| [Built Workers](../../tests/workers.test.mjs) | 4 | Private service bindings and four failure scenarios in the Workers runtime |
+| [Built Workers](../../tests/workers.test.mjs) | 5 | Private service bindings, four failure scenarios and a 129-item encrypted catalog in the Workers runtime |
+| [Page selection](../../tests/pagination.test.mjs) | 3 | Whole-generation verification, page and field selection, revocation, duplicates and byte limits |
 | [Vaultwarden](../../tests/vaultwarden.test.mjs) | 1 | Isolated registration, login, encrypted create and update, sync, revision and stale selection |
 | [MV3 extension](../../tests/browser.test.mjs) | 1 | Packaged client WASM, the Pateat adapter, an isolated regex Worker, one-use choice and revocation after reload |
 | [Owner browser](../../tests/enrollment.test.mjs) | 6 | Local unlock, isolated Worker, empty and populated snapshots, replay and failure checks |
 | [Native Rust client](../../crates/credential-client/src/lib.rs) | 2 | Correlation and permitted field identifiers |
 
-The first nine rows total 80 Node tests. The last row runs under Cargo. The
+The first ten rows total 84 Node tests. The last row runs under Cargo. The
 [fixture matrix](../../tests/fixtures.mjs) covers legacy, modern, v2 and
 organization records, custom fields, multiple login items in one connection,
 passkeys, TOTP, URI modes, equivalent domains, archived and deleted records,
@@ -78,7 +79,10 @@ Missing control bindings, revocation followed by restoration, failure to
 confirm a result, source failure and an interruption immediately before the
 authority publishes all prevent new use. The last test also verifies that
 direct replay fails until a fresh sync authorizes the fixture again. The
-authority and source are test doubles.
+authority and source are test doubles. The additional 129-item run publishes
+a full snapshot and exercises three pages, a field on the last page and
+revocation through the same bindings. See the separate
+[catalog measurements and raw samples](catalog.md).
 
 The owner test uses a separate Chromium context. All requests are fulfilled
 in memory. The pinned SDK opens PBKDF2 and Argon2id fixtures in a dedicated
@@ -107,12 +111,11 @@ production identity, durable replay protection or secure transport.
   organization changes, rollback and independent revocation, including a
   real interruption before atomic publication. Measure realistic vault
   sizes, concurrency, storage, peak memory and latency.
-- Benchmark full-snapshot reopening per RPC. The current Vault reopens every
-  record for each catalog page and field use. At 10,000 items with full
-  64-item pages, two complete listings and a field require 315 opens.
-  The 129-item test exercises the wire client with generated pages. It
-  cannot predict this cost. Evaluate reuse per authorized generation
-  alongside revocation and timeout tests.
+- Measure the cost of admitting and hashing the full envelope on every
+  request. At 10,000 items with full 64-item pages, two complete listings
+  and a field require 315 requests. Vault opens a page or one selected item
+  after validating the published generation. Evaluate reuse per authorized
+  generation alongside revocation and timeout tests.
 - Authenticate the managed transport and verify the actual sender, tabs,
   frames, multiple connections and the packaged extension. Inspect logs,
   exceptions, traces, browser snapshots and restart state for disclosure.

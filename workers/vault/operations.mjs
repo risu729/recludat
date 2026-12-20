@@ -13,10 +13,10 @@ function validate(record, connectionId) {
   stampOf(record);
   check(typeof record.digest === "string" && /^[a-f0-9]{64}$/u.test(record.digest));
 }
-async function open(openSnapshot, record, ciphertext) {
+async function open(openSnapshot, record, ciphertext, selection) {
   check((await fingerprint(ciphertext)) === record.digest);
   const data = parse(ciphertext, 16 * 1024 * 1024);
-  const provider = await openProvider(openSnapshot, data, record.enrollment);
+  const provider = await openProvider(openSnapshot, data, record.enrollment, selection);
   return { provider, data };
 }
 
@@ -70,11 +70,11 @@ function parseRequest(raw, assertion) {
 async function handle(provider, data, action, input, binding, clock) {
   if (action.op === "catalog") {
     const { offset } = action;
-    const total = provider.items.length;
+    const total = data.ciphers.length;
     check(offset < total || (offset === 0 && total === 0));
     const items = [];
     let size = 0;
-    for (const [index, item] of provider.items.slice(offset, offset + 64).entries()) {
+    for (const [index, item] of provider.items.entries()) {
       const cipher = data.ciphers[offset + index];
       check(cipher.id.toLowerCase() === item.id);
       const metadata = { ...item, ...(await cipherFieldEvidence(cipher)) };
@@ -98,7 +98,7 @@ export async function exchange(control, openSnapshot, raw, assertion, clock = Da
   check(record.userId === userId);
   const stamp = stampOf(record);
   if (action.op !== "catalog" || action.offset !== 0) sameStamp(request.stamp, record);
-  const { provider, data } = await open(openSnapshot, record, record.ciphertext);
+  const { provider, data } = await open(openSnapshot, record, record.ciphertext, action);
   try {
     const binding = { connectionId, userId, snapshotId: record.snapshotId };
     const result = await handle(provider, data, action, input, binding, clock);

@@ -47,6 +47,15 @@ export const cases = [
   "reordered",
 ];
 
+// Vary only the ID of an existing, encrypted, synthetic login.
+export function repeatCipher(prepared, count = 129) {
+  const ciphers = Array.from({ length: count }, (_, index) => ({
+    ...prepared.ciphers[0],
+    id: "40000000-0000-4000-8000-" + String(index + 1).padStart(12, "0"),
+  }));
+  return { ...prepared, ciphers };
+}
+
 export function rawFixture(name) {
   if (!cases.includes(name)) throw new Error("Unknown fixture");
   if (name === "v1") return rawV1Account();

@@ -12,7 +12,7 @@ function requireValue(result) {
   return result.data;
 }
 
-export async function openProvider(openSnapshot, envelope, enrollment) {
+export async function openProvider(openSnapshot, envelope, enrollment, selection) {
   const data = requireValue(admitPreparedBitwardenAccount(envelope, enrollment.profile));
   const own = enrollment.metadata;
   if (
@@ -25,6 +25,18 @@ export async function openProvider(openSnapshot, envelope, enrollment) {
     !data.uriMatchContext
   )
     throw new Error("unavailable");
+  // Admission above covers the whole envelope, including duplicate IDs and
+  // missing organization keys. Publication opens every cipher. A read of
+  // that verified generation opens only its page or selected item.
+  let ciphers = data.ciphers;
+  if (selection !== undefined) {
+    if (selection.op === "catalog") {
+      ciphers = ciphers.slice(selection.offset, selection.offset + 64);
+    } else {
+      ciphers = ciphers.filter((cipher) => cipher.id === selection.item);
+      if (ciphers.length !== 1) throw new Error("unavailable");
+    }
+  }
   const args = {
     user: {
       userId: own.userId,
@@ -39,7 +51,7 @@ export async function openProvider(openSnapshot, envelope, enrollment) {
       ),
     },
     minimumSecurityVersion: Math.max(data.minimumSecurityVersion, own.securityVersion),
-    ciphers: data.ciphers,
+    ciphers,
   };
   const opened = await openSnapshot(JSON.stringify(args), isTotpSeed);
   try {

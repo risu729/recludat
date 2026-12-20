@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { exact, identifier, stampOf } from "../wire.mjs";
+import { envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
 
 // The only outbound binding in the deployment is Vault's narrow intake.
 // An upstream client is injected in synthetic tests. No provider access has
@@ -13,8 +13,7 @@ export class Refresh extends WorkerEntrypoint {
       const update = await this.env.SOURCE.readEncrypted(connectionId);
       exact(update, ["snapshotId", "keyGeneration", "ciphertext"]);
       const stamp = stampOf(update);
-      if (typeof update.ciphertext !== "string" || update.ciphertext.length > 16 * 1024 * 1024)
-        return false;
+      envelopeBytes(update.ciphertext);
       return (await this.env.INGEST.publish(connectionId, stamp, update.ciphertext)) === true;
     } catch {
       return false;
