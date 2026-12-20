@@ -35,6 +35,20 @@ For the baseline, use the same measurement harness with the earlier `workers/`
 sources and rebuild. The input and provider SDK versions were identical. The
 harness records successful page and field calls and never prints the values.
 
+To repeat both versions from the
+[original pull request](https://github.com/risu729/recludat/pull/1), use a
+disposable checkout. Fetch the pull request history to get the baseline even
+after squash merge. Run the second measurement in a separate checkout with those
+four Worker sources restored. The measured functions execute in Node with the
+test authority. A later change applied the same UTF-8 limit in Sync.
+
+```sh
+git fetch --no-tags origin refs/pull/1/head
+git restore --source=ffcc684702f42a921193e95e71046622350dff5f -- workers/
+mise run build
+node scripts/measure.mjs
+```
+
 ## Results
 
 Values in the next table are medians of five samples.
