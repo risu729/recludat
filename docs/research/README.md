@@ -5,14 +5,10 @@ parts still awaiting approval. All account data in these experiments were
 synthetic. Tests of a client or local Worker do not establish production
 readiness.
 
-## Research chronology
-
-| Period in 2026, JST | Scope and evidence |
-| --- | --- |
-| December 14–16 | [Local Pateat baseline and alternatives](recludat-alternatives.md). Includes 658 extension and 305 Bitwarden tests, device recovery, profile proposals, transport and library choice. |
-| December 15–17 | [Synthetic browser and Worker runs](2026-12-15.md), with [original observations](pateat-worker-crypto.json). Retains the former scope and release criteria. |
-| December 16 | [Naming and managed extension distribution](recludat-distribution.md). Delivery options only. |
-| December 16–20 | [Authorization, revocation, compatibility and future changes](recludat-authority.md). Includes the original 19 of 22 checkpoint. |
+- [Browser and Worker experiments, December 14–17](2026-12-15.md) and
+  [original synthetic data](pateat-worker-crypto.json)
+- [Catalog and field measurements, December 20](catalog.md)
+- [Private Cloudflare integration test, December 20](cloudflare.md)
 
 ## December 20 · Implementation comparison
 
@@ -45,23 +41,29 @@ organization records, custom fields, multiple login items in one connection,
 passkeys, TOTP, URI modes, equivalent domains, archived and deleted records,
 changed and reordered data and re-prompted items.
 
-Three early provider cases failed. Two compared a display projection with
+The first provider comparison passed **19 of 22** cases. The unresolved
+cases were **uri-passkey**, **passkey** and **reprompt**. The first two
+compared a display projection with
 separately decrypted passkey credentials. The comparison now uses the dedicated
 credential path and checks the RP, origin, challenge, user handle, credential
 ID, authenticator data and signatures. ECDSA signature bytes need not coincide.
 The third case had rejected all re-prompted items. The managed path now follows
-the approved policy while the local path remains unchanged. When integrating the
-extension we also found that the standalone URI parser missed regex matches. The
-live matcher runs its regex phase before deciding whether there is a unique
-candidate. Tests use an injected runner for fixed patterns. A separate Chromium
-extension test packages the client and loads Pateat's isolated regex Worker. A
-synthetic transport connects the extension page to the Vault test authority. The
-page can select and use a field once, then refuses a new selection after
-revocation. It has no host permissions. This does not test website autofill, a
-signed extension or caller identity. Importing the provider barrel in an early
-browser build retained transport initializers. An explicit list of metadata
-functions and an input graph check now keep the provider SDK and transport out
-of the managed bundle. An alternate host matches only with an equivalent-domain
+the approved policy while the local path remains unchanged.
+
+When integrating the extension we also found that the standalone URI parser
+missed regex matches. The live matcher runs its regex phase before deciding
+whether there is a unique candidate. Tests use an injected runner for fixed
+patterns. A separate Chromium extension test packages the client and loads
+Pateat's isolated regex Worker. A synthetic transport connects the extension
+page to the Vault test authority. The page can select and use a field once.
+After reloading, it selects again and refuses to release that field if the
+connection is then revoked. It has no host permissions. This does not test
+website autofill, a signed extension or caller identity. Importing the provider
+barrel in an early browser build retained transport initializers. An explicit
+list of metadata functions and an input graph check now keep the provider SDK
+and transport out of the managed bundle.
+
+An alternate host matches only with an equivalent-domain
 group. Changed and reordered custom fields are fixtures. Transfer of prior field
 approvals is outside this comparison.
 
@@ -101,7 +103,7 @@ cookies and browser storage. It contains no form, user session or real
 credentials. It does not establish memory erasure, browser crash safety,
 production identity, durable replay protection or secure transport.
 
-## Before enabling real enrollment
+## Conditions for real enrollment
 
 - Verify the same browser-only unlock with an authenticated owner session,
   a complete provider exchange and protected storage. Include Argon2id and
@@ -111,19 +113,78 @@ production identity, durable replay protection or secure transport.
   organization changes, rollback and independent revocation, including a
   real interruption before atomic publication. Measure realistic vault
   sizes, concurrency, storage, peak memory and latency.
-- Measure the cost of admitting and hashing the full envelope on every
-  request. At 10,000 items with full 64-item pages, two complete listings
-  and a field require 315 requests. Vault opens a page or one selected item
-  after validating the published generation. Evaluate reuse per authorized
-  generation alongside revocation and timeout tests.
+- Measure the cost of admitting and hashing the full envelope on every request.
+  At 10,000 items with full 64-item pages, two complete listings and a field
+  require 315 requests. Vault opens a page or one selected item after validating
+  the published generation. Evaluate reuse per authorized generation alongside
+  revocation and timeout tests. A 16 MiB snapshot cannot fit in one
+  [SQLite Durable Object row](https://developers.cloudflare.com/durable-objects/platform/limits/#sql-storage-limits)
+  under the 8 MB limit reviewed in December. Recheck storage, CPU, request and
+  memory limits before selecting a deployment tier. The
+  [planning limits recorded in December](https://github.com/risu729/recludat/blob/8b42c4415949c956a44bedced03027ed4284a72c/docs/research/recludat-authority.md?plain=1#L157-L166)
+  distinguish the Pateat HTTP response limit from the independent local
+  record limit, even though both were 16 MiB.
 - Authenticate the managed transport and verify the actual sender, tabs,
   frames, multiple connections and the packaged extension. Inspect logs,
   exceptions, traces, browser snapshots and restart state for disclosure.
 - Test attachment integrity and history preservation independently. Exercise
   cancellation through a real transport and conflicts across clients.
-  A write handler needs separate entrypoints, schema and authorization,
-  preservation of unknown fields and reconciliation after ambiguous results.
 - Review the upstream SDK pin and the
   [narrow maintenance advisory](../../deny.toml) for chrono. Check for a
   maintained compatible release on each update. Keep enrollment and all
   real-account tests subject to separate approval.
+- Check every caller's named entrypoints. Neither Sync nor a public router
+  may request arbitrary decryption. Public pages, routers and both MCP
+  clients must lack Pateat's catalog binding. Verify that no public or
+  preview URL can invoke the Workers.
+- Test missing state, partial sync, concurrent refreshes, delayed responses,
+  manual locks, logout, expiry, revocation and image or extension updates.
+  Never release stale data after a failed sync.
+- On synthetic sites, compare local and managed candidates, field use,
+  current TOTP, signed assertions and actual autofill on the same encrypted
+  records. Include prior field approvals, exclusions, linked fields, default
+  choices and unsupported formats. Reject missing, repeated and mixed-generation
+  pages. Preserve the distinction between no match and an unavailable result.
+
+## Conditions for management operations
+
+Before enabling management reads, test responses, search and errors for
+unintended disclosure. The
+[management design](../design.md#recludat-mcp-and-changes) keeps saved password
+disclosure undecided. A write handler needs separate entrypoints, schema and
+authorization, preservation of unknown fields and reconciliation after ambiguous
+results.
+
+### Limits imposed by the provider
+
+The examined
+[Bitwarden Application policy](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Startup.cs#L111-L116)
+used `ApiScopes.Api` for both
+[sync](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/SyncController.cs#L95-L125)
+and
+[cipher reads and writes](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/CiphersController.cs#L315-L399).
+Shortening or reissuing `api offline_access` does not make it item-specific,
+read-only or write-only. The
+[Privileged Controls scope](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Startup.cs#L152-L156)
+serves a different purpose. A compromised connector holding a normal provider
+bearer could still request a bulk sync.
+
+The reviewed server
+[checked LastKnownRevisionDate](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Core/Vault/Services/Implementations/CipherService.cs#L1022-L1035)
+with a one-second tolerance and skipped the check when absent.
+[Checking and saving](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Core/Vault/Services/Implementations/CipherService.cs#L202-L209)
+were separate operations. This falls short of atomic compare-and-swap. Even a
+fresh fetch cannot rule out a concurrent change by another client. If the
+operation cannot be reconciled safely, request an owner decision.
+
+Before enabling writes, exercise generation through recovery on synthetic
+data, checking that the AI receives no plaintext. Include destination
+changes, approval reuse, concurrent edits, site-only success, interrupted
+connections, duplicate creation, revocation, history and unknown fields.
+
+## History
+
+The
+[complete migration snapshot](https://github.com/risu729/recludat/tree/8b42c4415949c956a44bedced03027ed4284a72c/docs/research)
+preserves the earlier design alternatives and their sources. Use the
+[current design](../design.md) for implementation decisions.
