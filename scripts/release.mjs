@@ -75,6 +75,8 @@ function npm(cwd, ...args) {
       "--ignore-scripts",
       "--registry",
       registry,
+      // Keep ancestor npm workspaces from redirecting this scope.
+      "--prefix=.",
       "--userconfig",
       join(cwd, "user-config"),
       "--globalconfig",

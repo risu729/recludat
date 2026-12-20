@@ -17,7 +17,7 @@ async function consumer(t, part, license, entries) {
   const source = resolve("packages", part);
   const name = "@risu729/recludat-" + part;
   const [pack] = JSON.parse(
-    execFileSync("npm", ["pack", source, "--offline", "--ignore-scripts", "--json"], {
+    execFileSync("npm", ["pack", source, "--offline", "--ignore-scripts", "--json", "--prefix=."], {
       cwd,
       env: { PATH: process.env.PATH, HOME: cwd, CI: "true" },
       encoding: "utf8",
