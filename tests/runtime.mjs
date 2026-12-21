@@ -23,8 +23,14 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
   assert.equal(config.compatibilityDate, compatibilityDate);
   assert.equal(config.routes, undefined);
   assert.equal(config.domains, undefined);
+  // Check production inheritance before substituting synthetic values.
+  const env = { ...config.env };
+  if (worker !== "mcp") {
+    assert.deepEqual(env.PROTECTION_KEY, { type: "secret" });
+    delete env.PROTECTION_KEY;
+  }
   assert.deepEqual(
-    config.env ?? {},
+    env,
     worker === "sync"
       ? {
           INGEST: service("recludat-vault", "SyncIngress"),
@@ -79,7 +85,6 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
     modules[file] = { type: "wasm", contents: readFileSync(modulesRoot + "/" + file) };
   }
   assert.equal(Object.keys(modules).length, worker === "vault" ? 2 : 1);
-  const env = { ...config.env, ...bindings };
   return {
     config: {
       name,
@@ -88,7 +93,7 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
       ...(config.assets
         ? { assets: { ...config.assets, directory: path + "/assets", hasUserWorker: true } }
         : {}),
-      env,
+      env: { ...env, ...bindings },
       exports: config.exports,
     },
     dev: runtime,

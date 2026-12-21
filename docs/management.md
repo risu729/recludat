@@ -131,10 +131,21 @@ provider objects away from the management service binding.
    Vault can reference Sync's named `Refresh` entrypoint before upgrading
    Sync. A new installation needs those named targets in place first.
 2. Provision **different** random 32-byte base64url `PROTECTION_KEY` secrets
-   for Sync and Vault. Generate and install them at the trusted provider
-   boundary. Never include their values in configuration, build inputs,
+   for Sync and Vault. Use the [initial procedure](#initial-private-keys)
+   once. Never include their values in configuration, build inputs,
    tests, plans, repository secrets used for deployment or logs. A deploy
    credential able to change both Workers remains a highly trusted principal.
+   Keep both `bindings.secret()` declarations. They
+   [inherit bindings by name](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/#inherit-bindings)
+   from the newest upload. Before the first upload of any release,
+   [check both Workers](../scripts/deployment.mjs) for the expected
+   secret names and types, service destinations, production entrypoints,
+   SQLite declarations and disabled development and preview URLs. Require
+   the newest upload to serve all traffic. Check Vault again before releasing
+   Sync. Check both afterwards against the exact deployment and version IDs
+   from the release steps. The API can omit service properties. The build
+   tests check the declared properties separately. Metadata cannot establish
+   key strength or exclude concurrent writes.
 3. Verify the two Access applications and deploy MCP only after the
    management and enrollment entrypoints exist. Bind `MCP_HOST`,
    `ACCESS_ISSUER`, `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` and `OWNER_SUBJECT`
@@ -167,3 +178,30 @@ compatible code without rewriting or restoring account data.
 
 Review the [verification record](research/README.md) before enabling real
 traffic. Keep enrollment outside AI-controlled clients and previews.
+
+### Initial private keys
+
+The [temporary workflow](../.github/workflows/initialize-private.yml) runs
+on a separate GitHub-hosted production runner after checks and CodeQL. Only
+the first attempt of the protected main push from the reviewed parent
+can initialize the Workers. It shares the caller's deployment concurrency
+group. Keep all other writers idle for the entire run. The Cloudflare
+[secret endpoint](https://developers.cloudflare.com/api/workers/secrets/methods/update/)
+can replace an existing value and has no documented create-only condition.
+
+The [initializer](../scripts/private-keys.mjs) uses the existing deployment
+grant for exactly these two Workers. It checks the active versions, private
+subdomains, SQLite exports, ordinary service bindings and empty secret lists.
+It generates each key independently in the isolated job's memory and sends
+it directly to Cloudflare. It checks the main head and the initial Worker
+identity and version before each write. It verifies the new Vault version
+before updating Sync and checks both again at the end. Only reads can be
+retried. No runtime key passes through a job output or the deploy job.
+
+If a write fails or its outcome is uncertain, stop deployments. Inspect
+both Workers using metadata only. Keep any installed key. Do not rerun,
+restore an earlier version or replace an existing key. Review any recovery
+for a confirmed missing binding separately. After verifying both Workers,
+remove the temporary workflow, its caller and the release hold in a follow-up
+change. Retain the inherited bindings and release checks. Exercise enrollment
+and reads with synthetic data separately before enabling an account.
