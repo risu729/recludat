@@ -12,6 +12,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { accountUserId, syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { output, text, service, fixture } from "./runtime.mjs";
+import { mcpFixture } from "./vaultwarden-mcp.mjs";
 import { rawFixture } from "./fixtures.mjs";
 import { owner } from "../workers/mcp/enroll.mjs";
 import { serve } from "../workers/mcp/server.mjs";
@@ -135,10 +136,10 @@ function protectedKey() {
 
 const identity = "https://identity.bitwarden.eu";
 const api = "https://api.bitwarden.eu";
-function cloud(base) {
+function cloud(base, records) {
   const ops = [];
   const events = [];
-  const raw = rawFixture("v2");
+  const raw = rawFixture(records ? "uri-totp" : "v2");
   let device;
   let changed = false;
   const provider = async (req) => {
@@ -148,6 +149,7 @@ function cloud(base) {
       assert.ok(req.headers.get("device-type") === "9" && !req.headers.get("cookie"));
       if (req.url === identity + "/accounts/prelogin/password") {
         ops.push("prelogin");
+        if (records) return Response.json({ kdf: 0, kdfIterations: 100_000 });
         return Response.json({
           kdfSettings: { kdfType: 1, iterations: 6, memory: 32, parallelism: 4 },
           salt: "Synthetic",
@@ -177,6 +179,13 @@ function cloud(base) {
       );
       ops.push("sync");
       const value = structuredClone(raw.sync);
+      if (records) {
+        // Only the encrypted records cross from the local server. The identity,
+        // device challenge, session, profile and transport remain simulated.
+        const { ciphers, folders } = records();
+        value.ciphers = ciphers;
+        value.folders = folders;
+      }
       if (changed === "archive") value.ciphers[0].archivedDate = "2025-01-01T00:00:00.000Z";
       if (changed === "empty") value.ciphers = [];
       if (changed === "tamper") value.ciphers[0].data = "a";
@@ -245,7 +254,7 @@ function cloud(base) {
   };
 }
 
-test("The packaged web page connects both protected stores, reads a fresh synthetic account, and revokes", async () => {
+async function withOwner(check, records, revision) {
   // Real HTTPS exercises browser-generated Origin and Fetch Metadata.
   // The one-use test certificate never touches disk or the system trust store.
   const pem = execFileSync(
@@ -279,7 +288,7 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
   listener.listen(0, "127.0.0.1");
   await once(listener, "listening");
   const base = origin + ":" + listener.address().port;
-  const { mf, events, ops, client, connect, change } = cloud(base);
+  const { mf, events, ops, client, connect, change } = cloud(base, records);
   const history = [];
   let saved;
   const submit = (message) =>
@@ -335,7 +344,22 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
     assert.equal(await tester.SOURCE.pull(crypto.randomUUID()), null);
     assert.equal((await mf.dispatchFetch(base + "/enroll/provider.wasm")).status, 401);
     assert.equal((await mf.dispatchFetch(base + "/enroll/index.html")).status, 404);
+    for (const [path, grant] of [
+      ["/enroll", tools],
+      ["/enroll/index.mjs", tools],
+      ["/enroll/provider.wasm", tools],
+      ["/enroll/api", tools],
+      ["/mcp", jwt],
+    ]) {
+      const response = await mf.dispatchFetch(base + path, {
+        method: path === "/mcp" || path.endsWith("/api") ? "POST" : "GET",
+        headers: { "cf-access-jwt-assertion": grant },
+      });
+      assert.equal(response.status, 401);
+    }
+    if (revision === "2026-07-28") client.setVersionNegotiation({ mode: { pin: revision } });
     await connect();
+    if (revision) assert.equal(client.getNegotiatedProtocolVersion(), revision);
     assert.equal((await search()).isError, true);
     browser = await chromium.launch({
       channel: "chromium",
@@ -408,6 +432,27 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
     });
     assert.equal(await tester.PATEAT.exchange(catalog), null);
     assert.deepEqual(ops, ["prelogin", "password", "password", "sync", "sync"]);
+    await check({ client, ops, search, change });
+    await page.click("#revoke");
+    await page.click("#confirm");
+    await checkUi("#reconnect");
+    await restart(true);
+    const count = ops.length;
+    assert.equal((await submit(saved)).status, 409);
+    assert.equal((await search()).isError, true);
+    assert.equal(ops.length, count);
+    assert.deepEqual(events, []);
+  } finally {
+    listener.closeAllConnections();
+    listener.close();
+    await browser?.close();
+    await client.close();
+    await mf.dispose();
+  }
+}
+
+test("The packaged web page connects both protected stores, reads a fresh synthetic account, and revokes", () =>
+  withOwner(async ({ client, search, change }) => {
     const result = await search();
     assert.ok(!result.isError);
     const data = JSON.parse(result.content[0].text);
@@ -460,20 +505,11 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
     assert.equal((await search()).isError, true);
     change(false);
     assert.ok(!(await search()).isError);
-    await page.click("#revoke");
-    await page.click("#confirm");
-    await checkUi("#reconnect");
-    await restart(true);
-    const count = ops.length;
-    assert.equal((await submit(saved)).status, 409);
-    assert.equal((await search()).isError, true);
-    assert.equal(ops.length, count);
-    assert.deepEqual(events, []);
-  } finally {
-    listener.closeAllConnections();
-    listener.close();
-    await browser?.close();
-    await client.close();
-    await mf.dispose();
-  }
-});
+  }));
+
+for (const revision of ["2025-11-25", "2026-07-28"]) {
+  test(`MCP ${revision} observes edits in isolated Vaultwarden through the packaged Workers`, async (t) => {
+    const { check, records } = await mcpFixture(t);
+    await withOwner(check, records, revision);
+  });
+}
