@@ -61,6 +61,8 @@ of the Pateat checkout.
 Only compatibility tests use [source extraction](scripts/reference.mjs).
 They fetch a fixed Pateat commit or use an existing Git checkout containing
 that commit if supplied as `PATEAT_ROOT`. Only committed sources are exported.
+That source loads `@bitwarden/sdk-internal-reference`, the SDK release it
+was tested with, so a provider SDK update does not change the comparison.
 
 The standalone browser client is `.build/connection.mjs` and
 `.build/credential_client_bg.wasm`. The trusted host calls

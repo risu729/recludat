@@ -2,7 +2,7 @@ import { build } from "esbuild";
 import { mkdirSync } from "node:fs";
 
 mkdirSync(".build", { recursive: true });
-export async function bundle(source, name, platform = "neutral", alias) {
+export async function bundle(source, name, platform = "neutral", alias, extraPlugins = []) {
   const result = await build({
     entryPoints: [source],
     outfile: `.build/${name}.mjs`,
@@ -17,6 +17,7 @@ export async function bundle(source, name, platform = "neutral", alias) {
     legalComments: "inline",
     alias,
     plugins: [
+      ...extraPlugins,
       {
         name: "worker-wasm",
         setup(bundler) {
@@ -31,7 +32,13 @@ export async function bundle(source, name, platform = "neutral", alias) {
       "cloudflare:workers",
       "*.wasm",
       ...(platform === "node"
-        ? ["@bitwarden/sdk-internal/*", "@modelcontextprotocol/*", "miniflare", "playwright"]
+        ? [
+            "@bitwarden/sdk-internal/*",
+            "@bitwarden/sdk-internal-reference/*",
+            "@modelcontextprotocol/*",
+            "miniflare",
+            "playwright",
+          ]
         : []),
     ],
   });

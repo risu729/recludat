@@ -376,8 +376,8 @@ describe("local TOTP agrees with the published Bitwarden SDK", () => {
     expect(generateLocalTotp(seed, clock(59_000)).ok).toBe(false);
   });
 
-  // Ten digits: the SDK's u32 `10.pow(10)` wraps to 1410065408, which only shows on a step whose
-  // 31-bit value is at least that, so sweep many steps.
+  // Ten digits: SDK 0.2.0-main.1293 and older computed `10.pow(10)` in u32, which wraps to
+  // 1410065408 and only shows on a step whose 31-bit value is at least that, so sweep many steps.
   it("generates the SDK code for ten digits across many steps", () => {
     for (let step = 0; step < 400; step += 1) {
       const now = step * 30_000 + 1_000;

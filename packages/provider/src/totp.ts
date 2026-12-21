@@ -201,9 +201,7 @@ export function generateLocalTotp(
         binary = Math.floor(binary / steamAlphabet.length);
       }
     } else {
-      // The SDK computes `10_u32.pow(digits)` in u32, which wraps for 10 digits.
-      const modulus = Number(10n ** BigInt(digits) % 2n ** 32n);
-      value = String(binary % modulus).padStart(digits, "0");
+      value = String(binary % 10 ** digits).padStart(digits, "0");
     }
     const validUntilMs = (Math.floor(now / (period * 1000)) + 1) * period * 1000;
     if (!Number.isSafeInteger(validUntilMs)) return failure("invalid-options");

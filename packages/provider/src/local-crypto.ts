@@ -360,30 +360,32 @@ export async function createLocalCryptoSession(
       const userKey = bytesFromBase64(storedKey);
       let privateKey: Uint8Array | undefined;
       try {
-        privateKey = sdk.PureCrypto.unwrap_decapsulation_key(
+        privateKey = sdk.PureCrypto.unwrap_public_key_encryption_private_key(
           "V1" in account ? account.V1.private_key : account.V2.private_key,
           userKey,
         );
-        // A private key that is not an RSA key fails here, before any organization key.
-        sdk.PureCrypto.rsa_extract_public_key(privateKey).fill(0);
+        // A private key that does not parse fails here, before any organization key.
+        sdk.PureCrypto.derive_public_key_encryption_public_key(privateKey).fill(0);
         // Parse/decapsulate shared keys synchronously before the SDK's async serde boundary.
         // An organization key that does not open leaves out only that organization's items
         // and collections, as for one whose key was not received (ADR 0006).
         const received = organizationKeys.size;
         for (const [organizationId, key] of organizationKeys) {
           try {
-            const decryptedOrganizationKey = sdk.PureCrypto.decapsulate_key_unsigned(
+            // The SDK answers the opened key as an immutable string, so it cannot be zeroed
+            // here; it is dropped at once and the SDK opens the key again for the session.
+            sdk.PureCrypto.decapsulate_key_unsigned(
               key,
               privateKey,
+              sdk.UnsignedSharedKeyNamespace.OrganizationKey,
             );
-            decryptedOrganizationKey.fill(0);
           } catch {
             organizationKeys.delete(organizationId);
             unopenedOrganizations.add(organizationId);
           }
         }
         // When no organization key opens, the account's private key is the likelier fault
-        // (a valid RSA key that is not the account's), so the open fails as before.
+        // (a valid private key that is not the account's), so the open fails as before.
         if (received > 0 && organizationKeys.size === 0) throw new Error();
       } finally {
         userKey.fill(0);
