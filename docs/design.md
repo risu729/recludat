@@ -37,6 +37,12 @@ provider sync token may also authorize upstream writes. Using the
 [provider's API scope](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Startup.cs#L111-L116)
 only for sync does not make it read-only.
 
+Initial setup also trusts a dedicated GitHub-hosted production runner
+for the lifetime of one job. It generates and installs the two distinct
+protection keys in memory. It passes neither value to checks, builds,
+normal deployment jobs or another workflow. The ongoing release process
+uses only the [binding names](management.md#deployment-and-recovery).
+
 A site can observe filled values. A browser operator may also reuse a session.
 Keeping the master password out of AI tools depends on never enrolling in the
 managed browser or storing that password in an ordinary login. These limits
