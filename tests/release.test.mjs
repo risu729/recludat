@@ -265,7 +265,7 @@ function publication(t) {
         requests.push("archive");
         return new Response(name);
       }
-      assert.equal(url, "https://registry.npmjs.org/" + name.replace("/", "%2f"));
+      assert.equal(url, "https://registry.npmjs.org/" + name.replaceAll("/", "%2f"));
       requests.push("metadata");
       const record = registry(pair)(name);
       record.versions[version].dist.tarball = tarball;

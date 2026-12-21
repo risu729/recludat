@@ -205,7 +205,7 @@ function auditPublished(pkg) {
 }
 
 async function metadata(name, request = fetch) {
-  const result = await request(registry + name.replace("/", "%2f"), {
+  const result = await request(registry + name.replaceAll("/", "%2f"), {
     redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(15000),
