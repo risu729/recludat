@@ -76,9 +76,24 @@ a URL to fetch, an identity selector, a provider token or a password.
 
 | Tool | Request and result |
 | --- | --- |
-| `search_items` | Browse active items or filter by state, kind, folder and a normalized literal substring in the name, username or HTTP(S) hostname. A null folder selects unfiled items. Return a summary, username and hosts. |
+| `search_items` | Browse active items or filter by state, kind, folder, favorite status and query. A null folder selects unfiled items. Return a summary, username and hosts. |
 | `get_item` | Select one ID. Include the search snapshot to detect a change. Request `totp: true` only when the owner explicitly wants a current numeric code. |
 | `list_folders` | List personal folders, including empty ones. |
+
+Omit `query` to browse. The default `queryMode` is `literal`, which matches one
+substring, including spaces, within one field. With `queryMode: "allTerms"`,
+provide a nonblank query. Every whitespace-separated term must occur in the
+same item, possibly in different fields or in any order. Both modes normalize
+text with Unicode NFKC and lowercase it before matching. Recludat searches
+only the name, username and HTTP(S) hostnames. Its scope is narrower than
+[Bitwarden search](https://bitwarden.com/help/searching-vault/). Notes, custom
+fields, full URLs and secret values do not participate.
+
+For example,
+`{"queryMode":"allTerms","query":"travel example.test","favorite":true}` can
+match a favorite named Travel with a login at `example.test`. Set `favorite` to
+`false` to exclude favorites, or omit it to include both. Search filters apply
+only in the MCP Worker and do not change the vault read.
 
 Pages scan at most 64 **source records**. If `nextOffset` is present and
 non-null, repeat the filters and pass that offset and the same snapshot.

@@ -19,8 +19,8 @@ const detail = (id, snapshot = null, totp = false) => ({ op: "item", id, snapsho
 const unavailable = /^Error: unavailable$/u;
 const clock = () => now;
 
-async function service(data, enrollment) {
-  const fixture = await setupSnapshot(data, enrollment);
+async function service(data, enrollment, snapshotId) {
+  const fixture = await setupSnapshot(data, enrollment, snapshotId);
   assert.equal(await fixture.stage(), true);
   const read = (request) =>
     manage(fixture.control, openSnapshot, fixture.account.connectionId, request, clock);
@@ -252,6 +252,83 @@ test("Only public passkey labels reach management", () =>
       "userName",
     ]);
     exclude(item, [fidoPrivateKey, "keyValue", "credentialId", "userHandle"]);
+  }));
+
+test("Both search modes ignore changes to notes, URL details, custom fields and secrets", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const cipher = prepared.ciphers[0];
+    const original = seal(enrollment, "original");
+    const marker = "excludedneedle";
+    const changed = seal(enrollment, marker);
+    cipher.notes = original;
+    cipher.fields = [0, 1].map((type) => ({ name: null, type, value: original, linkedId: null }));
+    const url = (value) => seal(enrollment, "https://" + rp + "/path?key=" + value);
+    cipher.login.uris.push({ uri: url("original"), uriChecksum: null, match: 3 });
+    for (const update of [
+      () => {},
+      (item) => {
+        item.notes = changed;
+      },
+      (item) => {
+        item.login.uris.at(-1).uri = url(marker);
+      },
+      (item) => {
+        item.fields[0].value = changed;
+      },
+      (item) => {
+        item.fields[1].value = changed;
+      },
+      (item) => {
+        item.login.password = changed;
+      },
+    ]) {
+      const data = structuredClone(prepared);
+      update(data.ciphers[0]);
+      const api = await service(data, enrollment);
+      const search = async (input) => {
+        const result = await readTool("search_items", input, api, clock);
+        exclude(result, [marker]);
+        return result.items.map((row) => row.id);
+      };
+      assert.deepEqual(await search({ query: rp }), [cipher.id]);
+      assert.deepEqual(await search({ query: marker }), []);
+      assert.deepEqual(await search({ queryMode: "allTerms", query: rp }), [cipher.id]);
+      assert.deepEqual(await search({ queryMode: "allTerms", query: rp + " " + marker }), []);
+    }
+  }));
+
+test("Filtered searches continue across empty pages and reject a changed snapshot", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const data = repeatCipher(prepared, 129);
+    for (const cipher of data.ciphers) cipher.favorite = false;
+    const last = data.ciphers.at(-1);
+    last.favorite = true;
+    last.name = seal(enrollment, "Travel");
+    const api = await service(data, enrollment);
+    const filters = { queryMode: "allTerms", query: "travel " + rp, favorite: true };
+    let result = await readTool("search_items", filters, api, clock);
+    const { snapshot } = result;
+    const offsets = [];
+    while (result.nextOffset !== null) {
+      assert.equal(result.complete, false);
+      assert.deepEqual(result.items, []);
+      const offset = result.nextOffset;
+      assert.ok(offset > (offsets.at(-1) ?? 0) && offset < 129);
+      offsets.push(offset);
+      result = await readTool("search_items", { ...filters, offset, snapshot }, api, clock);
+      assert.equal(result.snapshot, snapshot);
+    }
+    assert.deepEqual(offsets, [64, 128]);
+    assert.equal(result.complete, true);
+    assert.deepEqual(
+      result.items.map((row) => row.id),
+      [last.id],
+    );
+    const refreshed = await service(data, enrollment, "50000000-0000-4000-8000-000000000002");
+    await assert.rejects(
+      readTool("search_items", { ...filters, offset: 64, snapshot }, refreshed, clock),
+      unavailable,
+    );
   }));
 
 test("Browse whole snapshots and personal folders with a pinned continuation", () =>

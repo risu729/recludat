@@ -163,6 +163,112 @@ test("The MCP Worker has closed input and response schemas, including links", as
   await assert.rejects(readTool("read_field", {}, data(page)));
 });
 
+async function searchIds(rows, args) {
+  const source = data({
+    items: rows,
+    total: rows.length,
+    offset: 0,
+    snapshot: snap,
+    unsupportedCount: 0,
+  });
+  const result = await readTool("search_items", args, source);
+  return result.items.map((row) => row.id);
+}
+
+test("Search defaults to a single literal substring and combines terms only within one item", async () => {
+  const rows = [
+    {
+      ...entry,
+      name: "Ｆｕｌｌ Cafe\u0301",
+      username: "Ｔｒａｖｅｌ",
+      uris: [...entry.uris, "http://portal.test/login", "ftp://outside.test"],
+    },
+    { ...entry, id: id.slice(0, -1) + "2", name: "Other", username: null, uris: [] },
+  ];
+  for (const mode of [{}, { queryMode: "literal" }]) {
+    assert.deepEqual(await searchIds(rows, { ...mode, query: "full CAFÉ" }), [id]);
+    assert.deepEqual(await searchIds(rows, { ...mode, query: "café travel" }), []);
+    assert.deepEqual(await searchIds(rows, { ...mode, query: "travel " }), []);
+  }
+  const terms = (query) => searchIds(rows, { queryMode: "allTerms", query });
+  assert.deepEqual(await terms("  example\tTRAVEL　café\nPORTAL.test  "), [id]);
+  for (const query of [
+    "travel other",
+    "cafétravel",
+    "travel .*",
+    "travel sensitive",
+    "travel sentinel",
+    "travel user:",
+    "travel outside.test",
+  ]) {
+    assert.deepEqual(await terms(query), []);
+  }
+});
+
+test("Favorite filtering composes with lifecycle state and unfiled selection", async () => {
+  const rows = [];
+  for (const state of ["active", "archived", "trash"]) {
+    for (const favorite of [true, false]) {
+      rows.push({
+        ...entry,
+        id: id.slice(0, -1) + String(rows.length + 1),
+        favorite,
+        archived: state === "archived",
+        deleted: state === "trash",
+      });
+    }
+    const [starred, other] = rows.slice(-2);
+    assert.deepEqual(await searchIds(rows, { state }), [starred.id, other.id]);
+    assert.deepEqual(await searchIds(rows, { state, favorite: true }), [starred.id]);
+    assert.deepEqual(await searchIds(rows, { state, favorite: false }), [other.id]);
+  }
+  rows[1].folderId = id;
+  assert.deepEqual(await searchIds(rows, {}), [rows[0].id, rows[1].id]);
+  assert.deepEqual(
+    await searchIds(rows, { state: "all" }),
+    rows.map((row) => row.id),
+  );
+  assert.deepEqual(await searchIds(rows, { folderId: null, favorite: false, state: "all" }), [
+    rows[3].id,
+    rows[5].id,
+  ]);
+});
+
+test("Invalid query modes and favorite filters are rejected before reading", async () => {
+  let reads = 0;
+  const source = { read: async () => ++reads };
+  for (const args of [
+    { queryMode: "allTerms" },
+    { queryMode: "allTerms", query: " 　\t" },
+    { queryMode: "regex", query: "." },
+    { favorite: null },
+    { favorite: 0 },
+    { favorite: "false" },
+  ]) {
+    await assert.rejects(readTool("search_items", args, source));
+  }
+  assert.equal(reads, 0);
+});
+
+test("Search filters stay in MCP and a stale response cannot satisfy a continuation", async () => {
+  const args = {
+    offset: 64,
+    snapshot: snap,
+    queryMode: "allTerms",
+    query: "example",
+    favorite: false,
+  };
+  const requests = [];
+  const source = {
+    async read(request) {
+      requests.push(request);
+      return { items, offset: 64, total: 65, snapshot: "b".repeat(64), unsupportedCount: 0 };
+    },
+  };
+  await assert.rejects(readTool("search_items", args, source));
+  assert.deepEqual(requests, [{ op: "items", offset: 64, snapshot: snap }]);
+});
+
 test("Management must declare bounded, snapshot-wide coverage on every response", async () => {
   const page = { items, offset: 0, total: 1, snapshot: snap };
   const row = { snapshot: snap, item: detail };
@@ -314,6 +420,9 @@ test("An MCP client can list and call the three packaged tools through authentic
         assert.equal(tool.annotations.readOnlyHint, true);
         assert.equal(tool.inputSchema.additionalProperties, false);
       }
+      const properties = tools.find((tool) => tool.name === "search_items").inputSchema.properties;
+      assert.equal(properties.favorite.type, "boolean");
+      assert.deepEqual(properties.queryMode.enum, ["literal", "allTerms"]);
       assert.equal((await invoke("search_items", {})).isError, true);
       const env = await mf.getBindings("tester");
       await env.AUTH.restoreOldData();
@@ -321,6 +430,14 @@ test("An MCP client can list and call the three packaged tools through authentic
       const page = await read("search_items", {});
       assert.equal(page.items.length, 64);
       assert.equal(page.nextOffset, 64);
+      const sample = page.items[0];
+      const filtered = await read("search_items", {
+        queryMode: "allTerms",
+        query: sample.hosts[0] + " " + sample.name,
+        favorite: sample.favorite,
+        snapshot: page.snapshot,
+      });
+      assert.deepEqual(filtered, page);
       const last = await read("search_items", { offset: page.nextOffset, snapshot: page.snapshot });
       assert.equal(last.nextOffset, null);
       assert.equal(last.items.length, 1);
