@@ -18,7 +18,13 @@ function secret(item) {
 
 // Use the existing ID-scoped Editor grant. Never accept a URL, Worker name,
 // binding name or key material from an event or command line.
-export async function initialize(env, request = fetch, delay = pause, random = randomBytes) {
+export async function initialize(
+  env,
+  request = fetch,
+  delay = pause,
+  random = randomBytes,
+  report = console.log,
+) {
   const account = env.CLOUDFLARE_ACCOUNT_ID;
   const token = env.CLOUDFLARE_API_TOKEN;
   requireState(
@@ -50,18 +56,18 @@ export async function initialize(env, request = fetch, delay = pause, random = r
     });
     requireState(head?.object?.sha === env.GITHUB_SHA);
   }
-  async function call(path, text) {
-    const options = { method: "GET", headers: { Authorization: "Bearer " + token } };
-    if (text !== undefined) {
-      options.method = "PUT";
-      options.headers["Content-Type"] = "application/json";
-      options.body = JSON.stringify({ ...binding, text });
-    }
-    const response = await json(root + path, options);
+  function accepted(response) {
     requireState(
       response?.success === true &&
         (response.errors == null || (Array.isArray(response.errors) && !response.errors.length)),
     );
+  }
+  async function call(path) {
+    const response = await json(root + path, {
+      method: "GET",
+      headers: { Authorization: "Bearer " + token },
+    });
+    accepted(response);
     return response.result;
   }
   async function inspect(target, installed) {
@@ -111,24 +117,18 @@ export async function initialize(env, request = fetch, delay = pause, random = r
         current.deployment === before.deployment,
     );
   }
-  async function install(target, before, key) {
-    await currentHead();
-    await unchanged(target, before, false);
-    // The API can replace a secret. Send exactly one request and never
-    // retry a failed or ambiguous write. Only poll read-only metadata.
-    const result = await call("/scripts/recludat-" + target + "/secrets", key);
-    requireState(secret(result));
+  async function confirmSync(before) {
     for (let i = 0; i < 6; i++) {
       let after;
       try {
-        after = await inspect(target, true);
+        after = await inspect(sync, true);
       } catch {
         await delay(2000);
         continue;
       }
       requireState(
         after.id === before.id &&
-          after.number === before.number + 1 &&
+          after.number > before.number &&
           after.version !== before.version &&
           after.deployment !== before.deployment,
       );
@@ -137,15 +137,47 @@ export async function initialize(env, request = fetch, delay = pause, random = r
     throw new Error("Unconfirmed Worker update");
   }
 
-  const initialVault = await inspect(vault, false);
+  // Only these baseline versions were reviewed for this recovery. The
+  // deployment grant is restricted to their immutable Worker IDs.
+  await currentHead();
+  const initialVault = await inspect(vault, true);
   const initialSync = await inspect(sync, false);
-  requireState(initialVault.id !== initialSync.id);
-  const first = random(32).toString("base64url");
-  const second = random(32).toString("base64url");
-  requireState(first.length === 43 && second.length === 43 && first !== second);
-  const updatedVault = await install(vault, initialVault, first);
-  await unchanged(vault, updatedVault, true);
-  const updatedSync = await install(sync, initialSync, second);
-  await unchanged(vault, updatedVault, true);
+  requireState(
+    initialVault.id !== initialSync.id && initialVault.number === 15 && initialSync.number === 14,
+  );
+  report("Verified the partial setup.");
+  await unchanged(vault, initialVault, true);
+  await currentHead();
+  await unchanged(sync, initialSync, false);
+  const text = random(32).toString("base64url");
+  requireState(text.length === 43);
+  report("Verified empty Sync immediately before the single write.");
+  // Never repeat a PUT. Read both sides even when its acknowledgement is
+  // missing. An ambiguous response cannot authorize another operation.
+  let acknowledged = false;
+  try {
+    const response = await json(root + "/scripts/recludat-sync/secrets", {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ ...binding, text }),
+    });
+    accepted(response);
+    requireState(
+      (response.result?.name === undefined || response.result.name === binding.name) &&
+        (response.result?.type === undefined || response.result.type === binding.type),
+    );
+    acknowledged = true;
+  } catch {
+    report("Write unconfirmed. Checking read-only metadata.");
+  }
+  let updatedSync;
+  try {
+    updatedSync = await confirmSync(initialSync);
+    report("Verified a new active Sync version.");
+  } finally {
+    await unchanged(vault, initialVault, true);
+  }
   await unchanged(sync, updatedSync, true);
+  report("Verified unchanged Vault and active Sync.");
+  requireState(acknowledged);
 }
