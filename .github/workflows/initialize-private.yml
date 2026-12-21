@@ -7,12 +7,12 @@ name: Initialize private Workers
 permissions: {}
 jobs:
   initialize:
-    name: Install the two initial protection keys
+    name: Install only the missing Sync protection key
     if: >-
       ${{ github.repository == 'risu729/recludat'
       && github.ref == 'refs/heads/main' && github.ref_protected
       && github.event_name == 'push'
-      && github.event.before == '76f0fd769ba42e2adaab75cbd0fb45c7d6e2d4e3'
+      && github.event.before == '1c0f9138c95a4ab42f846a4f1de28466994abb31'
       && github.run_attempt == '1' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -31,7 +31,7 @@ jobs:
         run: |-
           checked="$(git rev-parse --verify HEAD)"
           [[ "${checked}" == "${GITHUB_SHA}" ]]
-      - name: Install and verify without exporting either value
+      - name: Install and verify without exporting the value
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

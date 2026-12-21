@@ -20,8 +20,9 @@ const uuid = (n) => "aaaaaaaa-bbbb-cccc-dddd-" + String(n).padStart(12, "0");
 function fixture(interrupt = () => {}) {
   const calls = [];
   const writes = [];
-  const committed = [false, false];
-  let generated = 0;
+  const committed = [true, false];
+  let generated = 1;
+  const reports = [];
   const request = async (url, options) => {
     const { method, body, headers } = options;
     assert.equal(options.redirect, "error");
@@ -40,7 +41,7 @@ function fixture(interrupt = () => {}) {
     const i = path.includes(hosts[0]) || path.includes("a".repeat(32)) ? 0 : 1;
     const name = hosts[i];
     const id = (i ? "b" : "a").repeat(32);
-    const number = committed[i] ? 2 : 1;
+    const number = committed[i] ? 15 : 14;
     const version = uuid(10 * i + number);
     const secrets = committed[i] ? [binding] : [];
     const endpoints = {
@@ -103,31 +104,35 @@ function fixture(interrupt = () => {}) {
   return {
     writes,
     calls,
+    reports,
     start: (overrides = {}, rng) =>
       initialize(
         { ...env, ...overrides },
         request,
         async () => {},
         rng ?? ((n) => Buffer.alloc(n, ++generated)),
+        (s) => reports.push(s),
       ),
   };
 }
 
-test("One private write per Worker, in order, with fresh active versions and independent keys", async () => {
-  const { start, calls, writes } = fixture();
+test("Recover only empty Sync once, leave Vault unchanged, and never touch a populated Sync", async () => {
+  const { start, calls, writes, reports } = fixture();
   await start();
-  assert.deepEqual(writes, hosts);
+  assert.deepEqual(writes, [hosts[1]]);
   const first = calls.findIndex((c) => c.method === "PUT");
-  assert.equal(calls.slice(0, first).filter((c) => c.name === hosts[1]).length, 4);
-  const second = calls.findLastIndex((c) => c.method === "PUT");
-  assert.ok(
-    calls
-      .slice(first + 1, second)
-      .some((c) => c.name === hosts[0] && c.path.includes("deployments")),
-  );
-  assert.equal(calls.slice(second + 1).filter((c) => c.path.includes("deployments")).length, 3);
+  for (const host of hosts) {
+    assert.equal(calls.slice(0, first).filter((c) => c.name === host).length, 8);
+    assert.ok(
+      calls.slice(first + 1).some((c) => c.name === host && c.path.includes("deployments")),
+    );
+  }
+  assert.equal(reports.at(-1), "Verified unchanged Vault and active Sync.");
   await assert.rejects(start());
-  assert.deepEqual(writes, hosts);
+  assert.deepEqual(
+    calls.filter((c) => c.method === "PUT").map((c) => c.path),
+    ["/scripts/recludat-sync/secrets"],
+  );
 });
 
 test("Initial setup never runs for a different ref, event, repository, debug run or retry", async () => {
@@ -148,11 +153,11 @@ test("Initial setup never runs for a different ref, event, repository, debug run
   }
   const { start, writes } = fixture();
   await assert.rejects(start({ GITHUB_SHA: "b".repeat(40) }));
-  await assert.rejects(start({}, (n) => Buffer.alloc(n)));
+  await assert.rejects(start({}, () => Buffer.alloc(31)));
   assert.deepEqual(writes, []);
 });
 
-test("Both Workers must be known, private, active, backed by SQLite and uninitialized", async () => {
+test("Require private, active SQLite Workers and empty Sync", async () => {
   for (const mutate of [
     (r) => {
       if (r.subdomain) r.tail_consumers.push({ service: "other" });
@@ -213,7 +218,7 @@ test("A changed baseline, ambiguous request or unexpected version stops further 
         response.result.bindings[0].props = { scope: "other" };
     },
     ({ response, writes }) => {
-      if (writes.length && response.result.exports)
+      if (writes.length && response.result.exports?.VaultState)
         response.result.exports.VaultState.state = "expecting-transfer";
     },
     ({ method }) => {
@@ -225,26 +230,26 @@ test("A changed baseline, ambiguous request or unexpected version stops further 
       if (method === "PUT") response.errors.push({ code: 1 });
     },
     ({ method, response }) => {
-      if (method === "PUT") response.result = {};
+      if (method === "PUT") response.result = { name: "unexpected" };
     },
     ({ response, writes }) => {
-      if (writes.length && response.result.number) response.result.number++;
+      if (writes.length && response.result.number) response.result.number = 14;
     },
     ({ response, writes }) => {
       if (writes.length && response.result.subdomain) response.result.subdomain.enabled = true;
     },
     ({ name, response, writes }) => {
-      if (writes.length && name === hosts[1] && response.result.deployments)
+      if (writes.length && name === hosts[0] && response.result.deployments)
         response.result.deployments[0].id = uuid(90);
     },
   ]) {
     const { start, writes } = fixture(change);
     await assert.rejects(start());
-    assert.deepEqual(writes, [hosts[0]]);
+    assert.deepEqual(writes, [hosts[1]]);
   }
 });
 
-test("Readback can poll after an acknowledged write but a failed second write cannot repeat", async () => {
+test("Readback can poll after an acknowledged write and a failed request cannot repeat", async () => {
   let stale = true;
   const delayed = fixture(({ method, writes }) => {
     if (method === "GET" && writes.length && stale) {
@@ -254,11 +259,77 @@ test("Readback can poll after an acknowledged write but a failed second write ca
   });
   await delayed.start();
   assert.equal(stale, false);
-  assert.deepEqual(delayed.writes, hosts);
+  assert.deepEqual(delayed.writes, [hosts[1]]);
   const partial = fixture(({ method, name }) => {
     if (method === "PUT" && name === hosts[1]) throw new Error("interrupted");
   });
   await assert.rejects(partial.start());
   await assert.rejects(partial.start());
-  assert.deepEqual(partial.writes, hosts);
+  assert.deepEqual(partial.writes, [hosts[1]]);
+  assert.equal(partial.reports.at(-1), "Verified unchanged Vault and active Sync.");
+});
+
+test("Confirm metadata independent of optional PUT fields and gaps in version numbers", async () => {
+  const f = fixture(({ method, name, response, writes }) => {
+    if (method === "PUT") response.result = {};
+    if (writes.length && name === hosts[1] && response.result.number) response.result.number = 17;
+  });
+  await f.start();
+  assert.deepEqual(f.writes, [hosts[1]]);
+});
+
+test("Refuse any write on a stale, incomplete or changed baseline", async () => {
+  for (const change of [
+    ({ name, response }) => {
+      if (name === hosts[0] && Array.isArray(response.result)) response.result.length = 0;
+    },
+    ({ name, response }) => {
+      if (name === hosts[0] && response.result.number) response.result.number++;
+    },
+    ({ name, response }) => {
+      if (name === hosts[1] && response.result.number) response.result.number++;
+    },
+    ({ name, response, calls }) => {
+      if (name === hosts[1] && Array.isArray(response.result) && calls.length > 8)
+        response.result.push(binding);
+    },
+    ({ name, response, calls }) => {
+      if (name === hosts[0] && response.result.deployments && calls.length > 8)
+        response.result.deployments[0].id = uuid(43);
+    },
+  ]) {
+    const f = fixture(change);
+    await assert.rejects(f.start());
+    assert.equal(f.calls.filter((c) => c.method === "PUT").length, 0);
+  }
+});
+
+test("Always inspect Vault after an ambiguous PUT even if Sync stays unavailable", async () => {
+  const f = fixture(({ method, name, writes }) => {
+    if (writes.length && name === hosts[1]) {
+      if (method === "PUT") throw new Error("interrupted");
+      return new Response(null, { status: 503 });
+    }
+  });
+  await assert.rejects(f.start());
+  assert.equal(f.calls.filter((c) => c.method === "PUT").length, 1);
+  const last = f.calls.at(-1);
+  assert.equal(last.name, hosts[0]);
+  assert.equal(last.method, "GET");
+  assert.ok(last.path.includes("deployments"));
+});
+
+test("Vault identity and active version must stay the same after the write", async () => {
+  for (const field of ["worker", "version", "number"]) {
+    const f = fixture(({ name, response, writes }) => {
+      const r = response.result;
+      if (!writes.length || name !== hosts[0]) return;
+      if (field === "worker" && r.subdomain) r.id = "c".repeat(32);
+      if (field === "version" && r.number) r.id = uuid(77);
+      if (field === "version" && r.deployments) r.deployments[0].versions[0].version_id = uuid(77);
+      if (field === "number" && r.number) r.number++;
+    });
+    await assert.rejects(f.start());
+    assert.deepEqual(f.writes, [hosts[1]]);
+  }
 });

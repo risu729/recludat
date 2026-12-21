@@ -184,19 +184,29 @@ traffic. Keep enrollment outside AI-controlled clients and previews.
 The [temporary workflow](../.github/workflows/initialize-private.yml) runs
 on a separate GitHub-hosted production runner after checks and CodeQL. Only
 the first attempt of the protected main push from the reviewed parent
-can initialize the Workers. It shares the caller's deployment concurrency
+can complete Sync setup. It shares the caller's deployment concurrency
 group. Keep all other writers idle for the entire run. The Cloudflare
 [secret endpoint](https://developers.cloudflare.com/api/workers/secrets/methods/update/)
 can replace an existing value and has no documented create-only condition.
 
+The [initial run](https://github.com/risu729/recludat/actions/runs/50824710053)
+stopped after installing the Vault binding. Its failure message does not
+identify the failed check. Metadata showed the new active Vault version
+and an unchanged Sync version without a protection key. Both stayed
+private. The recovery job replaces the original initializer. Production
+deployment remains paused even after a successful recovery.
+
 The [initializer](../scripts/private-keys.mjs) uses the existing deployment
-grant for exactly these two Workers. It checks the active versions, private
-subdomains, SQLite exports, ordinary service bindings and empty secret lists.
-It generates each key independently in the isolated job's memory and sends
-it directly to Cloudflare. It checks the main head and the initial Worker
-identity and version before each write. It verifies the new Vault version
-before updating Sync and checks both again at the end. Only reads can be
-retried. No runtime key passes through a job output or the deploy job.
+grant for exactly these two Workers. It checks the reviewed baseline version
+numbers, active deployments, private subdomains, SQLite exports, service
+bindings and secret names. Vault must already have its key. Sync must be
+empty. The job checks both deployments and the current main head again,
+generates one independent 32-byte key in memory, and sends it only to Sync.
+The API has no documented requirement that version numbers be consecutive.
+Require a higher number, a new version and deployment, the right binding
+and 100% traffic. Check that Vault stayed unchanged. Only reads can be
+retried. An ambiguous acknowledgement stops the job even if a binding
+appears. Metadata does not expose either value or establish its origin.
 
 If a write fails or its outcome is uncertain, stop deployments. Inspect
 both Workers using metadata only. Keep any installed key. Do not rerun,
