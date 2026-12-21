@@ -19,6 +19,7 @@ import {
   needsRegistration,
   packPair,
   releaseAction,
+  waitForPublication,
 } from "../scripts/release.mjs";
 
 const main = "refs/heads/main";
@@ -230,4 +231,118 @@ test("an arbitrary tag cannot trigger publication on a fresh run or without the 
   assert.throws(() => checkRecovery("1", note), /retry/);
   assert.throws(() => checkRecovery("2", ""), /retry/);
   assert.throws(() => checkRecovery("2", '{"channels":["next"]}'), /retry/);
+});
+
+function publication(t) {
+  const root = mkdtempSync(join(tmpdir(), "recludat-publication-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const packages = pair.map((pkg, index) => {
+    const tarball = join(root, String(index));
+    writeFileSync(tarball, pkg.name);
+    return { ...pkg, tarball };
+  });
+  const pauses = [];
+  const audits = [];
+  const requests = [];
+  const options = {
+    pause: (delay) => pauses.push(delay),
+    audit(pkg) {
+      audits.push(pkg.name);
+      return verified(pkg);
+    },
+    Certificate: FixtureCertificate,
+    async request(url, settings) {
+      assert.equal(settings.redirect, "error");
+      assert.equal(settings.cache, "no-store");
+      assert(!settings.method);
+      const target = new URL(url);
+      assert.equal(target.origin, "https://registry.npmjs.org");
+      const name = decodeURIComponent(target.pathname.slice(1)).split("/-/")[0];
+      assert(packages.some((pkg) => pkg.name === name));
+      const filename = name.split("/")[1] + "-" + version + ".tgz";
+      const tarball = `https://registry.npmjs.org/${name}/-/${filename}`;
+      if (url === tarball) {
+        requests.push("archive");
+        return new Response(name);
+      }
+      assert.equal(url, "https://registry.npmjs.org/" + name.replaceAll("/", "%2f"));
+      requests.push("metadata");
+      const record = registry(pair)(name);
+      record.versions[version].dist.tarball = tarball;
+      return Response.json(record);
+    },
+  };
+  return { packages, pauses, audits, requests, options };
+}
+
+test("release waits through partial listings and delayed archives before auditing each once", async (t) => {
+  const { packages, pauses, audits, options } = publication(t);
+  const serve = options.request;
+  options.request = async (url, settings) => {
+    if (url.endsWith("provider") && pauses.length < 5) {
+      return Response.json(registry([])(pair[1].name));
+    }
+    if (url.endsWith(".tgz") && pauses.length < 7) {
+      return new Response(null, { status: 404 });
+    }
+    return serve(url, settings);
+  };
+  await waitForPublication(packages, head, options);
+  assert.deepEqual(pauses, Array(7).fill(30_000));
+  assert.deepEqual(
+    audits,
+    pair.map((pkg) => pkg.name),
+  );
+});
+
+test("the publication wait has a finite read-only retry budget", async (t) => {
+  const { packages, pauses, audits, options } = publication(t);
+  options.request = (url) =>
+    Response.json(registry([])(decodeURIComponent(new URL(url).pathname.slice(1))));
+  await assert.rejects(waitForPublication(packages, head, options), /not both visible/);
+  assert.deepEqual(pauses, Array(20).fill(30_000));
+  assert.deepEqual(audits, []);
+});
+
+test("publication rejects bad metadata, transport and archive bytes without retrying", async (t) => {
+  for (const [kind, expected] of [
+    ["origin", /Unexpected npm tarball/],
+    ["conflict", /Conflicting npm release/],
+    ["latest", /Conflicting npm release/],
+    ["registration", /Missing npm registration/],
+    ["status", /HTTP 503/],
+    ["truncated", /Truncated/],
+    ["different", /Unexpected npm bytes/],
+    ["appended", /Unexpected npm bytes/],
+    ["unsigned", /provenance/],
+    ["wrong-source", /provenance/],
+  ]) {
+    const { packages, pauses, requests, options } = publication(t);
+    const serve = options.request;
+    options.request = async (url, settings) => {
+      const response = await serve(url, settings);
+      if (url.endsWith("client")) {
+        const listing = await response.json();
+        if (kind === "origin")
+          listing.versions[version].dist.tarball = "https://example.invalid/invalid.tgz";
+        if (kind === "conflict") listing.versions[version].dist.integrity = "wrong";
+        if (kind === "latest") listing["dist-tags"].latest = "0.0.1";
+        if (kind === "registration") return new Response(null, { status: 404 });
+        return Response.json(listing);
+      }
+      if (url.includes("client/-/")) {
+        if (kind === "status") return new Response(null, { status: 503 });
+        if (kind === "truncated") return new Response(pair[0].name.slice(0, -1));
+        if (kind === "different") return new Response("different");
+        if (kind === "appended") return new Response(pair[0].name + "!");
+      }
+      return response;
+    };
+    if (kind === "unsigned") options.audit = () => ({ verified: [] });
+    if (kind === "wrong-source")
+      options.audit = (pkg) => verified(pkg, pkg.name.endsWith("-provider") ? "other" : head);
+    await assert.rejects(waitForPublication(packages, head, options), expected);
+    assert.equal(pauses.length, 0, kind);
+    assert(requests.includes("metadata"));
+  }
 });

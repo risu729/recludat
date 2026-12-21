@@ -205,7 +205,7 @@ function auditPublished(pkg) {
 }
 
 async function metadata(name, request = fetch) {
-  const result = await request(registry + name.replace("/", "%2f"), {
+  const result = await request(registry + name.replaceAll("/", "%2f"), {
     redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(15000),
@@ -227,6 +227,16 @@ export async function needsRegistration(tag, request = fetch) {
   return records.includes(null);
 }
 
+function matchingVersion(pkg, record) {
+  if (!record) throw new Error(`Missing npm registration for ${pkg.name}`);
+  const published = record.versions[pkg.version];
+  if (!published) return undefined;
+  if (published.dist?.integrity !== pkg.integrity || record["dist-tags"]?.latest !== pkg.version) {
+    throw new Error(`Conflicting npm release for ${pkg.name}`);
+  }
+  return published;
+}
+
 export async function inspectPair(
   pair,
   sha,
@@ -236,22 +246,57 @@ export async function inspectPair(
 ) {
   const missing = [];
   for (const pkg of pair) {
-    const record = await read(pkg.name);
-    if (!record) throw new Error(`Missing npm registration for ${pkg.name}`);
-    const published = record.versions[pkg.version];
-    if (!published) {
-      missing.push(pkg);
-      continue;
-    }
-    if (
-      published.dist?.integrity !== pkg.integrity ||
-      record["dist-tags"]?.latest !== pkg.version
-    ) {
-      throw new Error(`Conflicting npm release for ${pkg.name}`);
-    }
-    checkProvenance(pkg, sha, audit(pkg), Certificate);
+    if (!matchingVersion(pkg, await read(pkg.name))) missing.push(pkg);
+    else checkProvenance(pkg, sha, audit(pkg), Certificate);
   }
   return missing;
+}
+
+async function archiveReady(pkg, record, request) {
+  const published = matchingVersion(pkg, record);
+  if (!published) return false;
+  const filename = `${pkg.name.split("/")[1]}-${pkg.version}.tgz`;
+  const url = `${registry}${pkg.name}/-/${filename}`;
+  if (published.dist.tarball !== url) throw new Error(`Unexpected npm tarball for ${pkg.name}`);
+  const response = await request(url, {
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(15000),
+  });
+  if (response.status === 404) {
+    await response.body?.cancel();
+    return false;
+  }
+  if (response.status !== 200) throw new Error(`HTTP ${response.status} reading ${pkg.name}`);
+  const expected = readFileSync(pkg.tarball);
+  let offset = 0;
+  for await (const chunk of response.body) {
+    if (!expected.subarray(offset, offset + chunk.length).equals(chunk))
+      throw new Error(`Unexpected npm bytes for ${pkg.name}`);
+    offset += chunk.length;
+  }
+  if (offset !== expected.length) throw new Error(`Truncated npm archive for ${pkg.name}`);
+  return true;
+}
+
+// Version listings and tarballs can appear at different times. Never retry a
+// publish or a failed signature check inside this read-only propagation window.
+export async function waitForPublication(
+  pair,
+  sha,
+  { request = fetch, pause = wait, audit = auditPublished, Certificate } = {},
+) {
+  for (let attempt = 0; attempt <= 20; attempt++) {
+    if (attempt) await pause(30_000);
+    const ready = await Promise.all(
+      pair.map(async (pkg) => archiveReady(pkg, await metadata(pkg.name, request), request)),
+    );
+    if (ready.every(Boolean)) {
+      for (const pkg of pair) checkProvenance(pkg, sha, audit(pkg), Certificate);
+      return;
+    }
+  }
+  throw new Error("The two npm versions and archives are not both visible yet");
 }
 
 let prepared;
@@ -272,12 +317,7 @@ export async function publish(_, { nextRelease }) {
     console.log(`Publishing ${pkg.name}@${pkg.version}`);
     npm(pkg.dir, "publish", pkg.tarball, "--access", "public", "--provenance");
   }
-  // Allow registry metadata to propagate. These retries only read npm.
-  for (const delay of [0, 2000, 5000, 10000]) {
-    await wait(delay);
-    if (!(await inspectPair(pair, nextRelease.gitHead)).length) return;
-  }
-  throw new Error("The two npm versions are not both visible yet");
+  await waitForPublication(pair, nextRelease.gitHead);
 }
 
 // Someone may have merged another change while npm was propagating a
