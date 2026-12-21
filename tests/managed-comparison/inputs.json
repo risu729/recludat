@@ -1,0 +1,35 @@
+{
+  "recludat": {
+    "revision": "d3ca3963af9872d282586293b1eea27c510d73b5",
+    "sha256": {
+      "workers/vault/managed.mjs": "d4b17e44a8b1c9b5a7944b155d3d956315046e7240bbd4a78fab9ecc0e1561b3",
+      "workers/vault/operations.mjs": "827535e002aa196c009cf2c4b730e7aa51793b7f36374d9c2b5edb2277786d73",
+      "workers/vault/account.mjs": "f03687afdaad8634744af7d63349f2d7ad5cdbbcc08e1ca019b21ceabc41dca7",
+      "workers/sync/session.mjs": "e247c04e9958d2e93021557d6b739834f0c4227186fe3fd18fbe6fcca183cfe5",
+      "workers/provider.mjs": "73d8c41d687d20db78c1cb30c6aca58c8b2c5ecca3fbfa523e7951459acc84b0",
+      "workers/wire.mjs": "cfd5cf762236e4b23e0cfee805f151e9271bb737f013ec20550837b8bed4e5f9",
+      "packages/client/src/index.ts": "dbec15b02391ae3bc41dcf436e71a2f01f70d7d078167671c2195bedb1edcf82",
+      "tests/managed.mjs": "d491721bf542c92fad1ac95202ef1586e7b32731453ec8bedf2a27dc97d4c058",
+      "tests/fixtures.mjs": "a8a65fed4518cba421095b5ad19e8426fa9f7c957beea29d55d041f7291c1f65",
+      "tests/registered.mjs": "3e3905af950bc7b1992d2ded1a7242ce5f73dfa8bbc086dd7f95e24e59c909d6",
+      "tests/setup.mjs": "a17799872a435a10d510ee9392d0c365ba481a685b7a52c348f12dab3578903a",
+      "Cargo.lock": "f68eb81b4a38810b30fc565ec1606350fc801b30974d0d664a3eb527d9eb91a4",
+      "bun.lock": "ad2ca79cb547a33829d04fb935e514eea698053258ffac7e221ea40289722a71"
+    }
+  },
+  "pateat": {
+    "revision": "3e677f985506ff01bb6647b613937e9212c3ffd0",
+    "sha256": {
+      "apps/extension/src/vault/recludat.ts": "950a77101ecfcfe4e49636e51040c983f97f74d97952d1bdc03e009b56e25528",
+      "apps/extension/src/vault/recludat-catalog.ts": "742d9d729d0a9e6c217622556b5ed508b247293da5d5e212110b3e9d4d091f8d",
+      "apps/extension/src/vault/recludat-session.ts": "7a2f78d41dad4c7f79293907bee0e93c6b6f241e6272c0a3b82791d5ff5681f1",
+      "apps/extension/src/vault/recludat-fields.ts": "c6b7d876f073e20be88eb921cc6389665397065c2008bca9625f493ca9f2da7d",
+      "apps/extension/src/login/runtime/choice-save.ts": "ced450ae6c4c73bc85a23fcc52cd92e549a01d3e47c80d4b968a17ab8e42d365",
+      "apps/extension/src/login/runtime/attempt.ts": "8abb1ed77986cb9c6cc290671f32984e3b330a9dac9d886bce1fb187a75af4a7",
+      "apps/extension/src/login/vault.ts": "a95494a9f00d1a2eca71ac0df2a3fb064051c2b8b59b6aee28c924dde7e55c4f",
+      "apps/extension/src/vault/site-candidates.ts": "b79e76bd1a91d81a65606cb4e41252c1dccc42ff92924905656368464b5072a8",
+      "apps/extension/src/page/site-values.ts": "053195c02f2cf80c84b2ac7dd6191985eb8f1dcf7998ebd4c553e88b4586471e",
+      "bun.lock": "14aabc16bd7937a9dc871215b5d3a003d2643d1d5c7dcb3e81b334354ca0784f"
+    }
+  }
+}
