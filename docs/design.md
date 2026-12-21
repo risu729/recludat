@@ -82,19 +82,27 @@ builds, browser and encrypted durable state with a simulated provider.
    before proceeding and denies ambiguous token reuse. It accepts no
    caller-provided ciphertext or digest. A lost refresh can require new
    enrollment. Canonicalize unordered sets before hashing and paging.
-   Retain display order in fields, URIs and other ordered data.
+   Retain display order in fields, URIs and other ordered data. Commit a
+   fresh random source ID in the protected Sync row with every changed
+   digest, before the response leaves Sync. Token rotation alone keeps
+   the ID. This distinguishes A → B → A even if Vault loses the reply
+   for B, cannot open it or has another read in flight. A malformed
+   response or expired read claim also retires old selections. A temporary
+   outage blocks release until a successful fresh check.
 5. Vault checks the original identity, account key material, KDF, security
    version and organization keys. A differing account or key state stops
    use. For an ordinary change Vault verifies every supported cipher and
-   the current Sync digest before publishing a new, random snapshot ID by
-   conditional write. A return to identical bytes still invalidates older
-   handles after an intervening change. Reject malformed items and unknown
-   key ownership. Unsupported kinds contribute only to a coverage count.
+   the current Sync digest and source ID before publishing a new, random
+   snapshot ID by conditional write. A return to identical bytes still
+   invalidates older handles after an intervening change. Reject malformed
+   items and unknown key ownership. Unsupported kinds contribute only to
+   a coverage count.
    The managed Pateat path requires complete admission.
-6. Open a requested page of at most 64 supported items or one selected
-   record for the current read. Recheck both generations, the exact digest
+6. For management, open one requested page of at most 64 supported items
+   or a selected record. A [managed scan](#managed-pateat) can prepare
+   all metadata pages together. Recheck both generations, the exact digest
    and revocation before returning. Never serve a cached previous snapshot
-   on failure. Do not retain decrypted items across calls. Automatic
+   on failure. Vault retains no decrypted items across reads. Automatic
    propagation trusts the deployed Sync code to report the current response.
    The provider supplies no independent signed proof of freshness.
 
@@ -139,6 +147,37 @@ equivalent domains, custom-field identities and review evidence, exclusions,
 linked fields, quarantine, defaults, frame context and the distinction between
 missing data and no match. Handles stay in the trusted extension. Recheck the
 running attempt, tab, documents, page and top-level destination before release.
+
+[Private registered reads](../workers/vault/managed.mjs) use the same
+protected account and freshness checks as management. No deployed binding
+routes to those operations. The existing Pateat entrypoint still requires
+the isolated comparison authority. A future authenticated host must bind
+the session to the connection, user and enrollment generation independently
+of each request. Neither MCP may supply that identity or obtain a catalog.
+
+- A cold or changed scan requests one provider sync, admits the complete account
+  and opens every cipher together. Close the provider before delivering
+  metadata. Pages use the existing wire with up to 64 items, 1 MiB of
+  serialized item data and 2 MiB per reply. Confirm both stores before
+  each release and after the consumer finishes. A failed, incomplete or
+  replayed scan yields no reusable revision. Retire an old selection even
+  when the new catalog cannot fit the transfer limits. A future transport
+  must cancel or expire interrupted scans and discard their contents.
+- Only the trusted extension may reuse a complete admitted catalog, in
+  memory for the current session. Check all active connections before the
+  next choice, including a default, a sole candidate or no match. A fresh
+  provider read must confirm the same enrollment, snapshot and complete
+  input digest before Vault can avoid reopening and resending a catalog.
+  The comparison value grants no authority. Keep the extension's own
+  metadata check. Any disagreement under the same generation is an error.
+  Change the comparison version or invalidate held catalogs when the
+  projection changes without a corresponding change to provider data.
+- Request fields, current codes and assertions separately. Pull again,
+  refuse a changed selection and confirm before releasing a result.
+  Discard a code that has left its time window. Re-select after a change.
+  A failed refresh never permits fallback to held data. The implementation
+  currently covers one registered connection. Multi-account choice and
+  the authenticated transport still need integration tests.
 
 Each authorized Browser MCP session can use the ordinary Pateat flow. Pateat
 chooses the item. Browser MCP receives no raw vault result and adds no second

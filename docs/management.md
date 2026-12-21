@@ -139,5 +139,16 @@ provider objects away from the management service binding.
    and require a fresh enrollment. An online restoration with the prior
    keys has no independent revocation guarantee.
 
+During the Vault-first rollout an unversioned enrollment or management
+read can still use the former Sync response. The upgraded Sync also
+accepts the earlier Vault call. The first versioned read of an existing
+row upgrades it in place and retires old page handles. Restart that search
+if necessary. Managed reads require versioned responses from the outset.
+A pinned record rejects an older peer or an unversioned response. A boolean
+confirmation cannot validate a versioned read. Keep a compatible Sync
+build when recovering a partially upgraded release. The previous Sync
+code cannot open upgraded records. Restore service by deploying the
+compatible code without rewriting or restoring account data.
+
 Review the [verification record](research/README.md) before enabling real
 traffic. Keep enrollment outside AI-controlled clients and previews.

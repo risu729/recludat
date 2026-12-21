@@ -32,7 +32,7 @@ export async function publish(control, openSnapshot, connectionId, stamp, cipher
   return (await control.commit(connectionId, stamp, pending.digest, ciphertext)) === true;
 }
 
-function parseRequest(raw, assertion) {
+export function parseRequest(raw, assertion) {
   const request = parse(raw, 8192);
   exact(request, ["v", "id", "connectionId", "userId", "stamp", "action"]);
   check(request.v === 1);
@@ -67,24 +67,54 @@ function parseRequest(raw, assertion) {
   return { request };
 }
 
-async function handle(provider, data, action, input, binding, clock) {
-  if (action.op === "catalog") {
-    const { offset } = action;
-    const total = data.ciphers.length;
-    check(offset < total || (offset === 0 && total === 0));
-    const items = [];
-    let size = 0;
-    for (const [index, item] of provider.items.entries()) {
-      const cipher = data.ciphers[offset + index];
-      check(cipher.id.toLowerCase() === item.id);
-      const metadata = { ...item, ...(await cipherFieldEvidence(cipher)) };
-      size += new TextEncoder().encode(JSON.stringify(metadata)).byteLength;
-      if (size > 1024 * 1024) break;
-      items.push(metadata);
-    }
-    check(items.length > 0 || total === 0);
-    return { kind: "page", offset, total, items, uriContext: provider.uriContext };
+// The legacy exchange opens at most 64 records. A registered scan opens
+// the whole account once and passes successive slices to the same encoder.
+async function catalogPage(items, uriContext, data, offset) {
+  const total = data.ciphers.length;
+  check(offset < total || (offset === 0 && total === 0));
+  const page = [];
+  let size = 0;
+  for (const [index, item] of items.entries()) {
+    const cipher = data.ciphers[offset + index];
+    check(cipher.id.toLowerCase() === item.id);
+    const metadata = { ...item, ...(await cipherFieldEvidence(cipher)) };
+    size += new TextEncoder().encode(JSON.stringify(metadata)).byteLength;
+    if (size > 1024 * 1024) break;
+    page.push(metadata);
   }
+  check(page.length > 0 || total === 0);
+  return { kind: "page", offset, total, items: page, uriContext };
+}
+
+// Verify every identity before publishing a change. Only retain the
+// metadata and encrypted evidence inputs needed after the SDK closes.
+export function catalogInput({ items, uriContext }, { ciphers }) {
+  check(items.length === ciphers.length);
+  check(items.every((item, index) => ciphers[index].id.toLowerCase() === item.id));
+  return { items, uriContext, ciphers };
+}
+
+export async function catalogPages(data) {
+  const { items, uriContext } = data;
+  const pages = [];
+  let offset = 0;
+  do {
+    const page = await catalogPage(items.slice(offset, offset + 64), uriContext, data, offset);
+    pages.push(page);
+    offset += page.items.length;
+  } while (offset < items.length);
+  return pages;
+}
+
+export function encodeReply({ v, id, connectionId, userId }, stamp, result) {
+  const reply = JSON.stringify({ v, id, connectionId, userId, stamp, result });
+  check(new TextEncoder().encode(reply).byteLength <= 2 * 1024 * 1024);
+  return reply;
+}
+
+async function handle(provider, data, action, input, binding, clock) {
+  if (action.op === "catalog")
+    return catalogPage(provider.items, provider.uriContext, data, action.offset);
   if (action.op === "field")
     return readField(provider, action.item, action.slot, action.code, clock());
   return signSelection(provider, binding, action.item, input);
@@ -92,7 +122,7 @@ async function handle(provider, data, action, input, binding, clock) {
 
 export async function exchange(control, openSnapshot, raw, assertion, clock = Date.now) {
   const { request, input } = parseRequest(raw, assertion);
-  const { v, id, connectionId, userId, action } = request;
+  const { connectionId, userId, action } = request;
   const record = await control.current(connectionId);
   validateRecord(record, connectionId);
   check(record.userId === userId);
@@ -102,9 +132,15 @@ export async function exchange(control, openSnapshot, raw, assertion, clock = Da
   try {
     const binding = { connectionId, userId, snapshotId: record.snapshotId };
     const result = await handle(provider, data, action, input, binding, clock);
-    const reply = JSON.stringify({ v, id, connectionId, userId, stamp, result });
-    check(new TextEncoder().encode(reply).byteLength <= 2 * 1024 * 1024);
+    const reply = encodeReply(request, stamp, result);
     check((await control.confirm(connectionId, stamp, record.digest)) === true);
+    if (result.kind === "otp") {
+      // A confirmation may cross a code boundary in either direction.
+      const now = clock();
+      const until = result.validUntilMs;
+      check(Number.isSafeInteger(now) && Number.isSafeInteger(until));
+      check(now < until && now >= until - result.period * 1000);
+    }
     return reply;
   } finally {
     provider.close();
