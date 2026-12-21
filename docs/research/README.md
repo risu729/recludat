@@ -210,6 +210,57 @@ a hostname, inspect production logging or establish live memory limits.
   nor a full upstream exchange. Treat 16 MiB as a wire limit. Test small
   inputs first and measure realistic peak usage at the edge.
 
+## December 21 JST · Vaultwarden edits through both MCP revisions
+
+The [browser test](../../tests/owner-connection.test.mjs) ran twice on
+Linux with Node 26.15.1. The SDK's default connection negotiated
+`2025-11-25`. A second connection required `2026-07-28` with no fallback.
+Each run checked 28 calls to `search_items`, `get_item` and `list_folders`
+after enrollment. Each call caused one provider sync, including requests
+that failed because the snapshot had changed. The count excludes setup,
+tool discovery and revocation.
+
+- **Local execution** used Chromium over loopback HTTPS, Miniflare with
+  the three production build outputs and two SQLite Durable Objects.
+  The [fixture](../../tests/vaultwarden-mcp.mjs) edited synthetic records
+  directly in an isolated [Vaultwarden container](../../tests/vaultwarden.mjs)
+  running 1.37.5. Each sync took the encrypted ciphers and folders from
+  that server. MCP only issued reads.
+- **Simulated services** supplied the Access grants, hosted provider login,
+  second factor, session, profile and HTTP responses. The test served
+  the encrypted records through a synthetic EU account using the same
+  fixture key. It did not test a direct Vaultwarden option in the owner
+  page, deployed Access, a hosted account, Portal or ChatGPT discovery.
+
+The next read observed edits to the name, username, notes, favorite flag
+and visible custom field without another login. Moving the item left
+its revision unchanged and invalidated the previous snapshot. Archive,
+trash and restore changed which searches returned the item. Only an
+explicit request on an eligible login returned a current numeric code.
+The integration case checks its shape. The
+[management test](../../tests/management.test.mjs) compares the value,
+period and validity boundary with the local provider at a fixed time.
+
+An owner grant failed at the MCP endpoint and an MCP grant failed on
+the enrollment page, assets and API. Protected markers in passwords,
+history, hidden fields, card numbers, security codes and SSH records
+stayed out of tool results. The unsupported SSH record prevented a claim
+of completeness. The client could see the secure note, cardholder and
+expiry, document numbers and public passkey labels. Sensitive values
+placed in visible fields can still be returned.
+
+Follow the [build and test instructions](../../README.md#build-and-test) with a
+local Docker daemon. Initial setup may need network access to fetch packages,
+the pinned Pateat reference and the Docker image. The Vaultwarden container
+itself runs without a network. After `mise run test` builds the bundles, rerun
+only the two integration cases from the repository root.
+
+```sh
+mise exec -- node --test --test-concurrency=1 \
+  --test-name-pattern='MCP .* observes edits in isolated Vaultwarden' \
+  .build/owner-connection.test.mjs
+```
+
 ## Conditions for real enrollment
 
 - Verify the live Access owner, the two distinct audiences and all path

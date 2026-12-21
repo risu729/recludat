@@ -130,11 +130,22 @@ provider objects away from the management service binding.
    previews and development subdomains for both. In an existing installation
    Vault can reference Sync's named `Refresh` entrypoint before upgrading
    Sync. A new installation needs those named targets in place first.
-2. Provision **different** random 32-byte base64url `PROTECTION_KEY` secrets
-   for Sync and Vault. Generate and install them at the trusted provider
-   boundary. Never include their values in configuration, build inputs,
-   tests, plans, repository secrets used for deployment or logs. A deploy
-   credential able to change both Workers remains a highly trusted principal.
+2. Provision **different** random 32-byte base64url `PROTECTION_KEY` secrets for
+   Sync and Vault. See the [initial setup record](#initial-private-keys). Never
+   include their values in configuration, build inputs, tests, plans, repository
+   secrets used for deployment or logs. A deploy credential able to change both
+   Workers remains a highly trusted principal. Keep both `bindings.secret()`
+   declarations. They
+   [inherit bindings by name](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/#inherit-bindings)
+   from the newest upload. Before the first upload of any release,
+   [check both Workers](../scripts/deployment.mjs) for the expected secret names
+   and types, service destinations, production entrypoints, SQLite declarations
+   and disabled development and preview URLs. Require the newest upload to serve
+   all traffic. Check Vault again before releasing Sync. Check both before MCP.
+   After each deployment compare the active version and deployment IDs with the
+   release outputs so far. The API can omit service properties. The build tests
+   check the declared properties separately. Metadata cannot establish key
+   strength or exclude concurrent writes.
 3. Verify the two Access applications and deploy MCP only after the
    management and enrollment entrypoints exist. Bind `MCP_HOST`,
    `ACCESS_ISSUER`, `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` and `OWNER_SUBJECT`
@@ -143,23 +154,16 @@ provider objects away from the management service binding.
    preview URLs off. Attach only the exact protected custom domain.
    Limit the production token to Individual Workers Editor on these three
    existing Workers. Manage the domain separately. The workflow only
-   uploads and activates versions. Each
-   `bindings.secret()` declaration
-   [inherits a binding by name](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/#inherit-bindings)
-   from the most recent upload. A dry run only verifies the declaration.
-   An empty Worker has no secrets to inherit. Install a private initial
-   version with the required bindings before using the release workflow.
-   [The deployment check](../scripts/deployment.mjs) reads the latest
-   uploaded version, its binding names and types, the active deployment
-   and both development URL settings for all three Workers. It stops
-   before the first upload if any check fails. It cannot establish key
-   strength or independence, verify the custom domain, or lock out
-   concurrent changes.
-   Before the first release or recovery, check that the newest upload
-   serves all traffic and has exactly the expected `secret_text` bindings
-   on each Worker. Avoid concurrent uploads and key changes. Verify the
-   effective version and private routes before opening ingress. Never pass
-   runtime keys through the deployment workflow.
+   uploads and activates versions. An empty Worker has no secrets to
+   inherit. Before starting routine releases, install and verify a private
+   initial version with the five required `secret_text` settings, assets
+   binding and three service bindings. Keep the runtime values out of the
+   application release workflow. A dry run cannot install these bindings.
+   The same preflight checks all three Workers before uploading Vault.
+   Check the final three versions at full traffic and verify that all three
+   services still use the expected production entrypoints. Check Access,
+   static asset routing, distinct audiences and the custom domain separately.
+   Avoid concurrent changes to configuration or versions.
 4. Verify unauthenticated denial, owner access and rejection of each
    audience on the other path. Check both cookies together, direct asset
    requests and aliases. Register only `/mcp` in the Portal. Confirm the
@@ -193,3 +197,31 @@ compatible code without rewriting or restoring account data.
 
 Review the [verification record](research/README.md) before enabling real
 traffic. Keep enrollment outside AI-controlled clients and previews.
+
+### Initial private keys
+
+The [initial run](https://github.com/risu729/recludat/actions/runs/50824710053)
+stopped after installing the Vault binding. Metadata showed a new active
+Vault version and an unchanged Sync version with no key. Both Workers
+stayed private. The failed check could not be identified.
+
+The
+[separate recovery](https://github.com/risu729/recludat/actions/runs/50829751733)
+verified this state twice and attempted a single write to Sync. The
+[initializer](https://github.com/risu729/recludat/blob/0fdaa22736c1b2be40c95b93d396c58bb57f7db9/scripts/private-keys.mjs)
+could not verify the acknowledgement, so the job failed. Its readback
+and a separate metadata check confirmed a new Sync version at full traffic,
+an unchanged Vault deployment and one expected secret binding on each
+Worker. No other writer was expected. These checks cannot establish the
+contents or origin of a key. Neither job was rerun. The temporary workflow
+and release hold were removed after review.
+
+The Cloudflare
+[secret endpoint](https://developers.cloudflare.com/api/workers/secrets/methods/update/)
+can replace an existing value. Keep other writers idle throughout a release. If
+a binding is missing or a write has an uncertain outcome, stop deployments,
+inspect both Workers using metadata only and review recovery separately. Never
+rerun a historical initializer or restore an earlier version to fix a missing
+binding. Replacing a protection key would prevent access to records encrypted
+with the previous key. Verify enrollment and reads with synthetic data before
+enabling an account.

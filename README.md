@@ -95,7 +95,9 @@ these tests or the deployment dry runs.
 Pull requests validate all three builds and run CodeQL. The
 [CI workflow](.github/workflows/ci.yml) can publish only the current
 protected main head through the production environment. It rebuilds
-without a shared tool cache and deploys Vault, Sync and MCP in that order.
+without a shared tool cache, checks all three Workers and deploys Vault,
+Sync and MCP in that order. It verifies the release IDs, bindings and
+active traffic after each stage.
 Prepare the [protected deployment](docs/management.md#deployment-and-recovery)
 before enabling the release. Production uploads require secret bindings already
 installed on each Worker. The shared action verifies each version at full

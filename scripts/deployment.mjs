@@ -6,6 +6,57 @@ const contract = {
 };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
+export function privateShape(worker, version, installed) {
+  const vault = worker === "vault";
+  if (!vault && worker !== "sync") return false;
+  const state = version?.exports?.[vault ? "VaultState" : "SyncState"];
+  const bindings = version?.bindings;
+  return (
+    state?.type === "durable-object" &&
+    state.storage === "sqlite" &&
+    (state.state === undefined || state.state === "created") &&
+    ready(bindings, installed ? contract[worker] : []) &&
+    bindings.length === (installed ? 2 : 1) &&
+    bindings.some(
+      (b) =>
+        b.type === "service" &&
+        b.name === (vault ? "PROVIDER" : "INGEST") &&
+        b.service === (vault ? "recludat-sync" : "recludat-vault") &&
+        b.entrypoint === (vault ? "Refresh" : "SyncIngress") &&
+        b.environment === "production" &&
+        (b.props === undefined ||
+          (vault &&
+            b.props?.consumer === "recludat-vault" &&
+            b.props.scope === "source-v1" &&
+            Object.keys(b.props).length === 2)),
+    )
+  );
+}
+
+function managementShape(version) {
+  const bindings = version?.bindings;
+  if (!ready(bindings, contract.mcp) || bindings.length !== contract.mcp.length + 4) return false;
+  const service = (name, worker, entrypoint, consumer, scope) =>
+    bindings.some(
+      (b) =>
+        b.name === name &&
+        b.type === "service" &&
+        b.service === worker &&
+        b.entrypoint === entrypoint &&
+        b.environment === "production" &&
+        (b.props === undefined ||
+          (b.props?.consumer === consumer &&
+            b.props.scope === scope &&
+            Object.keys(b.props).length === 2)),
+    );
+  return (
+    bindings.some((b) => b.name === "ASSETS" && b.type === "assets") &&
+    service("OWNER_SYNC", "recludat-sync", "Enrollment", "recludat-owner", "enroll-v1") &&
+    service("OWNER_VAULT", "recludat-vault", "Enrollment", "recludat-owner", "enroll-v1") &&
+    service("MANAGEMENT", "recludat-vault", "Management", "recludat-mcp", "read-v1")
+  );
+}
+
 function ready(bindings, expected) {
   if (
     !Array.isArray(bindings) ||
@@ -21,25 +72,22 @@ function ready(bindings, expected) {
   return names.length === expected.length && expected.every((name) => names.includes(name));
 }
 
-export async function checkDeployment(account, token, request = fetch) {
+export async function checkDeployment(account, token, request = fetch, released, through = "mcp") {
   if (
     typeof account !== "string" ||
     !/^[0-9a-f]{32}$/u.test(account) ||
     typeof token !== "string" ||
-    !token
+    !token ||
+    !Object.hasOwn(contract, through)
   ) {
     throw new Error("Missing or invalid deployment configuration");
   }
   for (const [worker, expected] of Object.entries(contract)) {
-    const url =
-      "https://api.cloudflare.com/client/v4/accounts/" +
-      account +
-      "/workers/scripts/recludat-" +
-      worker;
-    async function read(path) {
+    const root = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/";
+    async function read(path, resource = "scripts") {
       // Do not leak API bodies, headers, parser errors or binding names into job logs.
       try {
-        const response = await request(url + path, {
+        const response = await request(root + resource + "/recludat-" + worker + path, {
           method: "GET",
           headers: { Authorization: "Bearer " + token },
           redirect: "error",
@@ -74,6 +122,12 @@ export async function checkDeployment(account, token, request = fetch) {
     if (detail.id !== id || !ready(detail.resources?.bindings, expected)) {
       throw new Error("Unverified required secret bindings for " + worker);
     }
+    const version = await read("/versions/latest", "workers");
+    const matches =
+      worker === "mcp" ? managementShape(version) : privateShape(worker, version, true);
+    if (version.id !== id || !matches) {
+      throw new Error("Unverified Worker configuration for " + worker);
+    }
     const current = await read("/deployments?per_page=1");
     const deployment = Array.isArray(current.deployments) ? current.deployments[0] : undefined;
     const versions = deployment?.versions;
@@ -88,5 +142,12 @@ export async function checkDeployment(account, token, request = fetch) {
     ) {
       throw new Error("Latest version is not fully deployed for " + worker);
     }
+    if (
+      released !== undefined &&
+      (released[worker]?.version !== id || released[worker]?.deployment !== deployment.id)
+    ) {
+      throw new Error("Unexpected release for " + worker);
+    }
+    if (worker === through) return;
   }
 }

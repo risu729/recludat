@@ -10,58 +10,231 @@ const deployment = {
   strategy: "percentage",
   versions: [active],
 };
-const mcp = ["MCP_HOST", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE", "OWNER_SUBJECT"];
+const keys = ["PROTECTION_KEY"];
 const secret = (name) => ({ type: "secret_text", name });
 
-function fixture(change) {
+const mcp = ["MCP_HOST", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE", "OWNER_SUBJECT"];
+function managementBindings() {
+  const service = (name, target, entrypoint) => ({
+    name,
+    type: "service",
+    service: "recludat-" + target,
+    entrypoint,
+    environment: "production",
+  });
+  return [
+    service("OWNER_SYNC", "sync", "Enrollment"),
+    service("OWNER_VAULT", "vault", "Enrollment"),
+    service("MANAGEMENT", "vault", "Management"),
+    { name: "ASSETS", type: "assets" },
+    ...mcp.map(secret),
+  ];
+}
+
+function fixture(change, target = "sync") {
   const paths = [];
   const request = async (url, options) => {
     assert.equal(options.method, "GET");
     assert.equal(options.redirect, "error");
     assert.equal(options.headers.Authorization, "Bearer synthetic");
     assert.ok(options.signal instanceof AbortSignal);
+    const resource = url.endsWith("/versions/latest") ? "workers" : "scripts";
     const prefix =
-      "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/scripts/recludat-";
+      "https://api.cloudflare.com/client/v4/accounts/" +
+      account +
+      "/workers/" +
+      resource +
+      "/recludat-";
     assert.ok(url.startsWith(prefix));
     const worker = url.slice(prefix.length).split("/")[0];
     const path = url.slice(prefix.length + worker.length);
     paths.push([worker, path]);
     const endpoints = {
+      "/versions/latest":
+        worker === "mcp"
+          ? { id, bindings: managementBindings() }
+          : {
+              id,
+              bindings: [
+                {
+                  type: "service",
+                  name: worker === "vault" ? "PROVIDER" : "INGEST",
+                  service: worker === "vault" ? "recludat-sync" : "recludat-vault",
+                  entrypoint: worker === "vault" ? "Refresh" : "SyncIngress",
+                  environment: "production",
+                },
+                ...keys.map(secret),
+              ],
+              exports: {
+                [worker === "vault" ? "VaultState" : "SyncState"]: {
+                  type: "durable-object",
+                  storage: "sqlite",
+                  state: "created",
+                },
+              },
+            },
       "/subdomain": { enabled: false, previews_enabled: false },
       "/versions?per_page=1": { items: [{ id }] },
       ["/versions/" + id]: {
         id,
         resources: {
-          bindings: [
-            { type: "service", name: "SERVICE" },
-            ...(worker === "mcp" ? mcp : ["PROTECTION_KEY"]).map(secret),
-          ],
+          bindings:
+            worker === "mcp"
+              ? managementBindings()
+              : [{ type: "service", name: "SERVICE" }, ...keys.map(secret)],
         },
       },
       "/deployments?per_page=1": { deployments: [deployment] },
     };
     const body = { success: true, result: endpoints[path] };
     if (path !== "/versions?per_page=1") body.errors = [];
-    if (worker === "mcp") change?.(body, path);
+    if (worker === target) change?.(body, path);
     return Response.json(body);
   };
   return { paths, request };
 }
 
-test("Deployment verifies all three private configurations before the first upload", async () => {
+test("Deployment verifies all three configurations before the first upload", async () => {
   const { request, paths } = fixture();
   await checkDeployment(account, "synthetic", request);
   assert.deepEqual(
     paths,
     ["vault", "sync", "mcp"].flatMap((name) =>
-      ["/subdomain", "/versions?per_page=1", "/versions/" + id, "/deployments?per_page=1"].map(
-        (path) => [name, path],
-      ),
+      [
+        "/subdomain",
+        "/versions?per_page=1",
+        "/versions/" + id,
+        "/versions/latest",
+        "/deployments?per_page=1",
+      ].map((path) => [name, path]),
     ),
   );
 });
 
-test("Missing, unexpected, duplicate and mistyped inherited secrets prevent deployment", async () => {
+test("Before and after release, private services and SQLite exports must match the build", async () => {
+  for (const alter of [
+    (v) => {
+      v.id = "different";
+    },
+    (v) => {
+      v.bindings.shift();
+    },
+    (v) => {
+      v.bindings.pop();
+    },
+    (v) => {
+      v.bindings[0].environment = "test";
+    },
+    (v) => {
+      v.bindings[0].entrypoint = "other";
+    },
+    (v) => {
+      v.bindings[0].service = "other";
+    },
+    (v) => {
+      v.exports.SyncState.state = "expecting-transfer";
+    },
+    (v) => {
+      v.exports.SyncState.storage = "kv";
+    },
+  ]) {
+    const { request } = fixture((body, path) => {
+      if (path === "/versions/latest") alter(body.result);
+    });
+    await assert.rejects(checkDeployment(account, "synthetic", request), /configuration for sync/u);
+  }
+});
+
+test("The active deployment and version must match the action outputs at each stage", async () => {
+  const release = { version: id, deployment: deployment.id };
+  const { request, paths } = fixture();
+  await checkDeployment(account, "synthetic", request, { vault: release }, "vault");
+  assert.ok(paths.every(([worker]) => worker === "vault"));
+  paths.length = 0;
+  await checkDeployment(account, "synthetic", request, { vault: release, sync: release }, "sync");
+  assert.deepEqual([...new Set(paths.map(([worker]) => worker))], ["vault", "sync"]);
+  await checkDeployment(account, "synthetic", request, {
+    vault: release,
+    sync: release,
+    mcp: release,
+  });
+  for (const wrong of [
+    undefined,
+    {},
+    { ...release, version: "" },
+    { ...release, deployment: id },
+  ]) {
+    await assert.rejects(
+      checkDeployment(account, "synthetic", request, { vault: release, sync: wrong }),
+      /release for sync/u,
+    );
+    await assert.rejects(
+      checkDeployment(account, "synthetic", request, { vault: wrong }, "vault"),
+      /release for vault/u,
+    );
+    await assert.rejects(
+      checkDeployment(account, "synthetic", request, { vault: release, sync: release, mcp: wrong }),
+      /release for mcp/u,
+    );
+  }
+});
+
+test("Only the management binding reaches the read service and only owner bindings reach enrollment", async () => {
+  const owner = { consumer: "recludat-owner", scope: "enroll-v1" };
+  const management = { consumer: "recludat-mcp", scope: "read-v1" };
+  const { request } = fixture(({ result }, path) => {
+    if (path === "/versions/latest") {
+      result.bindings[0].props = owner;
+      result.bindings[1].props = owner;
+      result.bindings[2].props = management;
+    }
+  }, "mcp");
+  await checkDeployment(account, "synthetic", request);
+  for (const alter of [
+    (b) => b.shift(),
+    (b) => b.push({ type: "service", name: "EXTRA" }),
+    (b) => {
+      b[0].service = "recludat-vault";
+    },
+    (b) => {
+      b[0].props = management;
+    },
+    (b) => {
+      b[1].name = "OWNER_SYNC";
+    },
+    (b) => {
+      b[1].entrypoint = "Management";
+    },
+    (b) => {
+      b[1].environment = "test";
+    },
+    (b) => {
+      b[2].entrypoint = "Enrollment";
+    },
+    (b) => {
+      b[2].props = { ...management, extra: 1 };
+    },
+    (b) => {
+      b[2].props = owner;
+    },
+    (b) => {
+      b[3].type = "plain_text";
+    },
+    (b) => {
+      b[4].type = "plain_text";
+    },
+  ]) {
+    const changed = fixture(({ result }, path) => {
+      if (path === "/versions/latest") alter(result.bindings);
+    }, "mcp");
+    await assert.rejects(
+      checkDeployment(account, "synthetic", changed.request),
+      /configuration for mcp/u,
+    );
+  }
+});
+
+test("MCP requires all five inherited settings with the expected types", async () => {
   for (const bindings of [
     [],
     mcp.slice(1).map(secret),
@@ -73,8 +246,24 @@ test("Missing, unexpected, duplicate and mistyped inherited secrets prevent depl
   ]) {
     const { request } = fixture(({ result }, path) => {
       if (path === "/versions/" + id) result.resources.bindings = bindings;
-    });
+    }, "mcp");
     await assert.rejects(checkDeployment(account, "synthetic", request), /bindings for mcp/u);
+  }
+});
+
+test("Missing, unexpected, duplicate and mistyped inherited secrets prevent deployment", async () => {
+  for (const bindings of [
+    [],
+    keys.map(secret).concat(secret("unexpected")),
+    [secret("UNRELATED")],
+    [...keys.map(secret), { name: keys[0], type: "plain_text" }],
+    [...keys.map(secret), null],
+    [{ name: keys[0], type: "plain_text" }],
+  ]) {
+    const { request } = fixture(({ result }, path) => {
+      if (path === "/versions/" + id) result.resources.bindings = bindings;
+    });
+    await assert.rejects(checkDeployment(account, "synthetic", request), /bindings for sync/u);
   }
 });
 
@@ -85,7 +274,7 @@ test("Unverified ingress, stale uploads, partial deployments and malformed metad
     ["/subdomain", { enabled: false }],
     ["/versions?per_page=1", { items: [] }],
     ["/versions?per_page=1", { items: [{ id: "../other" }] }],
-    ["/versions/" + id, { id: "other", resources: { bindings: mcp.map(secret) } }],
+    ["/versions/" + id, { id: "other", resources: { bindings: keys.map(secret) } }],
     ["/deployments?per_page=1", { deployments: [] }],
     ["/deployments?per_page=1", { deployments: [{ ...deployment, id: "invalid" }] }],
     ["/deployments?per_page=1", { deployments: [{ ...deployment, strategy: "unknown" }] }],
@@ -99,10 +288,15 @@ test("Unverified ingress, stale uploads, partial deployments and malformed metad
       { deployments: [{ ...deployment, versions: [{ ...active, version_id: "old" }] }] },
     ],
   ]) {
-    const { request } = fixture((body, path) => {
-      if (path === target) body.result = response;
-    });
-    await assert.rejects(checkDeployment(account, "synthetic", request), /for mcp/u);
+    for (const worker of ["sync", "mcp"]) {
+      const { request } = fixture((body, path) => {
+        if (path === target) body.result = response;
+      }, worker);
+      await assert.rejects(
+        checkDeployment(account, "synthetic", request),
+        new RegExp("for " + worker, "u"),
+      );
+    }
   }
 });
 
@@ -124,5 +318,9 @@ test("Deployment stops on unreadable metadata without forwarding diagnostics or 
   const { request, paths } = fixture();
   await assert.rejects(checkDeployment("wrong", "synthetic", request), /configuration/u);
   await assert.rejects(checkDeployment(account, "", request), /configuration/u);
+  await assert.rejects(
+    checkDeployment(account, "synthetic", request, undefined, "other"),
+    /configuration/u,
+  );
   assert.equal(paths.length, 0);
 });
