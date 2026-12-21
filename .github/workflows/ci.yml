@@ -70,26 +70,116 @@ jobs:
       contents: read
       security-events: write  # Publish CodeQL results.
     uses: $/.github/workflows/codeql.yml
-  initialize:
-    name: Complete initial Sync setup
+  deploy:
+    name: Deploy private Workers
+    # Every main push or manual run whose checks pass deploys that commit.
     needs:
       - checks
       - security
     if: >-
-      ${{ github.repository == 'risu729/recludat'
-      && github.ref == 'refs/heads/main' && github.ref_protected
-      && github.event_name == 'push'
-      && github.event.before == '1c0f9138c95a4ab42f846a4f1de28466994abb31'
-      && github.run_attempt == '1' }}
+      ${{ github.ref == 'refs/heads/main' && github.ref_protected
+      && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     permissions:
       contents: read
-    uses: $/.github/workflows/initialize-private.yml
-    secrets:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    environment: production
+    steps:
+      - name: Checkout the checked commit
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install locked tools
+        uses: jdx/mise-action@v5.6.2
+        with:
+          version: 2026.12.13
+          cache: 'false'
+      # Install the locked dependencies before any step that holds the token.
+      - name: Install locked dependencies
+        run: mise deps
+      # The deploy action uploads the Build Output; it does not build.
+      - name: Build and validate the production Workers
+        run: mise run check:output
+      - name: Release only the current main head
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |-
+          ref="repos/${GITHUB_REPOSITORY}/git/ref/heads/main"
+          current_sha="$(gh api "${ref}" --jq '.object.sha')"
+          if [[ "${current_sha}" == "${GITHUB_SHA}" ]]; then
+            echo "release=true" >> "${GITHUB_OUTPUT}"
+          else
+            # The newer main run can deploy after this one finishes.
+            echo "release=false" >> "${GITHUB_OUTPUT}"
+            echo "Main moved to ${current_sha}. Skipping release." \
+              >> "${GITHUB_STEP_SUMMARY}"
+          fi
+      # Sync uses a named entrypoint on Vault. Publish Vault first.
+      - name: Verify both private Workers before uploading a version
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/check-deployment.mjs
+      - name: Deploy the Vault Worker
+        id: vault
+        if: ${{ steps.current.outputs.release == 'true' }}
+        uses: risu729/wrangler-deploy-action@v4.2.0
+        with:
+          mode: production
+          working-directory: workers/vault
+          worker: recludat-vault
+          build-mode: production
+          production-strategy: versions
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify Vault before updating Sync
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
+          VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
+        run: node scripts/check-deployment.mjs vault
+      - name: Deploy the Sync Worker
+        id: sync
+        if: ${{ steps.current.outputs.release == 'true' }}
+        uses: risu729/wrangler-deploy-action@v4.2.0
+        with:
+          mode: production
+          working-directory: workers/sync
+          worker: recludat-sync
+          build-mode: production
+          production-strategy: versions
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify subdomains, bindings and active versions after release
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
+          VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
+          SYNC_VERSION: ${{ steps.sync.outputs.version-id }}
+          SYNC_DEPLOYMENT: ${{ steps.sync.outputs.deployment-id }}
+        run: node scripts/check-deployment.mjs verify
+      - name: Record the deployed commit
+        if: ${{ steps.current.outputs.release == 'true' }}
+        run: |-
+          {
+            printf '### Worker deployment\n\n'
+            printf 'Commit: %s\n\n' "${GITHUB_SHA}"
+            printf 'Run: %s/%s/actions/runs/%s\n\n' \
+              "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" \
+              "${GITHUB_RUN_ID}"
+            printf 'Verified both Workers at 100%% traffic.\n'
+          } >> "${GITHUB_STEP_SUMMARY}"
   actions-timeline:
     name: Generate Actions Timeline
     needs:
-      - initialize
+      - deploy
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5

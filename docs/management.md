@@ -131,8 +131,8 @@ provider objects away from the management service binding.
    Vault can reference Sync's named `Refresh` entrypoint before upgrading
    Sync. A new installation needs those named targets in place first.
 2. Provision **different** random 32-byte base64url `PROTECTION_KEY` secrets
-   for Sync and Vault. Use the [initial procedure](#initial-private-keys)
-   once. Never include their values in configuration, build inputs,
+   for Sync and Vault. See the [initial setup record](#initial-private-keys).
+   Never include their values in configuration, build inputs,
    tests, plans, repository secrets used for deployment or logs. A deploy
    credential able to change both Workers remains a highly trusted principal.
    Keep both `bindings.secret()` declarations. They
@@ -181,37 +181,28 @@ traffic. Keep enrollment outside AI-controlled clients and previews.
 
 ### Initial private keys
 
-The [temporary workflow](../.github/workflows/initialize-private.yml) runs
-on a separate GitHub-hosted production runner after checks and CodeQL. Only
-the first attempt of the protected main push from the reviewed parent
-can complete Sync setup. It shares the caller's deployment concurrency
-group. Keep all other writers idle for the entire run. The Cloudflare
-[secret endpoint](https://developers.cloudflare.com/api/workers/secrets/methods/update/)
-can replace an existing value and has no documented create-only condition.
-
 The [initial run](https://github.com/risu729/recludat/actions/runs/50824710053)
-stopped after installing the Vault binding. Its failure message does not
-identify the failed check. Metadata showed the new active Vault version
-and an unchanged Sync version without a protection key. Both stayed
-private. The recovery job replaces the original initializer. Production
-deployment remains paused even after a successful recovery.
+stopped after installing the Vault binding. Metadata showed a new active
+Vault version and an unchanged Sync version with no key. Both Workers
+stayed private. The failed check could not be identified.
 
-The [initializer](../scripts/private-keys.mjs) uses the existing deployment
-grant for exactly these two Workers. It checks the reviewed baseline version
-numbers, active deployments, private subdomains, SQLite exports, service
-bindings and secret names. Vault must already have its key. Sync must be
-empty. The job checks both deployments and the current main head again,
-generates one independent 32-byte key in memory, and sends it only to Sync.
-The API has no documented requirement that version numbers be consecutive.
-Require a higher number, a new version and deployment, the right binding
-and 100% traffic. Check that Vault stayed unchanged. Only reads can be
-retried. An ambiguous acknowledgement stops the job even if a binding
-appears. Metadata does not expose either value or establish its origin.
+The
+[separate recovery](https://github.com/risu729/recludat/actions/runs/50829751733)
+verified this state twice and attempted a single write to Sync. The
+[initializer](https://github.com/risu729/recludat/blob/0fdaa22736c1b2be40c95b93d396c58bb57f7db9/scripts/private-keys.mjs)
+could not verify the acknowledgement, so the job failed. Its readback
+and a separate metadata check confirmed a new Sync version at full traffic,
+an unchanged Vault deployment and one expected secret binding on each
+Worker. No other writer was expected. These checks cannot establish the
+contents or origin of a key. Neither job was rerun. The temporary workflow
+and release hold were removed after review.
 
-If a write fails or its outcome is uncertain, stop deployments. Inspect
-both Workers using metadata only. Keep any installed key. Do not rerun,
-restore an earlier version or replace an existing key. Review any recovery
-for a confirmed missing binding separately. After verifying both Workers,
-remove the temporary workflow, its caller and the release hold in a follow-up
-change. Retain the inherited bindings and release checks. Exercise enrollment
-and reads with synthetic data separately before enabling an account.
+The Cloudflare
+[secret endpoint](https://developers.cloudflare.com/api/workers/secrets/methods/update/)
+can replace an existing value. Keep other writers idle throughout a release. If
+a binding is missing or a write has an uncertain outcome, stop deployments,
+inspect both Workers using metadata only and review recovery separately. Never
+rerun a historical initializer or restore an earlier version to fix a missing
+binding. Replacing a protection key would prevent access to records encrypted
+with the previous key. Verify enrollment and reads with synthetic data before
+enabling an account.
