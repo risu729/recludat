@@ -23,9 +23,14 @@ jobs:
       - name: Check out only the reviewed initializer
         uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: refs/heads/main
           persist-credentials: false
           sparse-checkout: scripts
+      - name: Require the exact protected push before accessing production
+        shell: bash
+        run: |-
+          checked="$(git rev-parse --verify HEAD)"
+          [[ "${checked}" == "${GITHUB_SHA}" ]]
       - name: Install and verify without exporting either value
         env:
           GH_TOKEN: ${{ github.token }}
