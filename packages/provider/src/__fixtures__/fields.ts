@@ -1,10 +1,10 @@
 // Synthetic decrypted views for local permission/reference tests. These are
 // not cryptographic known answers; the integration test also uses real SDK output.
 export const fieldConnectionId = "synthetic-fields";
-export const fieldUserId = "00000000-0000-0000-0000-000000000001";
-export const fieldItemId = "00000000-0000-0000-0000-000000000002";
-export const fieldSnapshotId = "00000000-0000-0000-0000-000000000003";
-export const nextFieldSnapshotId = "00000000-0000-0000-0000-000000000004";
+export const fieldUserId = "00000000-0000-4000-8000-000000000001";
+export const fieldItemId = "00000000-0000-4000-8000-000000000002";
+export const fieldSnapshotId = "00000000-0000-4000-8000-000000000003";
+export const nextFieldSnapshotId = "00000000-0000-4000-8000-000000000004";
 export const customFieldId = (ordinal: number, snapshotId = fieldSnapshotId) =>
   `custom.${snapshotId}.${ordinal}`;
 

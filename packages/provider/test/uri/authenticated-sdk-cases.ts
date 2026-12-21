@@ -21,7 +21,7 @@ export function registerAuthenticatedSdk() {
       const initialized = await createLocalCryptoSession(
         {
           connectionId: "synthetic-uri",
-          userId: "00000000-0000-0000-0000-000000000001",
+          userId: "00000000-0000-4000-8000-000000000001",
           email: v1Email,
           kdf: v1Kdf,
           accountCryptographicState: { V1: { private_key: v1PrivateKey } },
