@@ -9,6 +9,7 @@ readiness.
   [original synthetic data](pateat-worker-crypto.json)
 - [Catalog and field measurements, December 20](catalog.md)
 - [Private Cloudflare integration test, December 20](cloudflare.md)
+- [Managed username comparisons, December 21](managed-comparison.md)
 
 ## December 21 JST · npm migration
 
