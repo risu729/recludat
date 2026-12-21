@@ -114,8 +114,9 @@ export type LocalCryptoSdk = {
     ): Uint8Array;
     make_user_key_aes256_cbc_hmac(): Uint8Array;
     wrap_symmetric_key(key: Bytes, wrappingKey: Bytes): string;
-    unwrap_decapsulation_key(key: string, wrappingKey: Bytes): Uint8Array;
-    rsa_extract_public_key(privateKey: Bytes): Uint8Array;
-    decapsulate_key_unsigned(key: string, privateKey: Bytes): Uint8Array;
+    unwrap_public_key_encryption_private_key(key: string, wrappingKey: Bytes): Uint8Array;
+    derive_public_key_encryption_public_key(privateKey: Bytes): Uint8Array;
+    decapsulate_key_unsigned(key: string, privateKey: Bytes, namespace: 1): SymmetricKey;
   };
+  readonly UnsignedSharedKeyNamespace: { readonly OrganizationKey: 1 };
 };

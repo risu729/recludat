@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, vi } from "vitest";
+import { encode as cborEncode } from "cbor2";
+import { decode as cborDecode } from "cbor2/decoder";
 import * as sdk from "@bitwarden/sdk-internal/node/bitwarden_wasm_internal.js";
 import { createLocalCryptoSession, type LocalCryptoSession } from "./local-crypto";
 import {
@@ -160,12 +162,12 @@ function corrupt(value: string) {
 
 /** The recorded V2 security state re-encoded with another version and the original signature. */
 function securityStateWithVersion(version: number) {
-  const original = decode(V2_SECURITY_STATE);
-  // [protected bstr, {}, payload bstr, 64-byte signature bstr]
-  const headers = original.subarray(0, 3 + original[2]! + 1);
-  const payload = [0xa1, 0x67, ...new TextEncoder().encode("version"), version];
-  const signature = original.subarray(original.length - 66);
-  return btoa(String.fromCharCode(...headers, 0x40 | payload.length, ...payload, ...signature));
+  // [protected bstr, unprotected map, payload bstr, signature bstr]
+  const [headers, unprotected, , signature] = cborDecode(decode(V2_SECURITY_STATE), {
+    preferMap: true,
+  }) as [Uint8Array, Map<unknown, unknown>, Uint8Array, Uint8Array];
+  const payload = cborEncode(new Map([["version", version]]));
+  return cborEncode([headers, unprotected, payload, signature]).toBase64();
 }
 
 /** Real WASM verifies the recorded signed state while the session reads a substituted copy. */

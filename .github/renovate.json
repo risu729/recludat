@@ -12,6 +12,11 @@
       "description": "Review TypeScript and the shared compiler configuration together.",
       "matchPackageNames": ["typescript", "npm:typescript", "@risu729/tsconfigs", "@types/**"],
       "groupName": "typescript"
+    },
+    {
+      "description": "Keep the SDK release the pinned Pateat comparison source was tested with.",
+      "matchDepNames": ["@bitwarden/sdk-internal-reference"],
+      "enabled": false
     }
   ]
 }

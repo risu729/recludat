@@ -6,7 +6,8 @@
   ],
   "type": "module",
   "devDependencies": {
-    "@bitwarden/sdk-internal": "0.2.0-main.1293",
+    "@bitwarden/sdk-internal": "0.2.0-main.1374",
+    "@bitwarden/sdk-internal-reference": "npm:@bitwarden/sdk-internal@0.2.0-main.1293",
     "@cloudflare/vite-plugin": "2.2.0",
     "@modelcontextprotocol/client": "2.6.0",
     "@modelcontextprotocol/server": "2.6.0",

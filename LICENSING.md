@@ -21,7 +21,7 @@ browser SDK, under GPL-3.0-only. The independent MCP server does not
 import those components. Keep the applicable terms for each artifact
 when conveying the static files alongside the server.
 The covered programs link the GPLv3 edition of the
-[Bitwarden SDK](https://github.com/bitwarden/sdk-internal/tree/f946b437c9c99f1f598d5a22d0596a704538ffc4)
+[Bitwarden SDK](https://github.com/bitwarden/sdk-internal/tree/69320d32075c0dc27a893e35ecaecbc7671b3e7e)
 or incorporate
 [Pateat code](https://github.com/risu729/pateat/blob/c1097523dc5d04b36970f1e31b221ae510659972/LICENSING.md).
 A combination containing the independent client and the GPL-covered adapter is
