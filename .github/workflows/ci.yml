@@ -116,6 +116,12 @@ jobs:
             echo "Main moved to ${current_sha}. Skipping release." \
               >> "${GITHUB_STEP_SUMMARY}"
           fi
+      - name: Verify all three Workers before uploading a version
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/check-deployment.mjs
       # Upgrade the private entrypoints before their MCP caller.
       - name: Deploy the Vault Worker
         if: ${{ steps.current.outputs.release == 'true' }}

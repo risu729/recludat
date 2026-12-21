@@ -5,9 +5,12 @@ import {
   accountProfile,
   rawV1Account,
   rawModernV1Account,
-  rawV2Account,
   rawOrganizationAccount,
 } from "pateat/packages/bitwarden/src/__fixtures__/account";
+// The pinned Pateat V2 account has an Ed25519 signing key, which the provider SDK no
+// longer opens. The provider's copy of the same account uses upstream's ML-DSA-44 keys,
+// which the reference SDK also opens.
+import { rawV2Account } from "../packages/provider/src/__fixtures__/account";
 import { rawCustomAccount } from "pateat/packages/bitwarden/src/__fixtures__/connection";
 import {
   totpCiphertext,

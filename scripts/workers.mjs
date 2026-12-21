@@ -1,34 +1,12 @@
 import { bundle } from "./bundle.mjs";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-const client = await bundle("client/connection.mjs", "connection", "browser");
+const client = await bundle("packages/client/src/index.ts", "connection", "browser");
 if (
   client.length !== 2 ||
   !client.includes(".build/credential_client.js") ||
-  !client.includes("client/connection.mjs")
+  !client.includes("packages/client/src/index.ts")
 ) {
   throw new Error("Unexpected dependency in the standalone client");
-}
-// Build the extension adapter with a narrow public metadata API. Importing
-// the full Bitwarden barrel can retain auth and transport initializers.
-const managed = await bundle("client/pateat.mjs", "pateat", "browser");
-const metadataOnly = new Set(["catalog.ts", "uri.ts", "passkeys.ts", "errors.ts"]);
-for (const path of managed) {
-  if (
-    (path.includes("packages/bitwarden/src/") && !metadataOnly.has(path.split("/").at(-1))) ||
-    path.includes("sdk-internal") ||
-    path.includes("bw_client") ||
-    path.includes("__fixtures__") ||
-    path.startsWith("enrollment/") ||
-    path.startsWith("workers/")
-  ) {
-    throw new Error("Unexpected dependency in the managed extension: " + path);
-  }
-}
-writeFileSync(".build/pateat.inputs.json", JSON.stringify(managed));
-const regexEntry = ".reference/apps/extension/src/crypto/regex-worker.ts";
-const regexInputs = await bundle(regexEntry, "regex-worker", "browser");
-if (regexInputs.length !== 1 || regexInputs[0] !== regexEntry) {
-  throw new Error("The isolated regex Worker must remain self-contained");
 }
 // The lower-level unlock comparison stays local to the test harness.
 const owner = await bundle("enrollment/owner.mjs", "owner", "browser");
@@ -45,7 +23,7 @@ if (
     (path) =>
       path.includes("__fixtures__") ||
       path.includes("/transport.ts") ||
-      path.startsWith("client/") ||
+      path.startsWith("packages/client/") ||
       (path.startsWith("workers/") && path !== "workers/wire.mjs"),
   )
 ) {
@@ -62,7 +40,7 @@ if (
   registration.some(
     (path) =>
       path.includes("__fixtures__") ||
-      path.startsWith("client/") ||
+      path.startsWith("packages/client/") ||
       (path.startsWith("workers/") && path !== "workers/wire.mjs"),
   )
 )

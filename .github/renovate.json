@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>risu729/renovate-config#3.26.0"],
+  "extends": ["github>risu729/renovate-config#3.26.1"],
   "packageRules": [
     {
       "description": "Keep the cf build and Workers test runtimes together, including prereleases.",
@@ -12,6 +12,11 @@
       "description": "Review TypeScript and the shared compiler configuration together.",
       "matchPackageNames": ["typescript", "npm:typescript", "@risu729/tsconfigs", "@types/**"],
       "groupName": "typescript"
+    },
+    {
+      "description": "Keep the SDK release the pinned Pateat comparison source was tested with.",
+      "matchDepNames": ["@bitwarden/sdk-internal-reference"],
+      "enabled": false
     }
   ]
 }

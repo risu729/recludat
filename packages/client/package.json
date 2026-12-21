@@ -1,0 +1,31 @@
+{
+  "name": "@risu729/recludat-client",
+  "version": "0.0.0-development",
+  "description": "Standalone browser client for the Recludat credential protocol.",
+  "license": "MIT",
+  "author": "risu729",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/risu729/recludat.git",
+    "directory": "packages/client"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./wasm": "./dist/credential_client_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

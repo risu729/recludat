@@ -6,7 +6,7 @@ import { inputs, readTool } from "./read.mjs";
 
 const descriptions = {
   search_items:
-    "Find items by literal name, username or HTTP(S) hostname. Omit query to browse. By default only active items are shown. Use state archived, trash or all to include other items. Use folderId null for unfiled items. Each call scans up to 64 entries. Continue even on an empty page if nextOffset is set, repeating filters and passing offset and snapshot.",
+    "Search names, usernames and HTTP(S) hostnames. By default match query as one literal substring or omit it to browse. With queryMode allTerms supply a nonblank query. Every whitespace-separated term must match one of those fields on the same item. Set favorite to true for favorites or false for other items. Use folderId null for unfiled items. State defaults to active and also accepts archived, trash or all. Continue even on an empty page if nextOffset is set, repeating filters and passing offset and snapshot. Each page scans up to 64 records.",
   get_item:
     "Get one item's visible fields by id, optionally pinned to the snapshot from search_items. Notes, URL queries and identity details may be sensitive. Pass totp:true only for an explicit request for the current numeric code. No saved password, hidden value, card number, security code, history, seed or private key.",
   list_folders:

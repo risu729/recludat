@@ -1,8 +1,8 @@
 import { unseal } from "../protection.mjs";
 import { check, exact, sameStamp, fingerprint, parse } from "../wire.mjs";
-import { binding, connectionId, live } from "../ticket.mjs";
+import { binding, connectionId, generation, live } from "../ticket.mjs";
 import { manage } from "./management.mjs";
-import { openVerified, validateRecord } from "./operations.mjs";
+import { catalogInput, openVerified, validateRecord } from "./operations.mjs";
 
 function admit(enrollment, ticket) {
   exact(enrollment, ["metadata", "email", "profile", "userKey"]);
@@ -57,20 +57,40 @@ async function accountDigest(data) {
     ]),
   );
 }
-async function verify(source, openSnapshot, id, value, ciphertext) {
+// Vault deploys before Sync. An old Sync returns the existing string
+// response. Allow that only for an unversioned enrollment without a managed
+// caller. Once pinned, every subsequent read must confirm the same protocol.
+async function pullSource(source, id, pinned) {
+  const current = await source.pull(id, "snapshot-v1");
+  if (typeof current === "string") {
+    check(!pinned);
+    return { ciphertext: current };
+  }
+  exact(current, ["ciphertext", "sourceId"]);
+  generation(current.sourceId);
+  return current;
+}
+
+async function confirmSource(source, id, digest, sourceId) {
+  if (sourceId === undefined) check((await source.confirm(id, digest)) === true);
+  else check((await source.confirm(id, digest, sourceId)) === sourceId);
+}
+
+async function verify(source, openSnapshot, id, value, ciphertext, collect = false) {
   const record = asRecord({ id, value });
   validateRecord(record, connectionId);
-  const { provider, data } = await openVerified(openSnapshot, record, ciphertext, {
-    op: "verify-management",
-  });
+  const selection = collect ? undefined : { op: "verify-management" };
+  const { provider, data } = await openVerified(openSnapshot, record, ciphertext, selection);
+  let listing;
   try {
     check(provider.securityVersion === record.enrollment.metadata.securityVersion);
+    if (collect) listing = catalogInput(provider, data);
   } finally {
     provider.close();
   }
   const account = await accountDigest(data);
-  check((await source.confirm(id, record.digest)) === true);
-  return account;
+  await confirmSource(source, id, record.digest, value.sourceId);
+  return { account, listing };
 }
 
 export async function activate(store, source, openSnapshot, id, payload) {
@@ -81,17 +101,22 @@ export async function activate(store, source, openSnapshot, id, payload) {
   const content = await unseal(privateKey, "vault", binding(ticket, "stage"), payload);
   exact(content, ["enrollment", "digest"]);
   admit(content.enrollment, ticket);
+  const { ciphertext, sourceId } = await pullSource(source, id, false);
   const value = { ...content, snapshotId: crypto.randomUUID() };
-  const ciphertext = await source.pull(id);
-  const account = await verify(source, openSnapshot, id, value, ciphertext);
+  if (sourceId !== undefined) value.sourceId = sourceId;
+  const { account } = await verify(source, openSnapshot, id, value, ciphertext);
   live(ticket, id);
   await store.swap(prior, "active", { ...value, account });
   return true;
 }
 
-async function advance(store, source, openSnapshot, prior, ciphertext) {
+async function advance(store, source, openSnapshot, prior, incoming, catalog) {
+  const { ciphertext, sourceId } = incoming;
   const digest = await fingerprint(ciphertext);
-  if (digest === prior.value.digest) return prior;
+  if (sourceId === prior.value.sourceId) {
+    if (digest === prior.value.digest) return { selected: prior };
+    check(sourceId === undefined);
+  }
   const { id } = prior;
   const data = parse(ciphertext, 16 * 1024 * 1024);
   if ((await accountDigest(data)) !== prior.value.account) {
@@ -100,35 +125,64 @@ async function advance(store, source, openSnapshot, prior, ciphertext) {
     throw new Error("unavailable");
   }
   const next = { ...prior.value, digest, snapshotId: crypto.randomUUID() };
-  check((await verify(source, openSnapshot, id, next, ciphertext)) === next.account);
-  // A fresh ID on every change invalidates handles even after A -> B -> A.
-  return await store.swap(prior, "active", next);
+  if (sourceId !== undefined) next.sourceId = sourceId;
+  // Only a complete account can supply Pateat metadata. Still retire the
+  // old generation on an ordinary edit that adds an unsupported item.
+  const collect = catalog && data.unavailableItems.length === 0;
+  const { account, listing } = await verify(source, openSnapshot, id, next, ciphertext, collect);
+  check(account === next.account);
+  // Publish before encoding. Even if a new item cannot fit a page, an
+  // observed A -> B -> A must never revive an old selection.
+  const selected = await store.swap(prior, "active", next);
+  check(!catalog || listing);
+  return { selected, listing };
 }
 
-export async function readAccount(store, source, openSnapshot, request) {
+// Internal only. The managed host must pin the authenticated account and
+// enrollment independently of request arguments. Management never opts in.
+export async function freshAccount(store, source, openSnapshot, session, catalog = false) {
   const starting = await store.load();
   check(starting.phase === "active" && starting.value.enrollment);
   const { id } = starting;
+  if (session) {
+    check(session.connectionId === connectionId && session.keyGeneration === id);
+    check(session.userId === starting.value.enrollment.metadata.userId);
+  }
+  check(!catalog || session);
   // Only the bound Sync service can fetch a fresh account directly from
   // the fixed provider. Never use a digest or ciphertext from the MCP caller.
-  const ciphertext = await source.pull(id);
+  const pinned = Object.hasOwn(starting.value, "sourceId");
+  if (pinned) generation(starting.value.sourceId);
+  const incoming = await pullSource(source, id, pinned || session);
   check(store.status().id === id);
-  const selected = await advance(store, source, openSnapshot, starting, ciphertext);
+  const { selected, listing } = await advance(
+    store,
+    source,
+    openSnapshot,
+    starting,
+    incoming,
+    catalog,
+  );
   const record = asRecord(selected);
   const control = {
     current(connection) {
       check(connection === connectionId);
-      return { ...record, ciphertext };
+      return { ...record, ciphertext: incoming.ciphertext };
     },
     async confirm(connection, stamp, digest) {
       check(connection === connectionId && record.digest === digest);
       sameStamp(stamp, record);
-      check((await source.confirm(id, digest)) === true);
+      await confirmSource(source, id, digest, selected.value.sourceId);
       const current = await store.load();
       return (
         current.id === id && current.phase === "active" && current.version === selected.version
       );
     },
   };
+  return { control, listing, sourceId: selected.value.sourceId };
+}
+
+export async function readAccount(store, source, openSnapshot, request) {
+  const { control } = await freshAccount(store, source, openSnapshot);
   return await manage(control, openSnapshot, connectionId, request);
 }

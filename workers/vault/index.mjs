@@ -2,7 +2,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { ownerEntry } from "../owner.mjs";
 import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
-import { initSync, openSnapshot } from "../../.build/bw_client.js";
+import { initSync, openSnapshot } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
 import { identifier } from "../wire.mjs";
 import { manage } from "./management.mjs";

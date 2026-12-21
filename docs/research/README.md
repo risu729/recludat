@@ -9,6 +9,64 @@ readiness.
   [original synthetic data](pateat-worker-crypto.json)
 - [Catalog and field measurements, December 20](catalog.md)
 - [Private Cloudflare integration test, December 20](cloudflare.md)
+- [Managed username comparisons, December 21](managed-comparison.md)
+
+## December 21 JST · npm migration
+
+Production builds now load [the local provider](../../packages/provider).
+Only the comparison suite exports the pinned Pateat tree. The provider's
+tests moved with its sources. Pateat keeps the destination-authorization
+checks that depend on the extension's settings.
+
+- Linux, Node 26.15.1 and the pinned SDK passed 1,545 provider cases. The
+  extension interface, wire protocol, local Vaultwarden and Worker tests
+  ran on synthetic data. The old results below describe their original
+  revisions.
+- [Package tests](../../tests/packages.test.mjs) pack and extract the
+  actual archives. An isolated consumer type-checks their public entry
+  points without the SDK. Both WASM modules initialize, a mismatched
+  response is rejected and managed imports exclude provider runtime code.
+  The separate browser SDK entry bundles its local asset.
+- [Release tests](../../tests/release.test.mjs) use local fixtures for
+  bootstrap and recovery. The [publication checks](../npm-release.md)
+  still require the registry's actual signatures and provenance. Local
+  packing cannot demonstrate a successful OIDC publication.
+
+## December 21 JST · Registered managed reads
+
+The [registered read tests](../../tests/registered.test.mjs) use the
+[synthetic provider](../../tests/registered.mjs), two independent in-memory
+SQLite databases with the production row protection, both WASM modules and
+the pinned Pateat adapter on Linux with Node 26.15.1. A test host supplies
+the session identity and retains the catalog in memory. The managed
+operations have no deployed binding.
+
+| Operation on 129 synthetic logins | Provider syncs | Ciphers opened by Vault | Metadata pages |
+| --- | ---: | ---: | ---: |
+| Load a changed account | 1 | 129 in one open | 3 |
+| Check an unchanged revision | 1 | 0 | 0 |
+| Load again after losing the in-memory catalog | 1 | 129 in one open | 3 |
+| Use the last password or request a current code | 1 per call | 1 per call | 0 |
+
+Pages started at offsets 0, 64 and 128. The separate checks against the
+two registered stores do not fetch from the provider. The
+[earlier measurements](catalog.md) used the isolated comparison authority.
+These counts cannot establish deployed latency or peak memory.
+
+An ordinary login and a passkey without a login URI both worked through
+Pateat. Changes before use retired both selections. Other controls cover
+an empty catalog, a last-page edit, unsupported items, a snapshot ID reused
+for different contents, confirmation failure, lost connectivity, revoked
+stores, interrupted delivery, stale codes and UTF-8 limits. A valid
+encrypted login with a name too large to transfer originally left its
+predecessor usable on restoration. The test now requires the old snapshot
+to retire before encoding. A separate race exposed a lost intermediate
+update when a second read restored the original bytes during verification.
+Tests now interleave another read at SDK open, confirmation and publication.
+They also drop a response, reject SDK admission, refresh an unchanged
+session and exercise the versioned and older private responses. The
+[owner test](../../tests/owner-connection.test.mjs) also checks that
+Pateat's existing binding cannot read an active registered account.
 
 ## December 20 · Implementation comparison
 
@@ -163,11 +221,13 @@ a hostname, inspect production logging or establish live memory limits.
   offline. Both records together lack independent protection against a
   coordinated rollback under the same keys. Follow the
   [recovery procedure](../management.md#deployment-and-recovery).
-- Measure the cost of admitting and hashing the full envelope on every request.
-  At 10,000 items with full 64-item pages, two complete listings and a field
-  require 315 requests. Vault opens a page or one selected item after validating
-  the published generation. Evaluate reuse per authorized generation alongside
-  revocation and timeout tests. A 16 MiB snapshot cannot fit in one
+- Measure the cost of a complete account in each deployment. The
+  [comparison path](catalog.md) at 10,000 items with 64-item pages requires
+  315 client requests for two complete listings and one field. These are
+  internal requests. The [registered path](../../workers/vault/managed.mjs)
+  can reuse an unchanged catalog after a fresh provider check. Measure
+  transfer, per-page confirmations, revocation and timeout behavior on the
+  actual managed transport. A 16 MiB snapshot cannot fit in one
   [SQLite Durable Object row](https://developers.cloudflare.com/durable-objects/platform/limits/#sql-storage-limits)
   under the 8 MB limit reviewed in December. Recheck storage, CPU, request and
   memory limits before selecting a deployment tier. The

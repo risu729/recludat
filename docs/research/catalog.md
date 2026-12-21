@@ -14,13 +14,13 @@ requests.
 
 Linux x86-64, four CPU quota, Node 26.15.1. With the
 [pinned local build](../../README.md#build-and-test), run
-`node scripts/measure.mjs`. Each [sample](../../tests/measure.mjs) runs in a
-fresh process with the local Pateat reference, both WASM modules and an
-in-memory test authority. The same encrypted synthetic login from
-`uri-totp` was repeated with distinct IDs. This deliberately fixes the item
-shape. The snapshots were 274,603 and 2,162,158 bytes. Pages held up to 64
-items each, yielding three or sixteen requests. The largest replies were
-42,927 and 42,929 bytes respectively.
+`mise run wasm ::: reference` and then `mise exec -- node scripts/measure.mjs`.
+Each [sample](../../tests/measure.mjs) runs in a fresh process with the local
+Pateat reference, both WASM modules and an in-memory test authority. The same
+encrypted synthetic login from `uri-totp` was repeated with distinct IDs. This
+deliberately fixes the item shape. The snapshots were 274,603 and 2,162,158
+bytes. Pages held up to 64 items each, yielding three or sixteen requests. The
+largest replies were 42,927 and 42,929 bytes respectively.
 
 After local fixture setup, measure publication, one complete listing and
 one read of the last login's password. Verify the returned value privately,
@@ -45,8 +45,8 @@ test authority. A later change applied the same UTF-8 limit in Sync.
 ```sh
 git fetch --no-tags origin refs/pull/1/head
 git restore --source=ffcc684702f42a921193e95e71046622350dff5f -- workers/
-mise run build
-node scripts/measure.mjs
+mise run wasm ::: reference
+mise exec -- node scripts/measure.mjs
 ```
 
 ## Results

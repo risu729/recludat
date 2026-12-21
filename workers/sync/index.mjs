@@ -38,16 +38,16 @@ export class SyncState extends DurableObject {
       return false;
     }
   }
-  async pull(id) {
+  async pull(id, format) {
     try {
-      return await pull(this.#store, id);
+      return await pull(this.#store, id, format);
     } catch {
       return null;
     }
   }
-  async confirm(id, digest) {
+  async confirm(id, digest, sourceId) {
     try {
-      return await confirm(this.#store, id, digest);
+      return await confirm(this.#store, id, digest, sourceId);
     } catch {
       return false;
     }
@@ -68,16 +68,16 @@ export class Refresh extends WorkerEntrypoint {
     authorized(this.ctx.props, "recludat-vault", "source-v1");
     return this.ctx.exports.SyncState.getByName("primary");
   }
-  async pull(id) {
+  async pull(id, format) {
     try {
-      return await this.#state().pull(id);
+      return await this.#state().pull(id, format);
     } catch {
       return null;
     }
   }
-  async confirm(id, digest) {
+  async confirm(id, digest, sourceId) {
     try {
-      return await this.#state().confirm(id, digest);
+      return await this.#state().confirm(id, digest, sourceId);
     } catch {
       return false;
     }

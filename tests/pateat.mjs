@@ -1,7 +1,7 @@
 import { createRecludatBackend } from "pateat/apps/extension/src/vault/recludat";
 import { createRegexRunner } from "pateat/apps/extension/src/crypto/regex";
-import { createClient } from "./connection.mjs";
-export { initSync } from "./connection.mjs";
+import { createClient } from "../packages/client/src/index.ts";
+export { initSync } from "../packages/client/src/index.ts";
 
 // A trusted extension page or dedicated Worker supplies the current verified
 // host context and the authenticated transport. No page message handler.

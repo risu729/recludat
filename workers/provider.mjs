@@ -1,11 +1,13 @@
 // Vault only. Neither Sync nor the credential client imports this module.
-import { admitPreparedBitwardenAccount } from "pateat/packages/bitwarden/src/account";
-import { isTotpSeed } from "pateat/packages/bitwarden/src/totp";
-import { mapLocalPasskeyCredentials } from "pateat/packages/bitwarden/src/passkeys";
-import { admitGetRequest } from "pateat/apps/extension/src/passkeys/request";
-import { INITIAL_PASSKEY_POLICY } from "pateat/apps/extension/src/passkeys/policy";
-import { matchingPasskeys } from "pateat/apps/extension/src/passkeys/select";
-import { createPasskeyAssertion } from "pateat/apps/extension/src/passkeys/assertion";
+import { admitPreparedBitwardenAccount } from "../packages/provider/src/account.ts";
+import { isTotpSeed } from "../packages/provider/src/totp.ts";
+import { mapLocalPasskeyCredentials } from "../packages/provider/src/passkeys.ts";
+import {
+  INITIAL_PASSKEY_POLICY,
+  admitGetRequest,
+  createPasskeyAssertion,
+  matchingPasskeys,
+} from "../packages/provider/src/passkeys/index.ts";
 
 function requireValue(result) {
   if (!result?.ok) throw new Error("unavailable");

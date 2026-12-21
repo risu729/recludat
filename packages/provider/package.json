@@ -1,0 +1,59 @@
+{
+  "name": "@risu729/recludat-provider",
+  "version": "0.0.0-development",
+  "description": "Local Bitwarden-compatible vault, credential and browser adapters for Recludat.",
+  "license": "GPL-3.0-only",
+  "author": "risu729",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/risu729/recludat.git",
+    "directory": "packages/provider"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./browser-sdk": {
+      "types": "./dist/browser-sdk.d.ts",
+      "import": "./dist/browser-sdk.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.js"
+    },
+    "./vault": {
+      "types": "./dist/vault.d.ts",
+      "import": "./dist/vault.js"
+    },
+    "./webauthn": {
+      "types": "./dist/passkeys/index.d.ts",
+      "import": "./dist/passkeys/index.js"
+    },
+    "./field-evidence": {
+      "types": "./dist/field-evidence.d.ts",
+      "import": "./dist/field-evidence.js"
+    },
+    "./wasm": "./dist/bw_client_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "dependencies": {
+    "@bitwarden/sdk-internal": "0.2.0-main.1374",
+    "cbor2": "2.4.2",
+    "otpauth": "9.6.0",
+    "tldts": "7.6.10",
+    "type-fest": "5.10.0",
+    "valibot": "1.6.0"
+  }
+}

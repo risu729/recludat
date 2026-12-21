@@ -9,7 +9,7 @@ import { chromium } from "playwright";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
+import { accountUserId, syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { output, text, service, fixture } from "./runtime.mjs";
 import { rawFixture } from "./fixtures.mjs";
@@ -213,6 +213,7 @@ function cloud(base) {
         GUEST: service("recludat-sync", "Enrollment"),
         SNOOP: service("recludat-vault", "Enrollment"),
         SOURCE: service("recludat-sync", "Refresh"),
+        PATEAT: service("recludat-vault", "Pateat"),
       }),
     ],
   });
@@ -395,6 +396,18 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
       }
     }
     await restart();
+    // The binding used by the isolated comparison has no authority over
+    // the owner's enrollment, even with the correct user and connection.
+    const catalog = JSON.stringify({
+      v: 1,
+      id: crypto.randomUUID(),
+      userId: accountUserId,
+      connectionId: "primary",
+      stamp: null,
+      action: { op: "catalog", offset: 0 },
+    });
+    assert.equal(await tester.PATEAT.exchange(catalog), null);
+    assert.deepEqual(ops, ["prelogin", "password", "password", "sync", "sync"]);
     const result = await search();
     assert.ok(!result.isError);
     const data = JSON.parse(result.content[0].text);

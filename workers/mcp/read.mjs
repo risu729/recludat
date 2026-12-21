@@ -10,6 +10,8 @@ const inputPage = {
 export const inputs = {
   search_items: v.strictObject({
     query: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(256))),
+    queryMode: v.optional(v.picklist(["literal", "allTerms"])),
+    favorite: v.optional(v.boolean()),
     folderId: v.optional(v.nullable(uuid)),
     state: v.optional(v.picklist(["active", "archived", "trash", "all"])),
     kind: v.optional(v.picklist(["login", "note", "card", "identity"])),
@@ -151,15 +153,29 @@ function summarize(item) {
     hosts: domains(item.uris),
   };
 }
-function matches(item, input) {
+
+function normalize(value) {
+  return value.normalize("NFKC").toLowerCase();
+}
+
+function searchTerms(input) {
+  const query = input.query === undefined ? "" : normalize(input.query);
+  if (input.queryMode !== "allTerms") return query ? [query] : [];
+  // An empty conjunction would match every item. Browsing must be explicit.
+  const words = query.trim();
+  check(words.length > 0);
+  return words.split(/\s+/u);
+}
+
+function matches(item, input, terms) {
   if (input.state !== "all" && item.state !== (input.state ?? "active")) return false;
   if (input.kind !== undefined && input.kind !== item.kind) return false;
+  if (input.favorite !== undefined && input.favorite !== item.favorite) return false;
   if (input.folderId !== undefined && input.folderId !== item.folderId) return false;
-  if (!input.query) return true;
-  const term = input.query.normalize("NFKC").toLowerCase();
-  return [item.name, item.username, ...item.hosts].some((value) =>
-    value?.normalize("NFKC").toLowerCase().includes(term),
-  );
+  if (!terms.length) return true;
+  // Both modes search the same explicit projection. A term never crosses fields.
+  const fields = [item.name, item.username ?? "", ...item.hosts].map(normalize);
+  return terms.every((term) => fields.some((value) => value.includes(term)));
 }
 function assertDetails(item, input, now) {
   check(item.id === input.id);
@@ -251,6 +267,7 @@ export async function readTool(name, args, source, now = Date.now) {
   const offset = input.offset ?? 0;
   check(offset === 0 || expected !== null);
   const folders = name === "list_folders";
+  const terms = folders ? [] : searchTerms(input);
   const p = v.parse(
     folders ? folderPage : itemPage,
     await source.read({
@@ -264,7 +281,9 @@ export async function readTool(name, args, source, now = Date.now) {
   check((p.total === 0 && offset === 0) || offset < p.total);
   check(p.items.length === Math.min(64, p.total - offset));
   check(new Set(p.items.map((x) => x.id)).size === p.items.length);
-  const rows = folders ? p.items : p.items.map(summarize).filter((item) => matches(item, input));
+  const rows = folders
+    ? p.items
+    : p.items.map(summarize).filter((item) => matches(item, input, terms));
   const next = offset + p.items.length;
   return {
     snapshot: p.snapshot,

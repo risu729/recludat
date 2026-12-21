@@ -1,15 +1,38 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
-import { bundle } from "./bundle.mjs";
+import { readdirSync, writeFileSync } from "node:fs";
+import { compareBundle } from "./comparison.mjs";
+
+// Build the extension adapter with a narrow public metadata API. Importing
+// the full Bitwarden barrel can retain auth and transport initializers.
+const managed = await compareBundle("tests/pateat.mjs", "pateat", "browser");
+const metadataOnly = new Set(["catalog.ts", "uri.ts", "passkeys.ts", "errors.ts"]);
+for (const path of managed) {
+  if (
+    (path.includes("packages/bitwarden/src/") && !metadataOnly.has(path.split("/").at(-1))) ||
+    path.includes("sdk-internal") ||
+    path.includes("bw_client") ||
+    path.includes("__fixtures__") ||
+    path.startsWith("enrollment/") ||
+    path.startsWith("workers/")
+  ) {
+    throw new Error("Unexpected dependency in the managed extension: " + path);
+  }
+}
+writeFileSync(".build/pateat.inputs.json", JSON.stringify(managed));
+const regexEntry = ".reference/apps/extension/src/crypto/regex-worker.ts";
+const regexInputs = await compareBundle(regexEntry, "regex-worker", "browser");
+if (regexInputs.length !== 1 || regexInputs[0] !== regexEntry) {
+  throw new Error("The isolated regex Worker must remain self-contained");
+}
 
 // Compile only the checked-in test entrypoints. Never pick up a stale bundle.
-await bundle("tests/owner-page.mjs", "owner-page", "browser");
+await compareBundle("tests/owner-page.mjs", "owner-page", "browser");
 const tests = [];
 for (const file of readdirSync("tests")
   .filter((path) => path.endsWith(".test.mjs"))
   .sort()) {
   const name = file.slice(0, -4);
-  await bundle("tests/" + file, name, "node");
+  await compareBundle("tests/" + file, name, "node");
   tests.push(".build/" + file);
 }
 if (tests.length === 0) throw new Error("No tests found");

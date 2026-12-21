@@ -1,6 +1,6 @@
 import { compare } from "./setup.mjs";
 import { setupSnapshot } from "./managed.mjs";
-import { createClient } from "../client/connection.mjs";
+import { createClient } from "../packages/client/src/index.ts";
 import { performance } from "node:perf_hooks";
 import { strict as assert } from "node:assert";
 import { repeatCipher } from "./fixtures.mjs";

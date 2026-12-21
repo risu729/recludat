@@ -1,6 +1,6 @@
 // Provider traffic belongs to Sync alone. AccountStore protects the small
 // state transitions below. No snapshot, grant verifier or OTP is persisted.
-import { same, tokenClaims } from "pateat/packages/bitwarden/src/account-response";
+import { same, tokenClaims } from "../../packages/provider/src/account-response.ts";
 import { admitRelayRequest, relayProvider } from "../../enrollment/provider-relay.mjs";
 import { prepareAccount, sessionTokens } from "../../enrollment/provider-session.mjs";
 import { admitProviderSession, refreshProvider } from "../../enrollment/provider-sync.mjs";
@@ -224,7 +224,13 @@ async function active(store, id) {
   generation(id);
   const record = await store.load();
   check(record.phase === "active" && record.id === id);
-  exact(record.value, ["digest", "session", "ready", "readUntil"]);
+  // Existing enrollments acquire their first source generation on pull.
+  const keys = ["digest", "session", "ready", "readUntil"];
+  if (Object.hasOwn(record.value, "sourceId")) {
+    keys.push("sourceId");
+    generation(record.value.sourceId);
+  }
+  exact(record.value, keys);
   const { digest, session, ready, readUntil } = record.value;
   validDigest(digest);
   check(typeof ready === "boolean" && Number.isSafeInteger(readUntil) && readUntil >= 0);
@@ -232,30 +238,41 @@ async function active(store, id) {
   return record;
 }
 
-export async function confirm(store, id, digest) {
+export async function confirm(store, id, digest, sourceId) {
   try {
     const { value } = await active(store, id);
-    return value.ready && value.readUntil === 0 && value.digest === digest;
+    check(value.ready && value.readUntil === 0 && value.digest === digest);
+    if (sourceId === undefined) return true;
+    generation(sourceId);
+    // A boolean from an older peer can never acknowledge a versioned read.
+    return value.sourceId === sourceId ? sourceId : false;
   } catch {
     return false;
   }
 }
 
-export async function pull(store, id) {
+export async function pull(store, id, format) {
   return guarded(async () => {
+    check(format === undefined || format === "snapshot-v1");
     const prior = await active(store, id);
     const { digest, session, readUntil } = prior.value;
     check(readUntil <= Date.now());
+    // After taking over an expired read, its response may have been lost
+    // before a digest was committed. Require re-selection on recovery.
+    const previous =
+      readUntil === 0 && prior.value.sourceId ? prior.value.sourceId : crypto.randomUUID();
     // A read-only claim can be taken over after a crash. Its old holder
     // must win another CAS before refreshing credentials or publishing.
     const reading = (session) => ({
       digest,
+      sourceId: previous,
       session,
       ready: false,
       readUntil: Date.now() + 45_000,
     });
     let claim = await store.swap(prior, "active", reading(session));
     const upstream = store.fetch ?? globalThis.fetch.bind(globalThis);
+    let received = false;
     try {
       const result = await refreshProvider(session, {
         async fetch(url, init) {
@@ -265,7 +282,9 @@ export async function pull(store, id) {
             claim = await store.swap(claim, "active", { digest, rotating: true });
           }
           check(!init.signal.aborted);
-          return upstream(url, init);
+          const response = await upstream(url, init);
+          if (init.method === "GET" && response.status === 200) received = true;
+          return response;
         },
         async onRotate(replacement) {
           check(claim.value.rotating === true);
@@ -276,17 +295,28 @@ export async function pull(store, id) {
       const ciphertext = JSON.stringify(result.prepared);
       // This digest confirms only what Sync just fetched. Vault independently
       // binds the enrolled account and keys and verifies any new generation.
+      const current = await fingerprint(ciphertext);
+      // Commit a change in Sync before returning anything to Vault. A lost
+      // response, rejected publication or overlapping read cannot hide an
+      // intervening A -> B -> A. Refreshing a token alone keeps the ID.
+      const sourceId = current === digest ? previous : crypto.randomUUID();
       await store.swap(claim, "active", {
-        digest: await fingerprint(ciphertext),
+        digest: current,
+        sourceId,
         session: result.session,
         ready: true,
         readUntil: 0,
       });
-      return ciphertext;
+      return format === "snapshot-v1" ? { ciphertext, sourceId } : ciphertext;
     } catch {
       // Safe to try a fresh read again. Never restore a spent token, mark
       // an unverified generation current, or undo another actor's revoke.
-      if (claim.value.session) await store.swap(claim, "active", { ...claim.value, readUntil: 0 });
+      if (claim.value.session) {
+        // A malformed account response can hide an intervening change.
+        // A transient outage before receiving data does not imply an edit.
+        const sourceId = received ? crypto.randomUUID() : previous;
+        await store.swap(claim, "active", { ...claim.value, sourceId, readUntil: 0 });
+      }
       throw new Error("unavailable");
     }
   });
