@@ -385,7 +385,7 @@ export async function createLocalCryptoSession(
           }
         }
         // When no organization key opens, the account's private key is the likelier fault
-        // (a valid RSA key that is not the account's), so the open fails as before.
+        // (a valid private key that is not the account's), so the open fails as before.
         if (received > 0 && organizationKeys.size === 0) throw new Error();
       } finally {
         userKey.fill(0);

@@ -382,7 +382,7 @@ export function registerCipherIsolationTests({
     },
   );
 
-  it("rejects an account private key that is not an RSA key", async () => {
+  it("rejects an account private key that does not parse", async () => {
     const input = organizationInput();
     const userKey = sdk.PureCrypto.decrypt_user_key_with_master_password(
       input.unlock.masterPasswordUnlock.masterKeyWrappedUserKey,

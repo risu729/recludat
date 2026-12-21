@@ -35,7 +35,10 @@ includes modifications made on 2026-12-20 for standalone distribution.
 Each published package includes its license and notices linking to the
 matching source archive. Keep each release tag and source archive available
 for as long as its binaries are offered. Cargo.lock pins the Rust source.
-The npm SDK used by the reference tests must identify the same SDK revision.
+The npm SDK the provider and its tests use must identify the same SDK revision.
+The pinned Pateat comparison source loads its own tested release,
+[SDK f946b43](https://github.com/bitwarden/sdk-internal/tree/f946b437c9c99f1f598d5a22d0596a704538ffc4),
+as `@bitwarden/sdk-internal-reference`, also under the GPLv3 option.
 When conveying binaries, provide the matching Corresponding Source, upstream
 sources, license notices and [build instructions](README.md) alongside them.
 A compiled package alone is insufficient.

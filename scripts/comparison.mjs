@@ -9,10 +9,10 @@ const reference = resolve(".reference");
 const referenceSdk = {
   name: "reference-sdk",
   setup(bundler) {
-    bundler.onResolve({ filter: /^@bitwarden\/sdk-internal\// }, ({ path, importer }) =>
+    bundler.onResolve({ filter: /^@bitwarden\/sdk-internal(?:\/|$)/ }, ({ path, importer }) =>
       importer.startsWith(reference + sep)
         ? {
-            path: path.replace("@bitwarden/sdk-internal/", "@bitwarden/sdk-internal-reference/"),
+            path: path.replace("@bitwarden/sdk-internal", "@bitwarden/sdk-internal-reference"),
             external: true,
           }
         : undefined,
