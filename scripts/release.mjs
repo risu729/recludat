@@ -252,17 +252,20 @@ export async function inspectPair(
   return missing;
 }
 
-async function archiveReady(pkg, record, request) {
+async function publicationReady(pkg, record, request) {
   const published = matchingVersion(pkg, record);
   if (!published) return false;
   const filename = `${pkg.name.split("/")[1]}-${pkg.version}.tgz`;
   const url = `${registry}${pkg.name}/-/${filename}`;
   if (published.dist.tarball !== url) throw new Error(`Unexpected npm tarball for ${pkg.name}`);
-  const response = await request(url, {
+  // Share the archive's deadline with the attestation availability check.
+  const options = {
     redirect: "error",
     cache: "no-store",
+    credentials: "omit",
     signal: AbortSignal.timeout(15000),
-  });
+  };
+  const response = await request(url, options);
   if (response.status === 404) {
     await response.body?.cancel();
     return false;
@@ -276,11 +279,23 @@ async function archiveReady(pkg, record, request) {
     offset += chunk.length;
   }
   if (offset !== expected.length) throw new Error(`Truncated npm archive for ${pkg.name}`);
+
+  // Use npm's fixed route for the local package and version. Only npm audit
+  // verifies the attestations, so discard the body of this availability probe.
+  const name = pkg.name.replaceAll("/", "%2f");
+  const attestations = await request(
+    `${registry}-/npm/v1/attestations/${name}@${pkg.version}`,
+    options,
+  );
+  await attestations.body?.cancel();
+  if (attestations.status === 404) return false;
+  if (attestations.status !== 200)
+    throw new Error(`HTTP ${attestations.status} reading attestations for ${pkg.name}`);
   return true;
 }
 
-// Version listings and tarballs can appear at different times. Never retry a
-// publish or a failed signature check inside this read-only propagation window.
+// Version listings, tarballs and attestations propagate independently.
+// Never retry a publish or failed verification in this read-only window.
 export async function waitForPublication(
   pair,
   sha,
@@ -289,14 +304,14 @@ export async function waitForPublication(
   for (let attempt = 0; attempt <= 20; attempt++) {
     if (attempt) await pause(30_000);
     const ready = await Promise.all(
-      pair.map(async (pkg) => archiveReady(pkg, await metadata(pkg.name, request), request)),
+      pair.map(async (pkg) => publicationReady(pkg, await metadata(pkg.name, request), request)),
     );
     if (ready.every(Boolean)) {
       for (const pkg of pair) checkProvenance(pkg, sha, audit(pkg), Certificate);
       return;
     }
   }
-  throw new Error("The two npm versions and archives are not both visible yet");
+  throw new Error("The npm packages are not both visible with their archives and attestations");
 }
 
 let prepared;

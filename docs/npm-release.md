@@ -121,13 +121,17 @@ ordinary `docs:`, `test:` or `chore:` commits do not trigger publication.
    After bootstrap, a missing registration or failed lookup stops the run.
 2. The tag identifies the source commit for recovery. npm accepts one
    package at a time. A failed second publish can leave a partial release.
-   Version listings and tarball downloads can appear minutes apart. After
-   publishing, check both again every 30 seconds for up to ten minutes of
-   waiting. A missing version in a registered package or a tarball HTTP 404
-   can be temporary. Never repeat a publish in this loop. Check the exact
-   tarball URLs and bytes, then verify signatures and provenance before
-   creating the GitHub Release. Unexpected metadata, conflicting bytes,
-   other HTTP errors and verification failures stop the run.
+   Version listings, tarballs and attestations can appear minutes apart.
+   After publishing, retry only a missing version in a registered package
+   or an HTTP 404 for its tarball or attestations. Check both packages
+   after each 30-second wait, up to 20 waits. Never repeat a publish in
+   this loop. For each package, check the exact tarball URL and bytes, then
+   request npm's fixed attestation path for that package and version without
+   credentials or redirects. A 200 response establishes availability only.
+   Once both packages are ready, verify signatures and provenance with
+   `npm audit signatures` before creating the GitHub Release. Unexpected
+   metadata, conflicting bytes, other HTTP errors and verification failures
+   stop the run.
 3. On interruption, check the tag and the original run. Fix any missing trusted
    publisher or transient outage and **re-run the original Release workflow**.
    The [runner](../scripts/release-run.mjs) blocks later releases while a tag is

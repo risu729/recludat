@@ -233,7 +233,12 @@ test("an arbitrary tag cannot trigger publication on a fresh run or without the 
   assert.throws(() => checkRecovery("2", '{"channels":["next"]}'), /retry/);
 });
 
-function publication(t) {
+const attestations = ["client", "provider"].map(
+  (part) =>
+    `https://registry.npmjs.org/-/npm/v1/attestations/@risu729%2frecludat-${part}@${version}`,
+);
+
+function publication(t, availability = () => 200) {
   const root = mkdtempSync(join(tmpdir(), "recludat-publication-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const packages = pair.map((pkg, index) => {
@@ -244,8 +249,14 @@ function publication(t) {
   const pauses = [];
   const audits = [];
   const requests = [];
+  const probes = [];
+  const archiveSignals = new Map();
   const options = {
-    pause: (delay) => pauses.push(delay),
+    pause(delay) {
+      assert.deepEqual(audits, []);
+      archiveSignals.clear();
+      pauses.push(delay);
+    },
     audit(pkg) {
       audits.push(pkg.name);
       return verified(pkg);
@@ -255,13 +266,25 @@ function publication(t) {
       assert.equal(settings.redirect, "error");
       assert.equal(settings.cache, "no-store");
       assert(!settings.method);
+      assert(!settings.headers);
+      assert(settings.signal instanceof AbortSignal);
       const target = new URL(url);
       assert.equal(target.origin, "https://registry.npmjs.org");
+      const index = attestations.indexOf(url);
+      if (index !== -1) {
+        assert.equal(settings.credentials, "omit");
+        assert.equal(settings.signal, archiveSignals.get(pair[index].name));
+        const response = new Response("unverified", { status: availability(url, pauses.length) });
+        probes.push({ url, cancel: t.mock.method(response.body, "cancel") });
+        return response;
+      }
       const name = decodeURIComponent(target.pathname.slice(1)).split("/-/")[0];
       assert(packages.some((pkg) => pkg.name === name));
       const filename = name.split("/")[1] + "-" + version + ".tgz";
       const tarball = `https://registry.npmjs.org/${name}/-/${filename}`;
       if (url === tarball) {
+        assert.equal(settings.credentials, "omit");
+        archiveSignals.set(name, settings.signal);
         requests.push("archive");
         return new Response(name);
       }
@@ -269,10 +292,11 @@ function publication(t) {
       requests.push("metadata");
       const record = registry(pair)(name);
       record.versions[version].dist.tarball = tarball;
+      record.versions[version].dist.attestations = { url: "https://example.invalid/ignored" };
       return Response.json(record);
     },
   };
-  return { packages, pauses, audits, requests, options };
+  return { packages, pauses, audits, requests, probes, options };
 }
 
 test("release waits through partial listings and delayed archives before auditing each once", async (t) => {
@@ -293,6 +317,70 @@ test("release waits through partial listings and delayed archives before auditin
     audits,
     pair.map((pkg) => pkg.name),
   );
+});
+
+test("both npm archives can be visible while one canonical attestation is pending", async (t) => {
+  for (const delayed of attestations) {
+    const { packages, pauses, audits, requests, probes, options } = publication(t, (url, attempt) =>
+      url === delayed && !attempt ? 404 : 200,
+    );
+    await waitForPublication(packages, head, options);
+    assert.deepEqual(pauses, [30_000]);
+    assert.equal(requests.filter((kind) => kind === "archive").length, 4);
+    for (const url of attestations) assert.equal(probes.filter((p) => p.url === url).length, 2);
+    for (const probe of probes) assert.equal(probe.cancel.mock.callCount(), 1);
+    assert.deepEqual(
+      audits,
+      pair.map((pkg) => pkg.name),
+    );
+  }
+});
+
+test("an attestation 404 uses the same finite budget and never triggers an early audit", async (t) => {
+  const { packages, pauses, audits, probes, options } = publication(t, (url) =>
+    url === attestations[0] ? 404 : 200,
+  );
+  await assert.rejects(waitForPublication(packages, head, options), /not both visible/);
+  assert.deepEqual(pauses, Array(20).fill(30_000));
+  assert.equal(probes.length, 42);
+  assert.deepEqual(audits, []);
+});
+
+test("attestation errors other than a 404 stop publication immediately", async (t) => {
+  for (const status of [201, 403, 429, 500, 503, null]) {
+    const { packages, pauses, audits, options } = publication(t, (url) => {
+      if (url === attestations[0]) return 404;
+      if (!status) throw new Error("transport failed");
+      return status;
+    });
+    const expected = status ? new RegExp(`HTTP ${status}`, "u") : /transport failed/;
+    await assert.rejects(waitForPublication(packages, head, options), expected);
+    assert.deepEqual(pauses, []);
+    assert.deepEqual(audits, []);
+  }
+});
+
+test("after a delayed attestation the release still checks bytes, signatures and source", async (t) => {
+  for (const [kind, pkg, expected] of [
+    ["archive", pair[0], /Unexpected npm bytes/],
+    ["archive", pair[1], /Unexpected npm bytes/],
+    ["signature", pair[0], /signature failed/],
+    ["source", pair[1], /provenance/],
+  ]) {
+    const { packages, pauses, options } = publication(t, (_, attempt) => (attempt ? 200 : 404));
+    const serve = options.request;
+    options.request = (url, settings) =>
+      kind === "archive" && pauses.length && url.includes(`${pkg.name}/-/`)
+        ? new Response("different")
+        : serve(url, settings);
+    options.audit = (candidate) => {
+      if (candidate.name !== pkg.name) return verified(candidate);
+      if (kind === "signature") throw new Error("signature failed");
+      return verified(candidate, "other");
+    };
+    await assert.rejects(waitForPublication(packages, head, options), expected);
+    assert.deepEqual(pauses, [30_000]);
+  }
 });
 
 test("the publication wait has a finite read-only retry budget", async (t) => {
