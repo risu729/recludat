@@ -1,44 +1,19 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
-import { v1Email } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
-import { recipient, seal, unsealResponse } from "../workers/protection.mjs";
+import { seal } from "../workers/protection.mjs";
 import { AccountStore } from "../workers/state.mjs";
 import { stage, relay, pull, confirm } from "../workers/sync/session.mjs";
 import { activate as activateVault } from "../workers/vault/account.mjs";
 import { openSnapshot } from "../.build/bw_client.js";
 import { binding, connectionId, newTicket } from "../workers/ticket.mjs";
 import { fingerprint } from "../workers/wire.mjs";
-import { admitPreparedBitwardenAccount } from "pateat/packages/bitwarden/src/account";
-import { prepare, rawFixture, requireOk } from "./fixtures.mjs";
+import { database, masterPasswordHash, prelogin, setup } from "./registered.mjs";
 import { compare } from "./setup.mjs";
 
 const denied = { name: "Error", message: "unavailable" };
-const prelogin = { op: "prelogin", email: v1Email };
-const identity = "https://identity.bitwarden.com";
-const api = "https://api.bitwarden.com";
-const masterPasswordHash = randomBytes(32).toString("base64");
-
-// Exercise the production encrypted row and conditional SQL updates
-// against a fresh in-memory database, including interleaving operations.
-function database(t, role = "sync", capture) {
-  const db = new DatabaseSync(":memory:");
-  t.after(() => db.close());
-  const sql = {
-    exec(statement, ...args) {
-      const query = db.prepare(statement);
-      return query.columns().length
-        ? { one: () => query.get(...args) }
-        : { rowsWritten: query.run(...args).changes };
-    },
-  };
-  capture?.(sql);
-  return new AccountStore({ sql }, role, randomBytes(32).toString("base64url"));
-}
-
 test("Expiry clears a pending key and a delayed alarm cannot revoke a newer account", async (t) => {
   const store = database(t);
   const ticket = newTicket("cloud-us");
@@ -84,116 +59,6 @@ test("An owner can revoke unreadable state without ever opening its protected co
     assert.equal(retired.revoke(ticket.id), false);
   }
 });
-
-async function setup(t, name = "v1") {
-  const store = database(t);
-  const ticket = newTicket("cloud-us");
-  const { id } = ticket;
-  const publicKey = await store.begin(store.status().id, ticket);
-  const reply = await recipient();
-  const deviceIdentifier = crypto.randomUUID();
-  const claims = { client_id: "web", device: deviceIdentifier };
-  const raw = rawFixture(name);
-  raw.token.access_token = syntheticJwt(claims);
-  const prepared = prepare(raw);
-  prepared.binding.profile = { ...prepared.binding.profile, connectionId };
-  if (name === "v2") prepared.minimumSecurityVersion = 2;
-  const ciphertext = JSON.stringify(
-    requireOk(admitPreparedBitwardenAccount(prepared, prepared.binding.profile)),
-  );
-  const digest = await fingerprint(ciphertext);
-  const session = {
-    ...prepared.binding,
-    deviceIdentifier,
-    kdf: prepared.kdf,
-    minimumSecurityVersion: prepared.minimumSecurityVersion,
-    expiresAt: Date.now() + 600_000,
-    accessToken: raw.token.access_token,
-    refreshToken: raw.token.refresh_token,
-  };
-  const rotated = {
-    token_type: "Bearer",
-    access_token: syntheticJwt({ ...claims, iat: Math.floor(Date.now() / 1000) }),
-    refresh_token: "new-session",
-    expires_in: 3600,
-  };
-  const password = { ...prelogin, op: "password", masterPasswordHash, deviceIdentifier };
-  const sync = { op: "sync", accessToken: session.accessToken };
-  const packet = (index, request, replyKey = reply.publicKey) =>
-    seal(publicKey, "sync", binding(ticket, "relay-" + index), { replyKey, request });
-  const submit = async (index, request) => {
-    const payload = await packet(index, request);
-    const response = await relay(store, id, index, payload);
-    return unsealResponse(reply.privateKey, binding(ticket, "response-" + index), response);
-  };
-  const delivery = (content = { session, digest }) =>
-    seal(publicKey, "sync", binding(ticket, "stage"), content);
-  const calls = [];
-  const challenges = [];
-  store.fetch = async (url, init) => {
-    const { value, phase } = await store.load();
-    if (phase === "pending") assert.ok(value.busy && !value.privateKey);
-    if (url === identity + "/accounts/prelogin/password") {
-      calls.push("prelogin");
-      return Response.json({ kdf: 0, kdfIterations: 100_000 });
-    }
-    if (url === api + "/two-factor/send-email-login") {
-      calls.push("send-email");
-      return new Response(null, { status: 200 });
-    }
-    if (url === identity + "/connect/token") {
-      const form = new URLSearchParams(init.body);
-      if (form.get("grant_type") === "refresh_token") {
-        calls.push("refresh");
-        assert.ok(
-          value.rotating && !value.session && form.get("refresh_token") === session.refreshToken,
-        );
-        return Response.json(rotated);
-      }
-      calls.push("password");
-      assert.ok(form.get("deviceIdentifier") === deviceIdentifier);
-      assert.ok(form.get("password") === masterPasswordHash);
-      return challenges.length
-        ? Response.json(challenges.shift(), { status: 400 })
-        : Response.json(raw.token);
-    }
-    assert.ok(url === api + "/sync" && init.method === "GET");
-    if (phase === "active") {
-      assert.ok(value.readUntil > Date.now() && !value.ready);
-      assert.ok(init.headers.Authorization === "Bearer " + value.session.accessToken);
-    }
-    calls.push("sync");
-    return Response.json(raw.sync);
-  };
-  const authorize = async () => {
-    await submit(0, prelogin);
-    await submit(1, password);
-    await submit(2, sync);
-  };
-  const activate = async () => {
-    await authorize();
-    assert.equal(await stage(store, id, await delivery()), true);
-  };
-  return {
-    store,
-    ticket,
-    id,
-    calls,
-    challenges,
-    packet,
-    submit,
-    delivery,
-    authorize,
-    activate,
-    password,
-    sync,
-    session,
-    digest,
-    ciphertext,
-    raw,
-    rotated,
-  };
-}
 
 test("Sync consumes ordered sealed ceremonies and stages only the provider's bound V2 session", async (t) => {
   const {
@@ -440,12 +305,14 @@ test("A stale read claim can be replaced, but its late response cannot undo the 
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const stale = pull(store, id);
   await entered.promise;
+  const { sourceId } = (await store.load()).value;
   t.mock.timers.tick(45_001);
   store.fetch = fetch;
   assert.ok((await pull(store, id)) === ciphertext);
   release.resolve();
   await assert.rejects(stale, denied);
   assert.ok(await confirm(store, id, digest));
+  assert.equal(await confirm(store, id, digest, sourceId), false);
 });
 
 test("A provider edit between the owner's initial digest and Vault activation cannot be auto-approved", (t) =>
