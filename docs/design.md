@@ -179,12 +179,21 @@ of each request. Neither MCP may supply that identity or obtain a catalog.
   metadata check. Any disagreement under the same generation is an error.
   Change the comparison version or invalidate held catalogs when the
   projection changes without a corresponding change to provider data.
-- Request fields, current codes and assertions separately. Pull again,
+- Request fields, current codes and assertions separately, except for the
+  grouped usernames below. Pull again,
   refuse a changed selection and confirm before releasing a result.
   Discard a code that has left its time window. Re-select after a change.
-  A failed refresh never permits fallback to held data. The implementation
-  currently covers one registered connection. Multi-account choice and
-  the authenticated transport still need integration tests.
+- Pateat compares the usernames of up to 32 candidates for a page. The owner
+  asked on 2026-12-23 to make this faster while keeping every check. A group of
+  username requests shares two provider reads, one before and one after. Both
+  must find the same enrollment, snapshot and complete input digest, or no
+  username is released. Vault opens only the selected ciphers together. Each
+  request keeps its own ID and is validated as before. The group accepts no
+  other field, code or assertion.
+- A failed refresh never permits fallback to
+  held data. The implementation currently covers one registered connection.
+  Multi-account choice and the authenticated transport still need integration
+  tests.
 
 Each authorized Browser MCP session can use the ordinary Pateat flow. Pateat
 chooses the item. Browser MCP receives no raw vault result and adds no second

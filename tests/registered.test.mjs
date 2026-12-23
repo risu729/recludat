@@ -7,7 +7,7 @@ import { seal } from "../workers/protection.mjs";
 import { confirm, pull } from "../workers/sync/session.mjs";
 import { binding, connectionId } from "../workers/ticket.mjs";
 import { activate, readAccount } from "../workers/vault/account.mjs";
-import { exchangeManaged, scanManaged } from "../workers/vault/managed.mjs";
+import { exchangeManaged, scanManaged, usernamesManaged } from "../workers/vault/managed.mjs";
 import { catalogPages } from "../workers/vault/operations.mjs";
 import { repeatCipher } from "./fixtures.mjs";
 import { assertion, makeBackend, password, unavailable as blocked } from "./managed.mjs";
@@ -62,6 +62,7 @@ async function register(t, name, enrollment) {
     createClient({
       ...session,
       exchange: (raw, input) => exchangeManaged(deps, session, revision, raw, input),
+      exchangeUsernames: (raws) => usernamesManaged(deps, session, revision, raws),
     });
   const field = ({ catalog, revision }, slot = "login.password") =>
     selection(revision).field(catalog, catalog.items.at(-1).id, slot, slot === "login.totp-code");
@@ -97,6 +98,149 @@ test("A registered scan verifies once for three pages and rechecks a held revisi
     assert.ok(otp.validUntilMs > before);
     assert.deepEqual(opened, [129, 129, 1, 1]);
     assert.deepEqual(sync.calls, Array(5).fill("sync"));
+  }));
+
+const usernames = ({ selection }, { catalog, revision }, items = catalog.items) =>
+  selection(revision).usernames(
+    catalog,
+    items.map(({ id }) => id),
+  );
+
+test("Thirty-two usernames need two provider reads and open only the selected ciphers", (t) =>
+  compare("uri-totp", async ({ enrollment, local }) => {
+    const account = await register(t, "uri-totp", enrollment);
+    const { sync, scan, opened, selection } = account;
+    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 40).ciphers;
+    const first = await scan();
+    sync.calls.length = 0;
+    opened.length = 0;
+    // The caller's order holds, whatever the order in the account.
+    const items = first.catalog.items.slice(0, 32).reverse();
+    const answers = await usernames(account, first, items);
+    assert.deepEqual(
+      answers,
+      items.map(() => ({ kind: "text", value: local.items[0].login.username })),
+    );
+    assert.deepEqual(sync.calls, ["sync", "sync"]);
+    assert.deepEqual(opened, [32]);
+    const { items: all } = first.catalog;
+    const client = selection(first.revision);
+    for (const ids of [
+      [],
+      all.slice(0, 33).map(({ id }) => id),
+      [all[0].id, all[0].id],
+      [all[0].id, crypto.randomUUID()],
+    ])
+      await assert.rejects(client.usernames(first.catalog, ids), unavailable);
+  }));
+
+test("A group of usernames refuses every other request", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const { deps, session, sync, scan } = await register(t, "uri-totp", enrollment);
+    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 2).ciphers;
+    const { catalog, revision } = await scan();
+    sync.calls.length = 0;
+    const [one, two] = catalog.items;
+    const { snapshotId, keyGeneration } = catalog;
+    const request = (item, changes = {}, action = {}) => ({
+      v: 1,
+      id: crypto.randomUUID(),
+      connectionId,
+      userId: session.userId,
+      stamp: { snapshotId, keyGeneration },
+      action: { op: "field", item: item.id, slot: "login.username", code: false, ...action },
+      ...changes,
+    });
+    const good = request(one);
+    const ask = (requests, held = revision, caller = session) =>
+      usernamesManaged(
+        deps,
+        caller,
+        held,
+        requests.map((entry) => JSON.stringify(entry)),
+      );
+    for (const other of [
+      request(two, {}, { slot: "login.password" }),
+      request(two, {}, { slot: "custom.0" }),
+      request(two, {}, { slot: "login.totp-code", code: true }),
+      request(two, {}, { code: true }),
+      request(two, { action: { op: "catalog", offset: 0 }, stamp: null }),
+      request(two, { action: { op: "assertion", item: two.id, credential: "x" } }),
+      request(two, { id: good.id }),
+      request(two, { userId: crypto.randomUUID() }),
+      request(two, { connectionId: "other" }),
+      request(two, { stamp: { snapshotId: crypto.randomUUID(), keyGeneration } }),
+      request(two, { stamp: { snapshotId, keyGeneration: crypto.randomUUID() } }),
+      request(one),
+    ])
+      await assert.rejects(ask([good, other]), unavailable);
+    await assert.rejects(ask([good], null), unavailable);
+    await assert.rejects(
+      usernamesManaged(deps, session, revision, JSON.stringify(good)),
+      unavailable,
+    );
+    assert.equal(sync.calls.length, 0);
+    await assert.rejects(ask([good], { ...revision, content: "0".repeat(64) }), unavailable);
+    await assert.rejects(
+      ask([good], revision, { ...session, keyGeneration: crypto.randomUUID() }),
+      unavailable,
+    );
+    assert.equal((await ask([good, request(two)])).length, 2);
+    // Thirty-three valid requests, sent without the client's own limit.
+    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 33).ciphers;
+    const larger = await scan(revision);
+    const { snapshotId: next } = larger.revision;
+    const every = larger.catalog.items.map((entry) =>
+      request(entry, { stamp: { snapshotId: next, keyGeneration } }),
+    );
+    assert.equal(every.length, 33);
+    await assert.rejects(ask(every, larger.revision), unavailable);
+    assert.equal((await ask(every.slice(1), larger.revision)).length, 32);
+    // The account changes before the first read of a held selection.
+    sync.raw.sync.ciphers.pop();
+    await assert.rejects(ask(every.slice(1, 3), larger.revision), unavailable);
+  }));
+
+test("A change, outage or revocation before the second read withholds every username", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const account = await register(t, "uri-totp", enrollment);
+    const { deps, sync, scan } = account;
+    const original = repeatCipher(sync.raw.sync, 3).ciphers;
+    const { source, openSnapshot: open } = deps;
+    let live = 0;
+    const { fetch } = sync.store;
+    for (const late of [
+      // An item that the group does not contain.
+      () => sync.raw.sync.ciphers.pop(),
+      () => {
+        sync.store.fetch = async () => new Response(null, { status: 503 });
+      },
+      () => {
+        deps.source = { ...source, confirm: async () => false };
+      },
+      () => sync.store.revoke(sync.id),
+    ]) {
+      sync.raw.sync.ciphers = [...original];
+      sync.store.fetch = fetch;
+      deps.source = source;
+      deps.openSnapshot = open;
+      const first = await scan();
+      const items = first.catalog.items.slice(0, 2);
+      assert.equal((await usernames(account, first, items)).length, 2);
+      deps.openSnapshot = async (...args) => {
+        const provider = await open(...args);
+        const free = provider.free.bind(provider);
+        live++;
+        provider.free = () => {
+          live--;
+          free();
+        };
+        late();
+        return provider;
+      };
+      await assert.rejects(usernames(account, first, items), unavailable);
+      assert.equal(live, 0);
+    }
   }));
 
 test("A managed session cannot cross users, connections, enrollment generations or revision contents", (t) =>

@@ -13,6 +13,7 @@ import {
   parseRequest,
   validateRecord,
 } from "./operations.mjs";
+import { readField } from "../provider.mjs";
 
 async function prepare({ store, source, openSnapshot }, session, previous, catalog) {
   const account = structuredClone(session);
@@ -131,6 +132,75 @@ export async function exchangeManaged(deps, session, previous, raw, assertion) {
     check(unchanged);
     return await exchange(control, deps.openSnapshot, raw, assertion);
   } catch {
+    throw new Error("unavailable");
+  }
+}
+
+const username = "login.username";
+const maxUsernames = 32;
+
+// Admit only usernames of distinct items, each with its own request ID.
+// No other field, code or assertion can use this path.
+function usernameRequests(raws, session, previous) {
+  check(Array.isArray(raws) && raws.length > 0 && raws.length <= maxUsernames);
+  const requests = raws.map((raw) => parseRequest(raw).request);
+  for (const { connectionId: connection, userId, stamp, action } of requests) {
+    check(connection === session.connectionId && userId === session.userId);
+    sameStamp(stamp, previous);
+    check(action.op === "field" && action.slot === username && !action.code);
+  }
+  for (const ids of [requests.map(({ id }) => id), requests.map(({ action }) => action.item)])
+    check(new Set(ids).size === ids.length);
+  return requests;
+}
+
+// Pateat compares the usernames of the candidates for one page. Two provider
+// reads bracket the whole group. The second must find the same generation and
+// content, or no username is released.
+export async function usernamesManaged(deps, session, previous, raws) {
+  const replies = [];
+  try {
+    check(previous !== null);
+    const requests = usernameRequests(raws, session, previous);
+    const fresh = async () => {
+      const { control, record, stamp, unchanged, revision } = await prepare(
+        deps,
+        session,
+        previous,
+        false,
+      );
+      check(unchanged);
+      check((await control.confirm(connectionId, stamp, record.digest)) === true);
+      return { record, stamp, revision };
+    };
+    const { record, stamp, revision } = await fresh();
+    const selection = { op: "fields", items: requests.map(({ action }) => action.item) };
+    const { provider } = await openVerified(
+      deps.openSnapshot,
+      record,
+      record.ciphertext,
+      selection,
+    );
+    try {
+      check(provider.securityVersion === record.enrollment.metadata.securityVersion);
+      let size = 0;
+      for (const request of requests) {
+        const { item } = request.action;
+        const result = await readField(provider, item, username, false, Date.now());
+        check(result.kind === "text");
+        const reply = encodeReply(request, stamp, result);
+        size += new TextEncoder().encode(reply).byteLength;
+        check(size <= 2 * 1024 * 1024);
+        replies.push(reply);
+      }
+    } finally {
+      provider.close();
+    }
+    const end = await fresh();
+    check(end.revision.content === revision.content);
+    return replies;
+  } catch {
+    replies.length = 0;
     throw new Error("unavailable");
   }
 }
