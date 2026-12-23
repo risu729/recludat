@@ -79,6 +79,10 @@ function ready(bindings, expected) {
   return names.length === expected.length && expected.every((name) => names.includes(name));
 }
 
+export function empty(current) {
+  return Array.isArray(current?.deployments) && current.deployments.length === 0;
+}
+
 export async function checkDeployment(account, token, request = fetch, released, through = "mcp") {
   if (
     typeof account !== "string" ||
@@ -120,6 +124,9 @@ export async function checkDeployment(account, token, request = fetch, released,
     if (domain.enabled !== false || domain.previews_enabled !== false) {
       throw new Error("Unverified development or preview URL settings for " + worker);
     }
+    const current = await read("/deployments?per_page=1");
+    // Until its first release the MCP Worker answers nothing and has no settings to check.
+    if (worker === "mcp" && released === undefined && empty(current)) return;
     const latest = await read("/versions?per_page=1");
     const id = Array.isArray(latest.items) ? latest.items[0]?.id : undefined;
     if (typeof id !== "string" || !uuid.test(id)) {
@@ -135,7 +142,6 @@ export async function checkDeployment(account, token, request = fetch, released,
     if (version.id !== id || !matches) {
       throw new Error("Unverified Worker configuration for " + worker);
     }
-    const current = await read("/deployments?per_page=1");
     const deployment = Array.isArray(current.deployments) ? current.deployments[0] : undefined;
     const versions = deployment?.versions;
     if (

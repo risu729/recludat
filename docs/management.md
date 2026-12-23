@@ -146,24 +146,26 @@ provider objects away from the management service binding.
    deployment IDs with the release outputs so far. The API can omit service
    properties. The build tests check the declared properties separately.
    Metadata cannot establish key strength or exclude concurrent writes.
-3. Verify the two Access applications and deploy MCP only after the
-   management and enrollment entrypoints exist. Bind `MCP_HOST`,
-   `ACCESS_ISSUER`, `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` and `OWNER_SUBJECT`
-   as retained Worker secrets. The issuer is the HTTPS team origin without
-   a trailing slash. The host has no scheme or path. Keep development and
-   preview URLs off. Attach only the exact protected custom domain.
-   Limit the production token to Individual Workers Editor on these three
-   existing Workers. Manage the domain separately. An empty Worker has no
-   secrets to inherit, so the
+3. Verify the two Access applications and deploy MCP only after the management
+   and enrollment entrypoints exist. Bind `MCP_HOST`, `ACCESS_ISSUER`,
+   `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` and `OWNER_SUBJECT` as retained Worker
+   secrets. The issuer is the HTTPS team origin without a trailing slash. The
+   host has no scheme or path. Keep development and preview URLs off. Attach
+   only the exact protected custom domain. Limit the production token to
+   Individual Workers Editor on these three existing Workers. Manage the domain
+   separately. An empty Worker has no secrets to inherit, so the
    [first release](../scripts/first-release.mjs) passes the five settings to
    `cf deploy` in a temporary file. It reads them from secrets of the GitHub
-   `production` environment with the same names. Once the Worker has a version
-   the step does nothing, and later versions inherit the settings. Then remove
-   the step and the five GitHub secrets. Keep the values out of the workflow
-   file, the repository and logs. Every check requires the assets binding, the
-   three service bindings and the five settings at full traffic.
-   Check Access, static asset routing, distinct audiences and the custom domain
-   separately. Avoid concurrent changes to configuration or versions.
+   `production` environment with the same names. The check before the first
+   upload accepts an MCP Worker that was never deployed. This step runs after
+   Vault and Sync are verified. Once the MCP Worker is deployed it does nothing,
+   and later versions inherit the settings. Then remove the step, the exception
+   in the check and the five GitHub secrets. Keep the values out of the workflow
+   file, the repository and logs. Every check of a deployed MCP Worker requires
+   the assets binding, the three service bindings and the five settings at full
+   traffic. Check Access, static asset routing, distinct audiences and the
+   custom domain separately. Avoid concurrent changes to configuration or
+   versions.
 4. Verify unauthenticated denial, owner access and rejection of each
    audience on the other path. Check both cookies together, direct asset
    requests and aliases. Register only `/mcp` in the Portal. Confirm the
