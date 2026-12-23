@@ -138,14 +138,14 @@ provider objects away from the management service binding.
    declarations. They
    [inherit bindings by name](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/#inherit-bindings)
    from the newest upload. Before the first upload of any release,
-   [check both Workers](../scripts/deployment.mjs) for the expected secret names
-   and types, service destinations, production entrypoints, SQLite declarations
-   and disabled development and preview URLs. Require the newest upload to serve
-   all traffic. Check Vault again before releasing Sync. Check both before MCP.
-   After each deployment compare the active version and deployment IDs with the
-   release outputs so far. The API can omit service properties. The build tests
-   check the declared properties separately. Metadata cannot establish key
-   strength or exclude concurrent writes.
+   [check all three Workers](../scripts/deployment.mjs) for the expected secret
+   names and types, service destinations, production entrypoints, SQLite
+   declarations and disabled development and preview URLs. Require the newest
+   upload to serve all traffic. Check Vault again before releasing Sync. Check
+   both before MCP. After each deployment compare the active version and
+   deployment IDs with the release outputs so far. The API can omit service
+   properties. The build tests check the declared properties separately.
+   Metadata cannot establish key strength or exclude concurrent writes.
 3. Verify the two Access applications and deploy MCP only after the
    management and enrollment entrypoints exist. Bind `MCP_HOST`,
    `ACCESS_ISSUER`, `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` and `OWNER_SUBJECT`
