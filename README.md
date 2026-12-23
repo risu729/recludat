@@ -99,8 +99,9 @@ without a shared tool cache, checks all three Workers and deploys Vault,
 Sync and MCP in that order. It verifies the release IDs, bindings and
 active traffic after each stage.
 Prepare the [protected deployment](docs/management.md#deployment-and-recovery)
-before enabling the release. Production uploads require secret bindings already
-installed on each Worker. The shared action verifies each version at full
+before enabling the release. Vault and Sync need their secret bindings
+installed beforehand. The first MCP release installs its own from the
+production environment. The shared action verifies each version at full
 traffic and leaves hostnames and triggers unchanged. Preserve compatibility
 between adjacent versions. Verify each deployment after an interrupted
 release.

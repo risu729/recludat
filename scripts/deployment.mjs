@@ -1,8 +1,15 @@
 // No dependencies, custom API endpoints or raw API diagnostics in the token-bearing step.
+export const settings = [
+  "MCP_HOST",
+  "ACCESS_ISSUER",
+  "ACCESS_AUDIENCE",
+  "ENROLL_AUDIENCE",
+  "OWNER_SUBJECT",
+];
 const contract = {
   vault: ["PROTECTION_KEY"],
   sync: ["PROTECTION_KEY"],
-  mcp: ["MCP_HOST", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE", "OWNER_SUBJECT"],
+  mcp: settings,
 };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
@@ -55,11 +62,6 @@ function managementShape(version) {
     service("OWNER_VAULT", "recludat-vault", "Enrollment", "recludat-owner", "enroll-v1") &&
     service("MANAGEMENT", "recludat-vault", "Management", "recludat-mcp", "read-v1")
   );
-}
-
-// The first release starts from a version that answers nothing and holds only the settings.
-function onlySettings(version) {
-  return ready(version?.bindings, contract.mcp) && version.bindings.length === contract.mcp.length;
 }
 
 function ready(bindings, expected) {
@@ -129,9 +131,7 @@ export async function checkDeployment(account, token, request = fetch, released,
     }
     const version = await read("/versions/latest", "workers");
     const matches =
-      worker === "mcp"
-        ? managementShape(version) || (released === undefined && onlySettings(version))
-        : privateShape(worker, version, true);
+      worker === "mcp" ? managementShape(version) : privateShape(worker, version, true);
     if (version.id !== id || !matches) {
       throw new Error("Unverified Worker configuration for " + worker);
     }

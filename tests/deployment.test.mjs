@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import test from "node:test";
 import { checkDeployment } from "../scripts/deployment.mjs";
+import { firstRelease } from "../scripts/first-release.mjs";
 
 const account = "a".repeat(32);
 const id = "12345678-1234-1234-1234-123456789abc";
@@ -234,24 +236,53 @@ test("Only the management binding reaches the read service and only owner bindin
   }
 });
 
-test("Only the check before a release accepts an MCP version that holds just its settings", async () => {
-  const release = { version: id, deployment: deployment.id };
-  const released = { vault: release, sync: release, mcp: release };
-  const initial = (bindings) =>
-    fixture(({ result }, path) => {
-      if (path === "/versions/latest") result.bindings = bindings;
-      if (path === "/versions/" + id) result.resources.bindings = bindings;
-    }, "mcp").request;
-  const settings = mcp.map(secret);
-  await checkDeployment(account, "synthetic", initial(settings));
+test("The first release installs the settings only into an MCP Worker without a version", async () => {
+  const values = Object.fromEntries(mcp.map((name) => [name, "synthetic $" + name]));
+  const env = { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: "synthetic", ...values };
+  const api = (versions, deployments) => async (url, options) => {
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.Authorization, "Bearer synthetic");
+    const path = url.split("/workers/scripts/recludat-mcp")[1];
+    const result =
+      path === "/versions?per_page=1"
+        ? { items: versions }
+        : path === "/deployments?per_page=1"
+          ? { deployments }
+          : assert.fail(path);
+    return Response.json({ success: true, result });
+  };
+  let file;
+  const deploy = (path) => {
+    file = path;
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), values);
+  };
+  assert.equal(await firstRelease(env, api([], []), deploy), true);
+  assert.equal(existsSync(file), false);
   await assert.rejects(
-    checkDeployment(account, "synthetic", initial(settings), released),
-    /configuration for mcp/u,
+    firstRelease(env, api([], []), (path) => {
+      file = path;
+      throw new Error("failed");
+    }),
+    /failed/u,
   );
+  assert.equal(existsSync(file), false);
+
+  const never = () => assert.fail("must not deploy");
+  assert.equal(await firstRelease(env, api([{ id }], [deployment]), never), false);
+  assert.equal(await firstRelease(env, api([{ id }], []), never), false);
+  await assert.rejects(firstRelease(env, api([], [deployment]), never), /Unexpected deployment/u);
+  await assert.rejects(firstRelease(env, api(undefined, []), never), /Unexpected/u);
+  for (const value of [undefined, "", " ", "value\n"])
+    await assert.rejects(firstRelease({ ...env, OWNER_SUBJECT: value }, api([], []), never), {
+      message: "Set these production environment secrets first: OWNER_SUBJECT",
+    });
   await assert.rejects(
-    checkDeployment(account, "synthetic", initial([...settings, managementBindings()[0]])),
-    /configuration for mcp/u,
+    firstRelease(env, async () => new Response("private details", { status: 403 }), never),
+    { message: "Unavailable deployment metadata for mcp" },
   );
+  await assert.rejects(firstRelease({ ...env, CLOUDFLARE_API_TOKEN: "" }, never, never));
 });
 
 test("MCP requires all five inherited settings with the expected types", async () => {

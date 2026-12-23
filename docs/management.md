@@ -153,13 +153,15 @@ provider objects away from the management service binding.
    a trailing slash. The host has no scheme or path. Keep development and
    preview URLs off. Attach only the exact protected custom domain.
    Limit the production token to Individual Workers Editor on these three
-   existing Workers. Manage the domain separately. The workflow only uploads and
-   activates versions, and an empty Worker has no secrets to inherit. Install
-   the first version once, outside the workflow. It answers every request with
-   404 and holds only the five settings as `secret_text`. Keep their values out
-   of the workflow, the repository and logs. The check before a release accepts
-   that version or a complete one. After the release, require the assets
-   binding, the three service bindings and the five settings at full traffic.
+   existing Workers. Manage the domain separately. An empty Worker has no
+   secrets to inherit, so the
+   [first release](../scripts/first-release.mjs) passes the five settings to
+   `cf deploy` in a temporary file. It reads them from secrets of the GitHub
+   `production` environment with the same names. Once the Worker has a version
+   the step does nothing, and later versions inherit the settings. Then remove
+   the step and the five GitHub secrets. Keep the values out of the workflow
+   file, the repository and logs. Every check requires the assets binding, the
+   three service bindings and the five settings at full traffic.
    Check Access, static asset routing, distinct audiences and the custom domain
    separately. Avoid concurrent changes to configuration or versions.
 4. Verify unauthenticated denial, owner access and rejection of each
