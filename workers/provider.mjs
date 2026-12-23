@@ -72,6 +72,10 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
     } else if (["field", "assertion", "item"].includes(selection.op)) {
       ciphers = ciphers.filter((cipher) => cipher.id === selection.item);
       if (ciphers.length !== 1) throw new Error("unavailable");
+    } else if (selection.op === "fields") {
+      const wanted = new Set(selection.items);
+      ciphers = ciphers.filter((cipher) => wanted.has(cipher.id));
+      if (ciphers.length !== selection.items.length) throw new Error("unavailable");
     } else throw new Error("unavailable");
   }
   const args = {

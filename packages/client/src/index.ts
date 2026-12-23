@@ -29,6 +29,13 @@ export type Exchange = (
   signal?: AbortSignal,
 ) => Promise<string | null>;
 
+/** Answers requests for the usernames of up to 32 items, in order, after one shared
+ * freshness check. `null` when any of them is unavailable. */
+export type ExchangeUsernames = (
+  requests: readonly string[],
+  signal?: AbortSignal,
+) => Promise<readonly string[] | null>;
+
 function unavailable(): never {
   throw new Error("unavailable");
 }
@@ -37,8 +44,18 @@ function guard(signal?: AbortSignal): void {
   if (signal?.aborted) unavailable();
 }
 
-export function createClient({ connectionId, userId, exchange }: Account & { exchange: Exchange }) {
+export function createClient({
+  connectionId,
+  userId,
+  exchange,
+  exchangeUsernames,
+}: Account & { exchange: Exchange; exchangeUsernames?: ExchangeUsernames }) {
   const account = { connectionId, userId };
+  function encode(stamp: Stamp | null, action: object): string {
+    const request = JSON.stringify({ v: 1, id: crypto.randomUUID(), ...account, stamp, action });
+    if (request.length > 8192) unavailable();
+    return request;
+  }
   async function query(
     stamp: Stamp | null,
     action: object,
@@ -48,8 +65,7 @@ export function createClient({ connectionId, userId, exchange }: Account & { exc
   ) {
     try {
       guard(signal);
-      const request = JSON.stringify({ v: 1, id: crypto.randomUUID(), ...account, stamp, action });
-      if (request.length > 8192) unavailable();
+      const request = encode(stamp, action);
       const result = await exchange(request, assertion, signal);
       guard(signal);
       if (typeof result !== "string" || result.length > 2 * 1024 * 1024) unavailable();
@@ -108,6 +124,35 @@ export function createClient({ connectionId, userId, exchange }: Account & { exc
         signal,
       );
       return answer.result;
+    },
+    /** The usernames of distinct items, all read in one freshness check or none. */
+    async usernames(
+      snapshot: Snapshot,
+      items: readonly string[],
+      signal?: AbortSignal,
+    ): Promise<unknown[]> {
+      const stamp = stampOf(snapshot);
+      try {
+        guard(signal);
+        if (!exchangeUsernames || items.length === 0 || items.length > 32) unavailable();
+        const requests = items.map((item) =>
+          encode(stamp, { op: "field", item, slot: "login.username", code: false }),
+        );
+        const replies = await exchangeUsernames(requests, signal);
+        guard(signal);
+        if (!Array.isArray(replies) || replies.length !== requests.length) unavailable();
+        let size = 0;
+        return requests.map((request, index) => {
+          const reply: unknown = replies[index];
+          if (typeof reply !== "string") unavailable();
+          size += reply.length;
+          if (size > 2 * 1024 * 1024) unavailable();
+          acceptReply(request, reply);
+          return (JSON.parse(reply) as { result: unknown }).result;
+        });
+      } catch {
+        return unavailable();
+      }
     },
     async assertion<T extends { credentialId: string }>(
       snapshot: Snapshot,

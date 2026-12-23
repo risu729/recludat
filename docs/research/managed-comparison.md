@@ -3,9 +3,10 @@
 December 21, 2026 UTC. In a synthetic comparison of 32 eligible logins,
 reusing the managed catalog removed all 192 additional metadata pages.
 It still took 96 mock provider syncs. Grouping the same authorized
-username reads in a single comparison took two syncs. The batch exists
-only in this experiment. The [current design](../design.md#managed-pateat)
-still requires a separate fresh request for each field.
+username reads in a single comparison took two syncs. This record covers only
+the experiment. On December 23 the grouped read with one selected open became
+[a private operation](../design.md#managed-pateat). Other fields still need a
+separate fresh request each.
 
 ## What was counted
 
