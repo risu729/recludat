@@ -177,7 +177,7 @@ jobs:
           ACCESS_AUDIENCE: ${{ secrets.ACCESS_AUDIENCE }}
           ENROLL_AUDIENCE: ${{ secrets.ENROLL_AUDIENCE }}
           OWNER_SUBJECT: ${{ secrets.OWNER_SUBJECT }}
-        run: mise exec -- node scripts/first-release.mjs
+        run: mise exec -- node scripts/install-settings.mjs
       - name: Deploy the MCP Worker
         id: mcp
         if: ${{ steps.current.outputs.release == 'true' }}

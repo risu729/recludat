@@ -69,10 +69,3 @@ function run(file) {
   );
   if (result.error || result.status !== 0) throw new Error("The first MCP release failed");
 }
-
-if (process.argv[1] === fileURLToPath(import.meta.url))
-  console.log(
-    (await firstRelease(process.env))
-      ? "Published the MCP Worker with its settings."
-      : "The MCP Worker is already deployed. Nothing to install.",
-  );
