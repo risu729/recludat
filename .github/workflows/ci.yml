@@ -71,7 +71,7 @@ jobs:
       security-events: write  # Publish CodeQL results.
     uses: $/.github/workflows/codeql.yml
   deploy:
-    name: Deploy private Workers
+    name: Deploy Workers
     # Every main push or manual run whose checks pass deploys that commit.
     needs:
       - checks
@@ -117,7 +117,7 @@ jobs:
               >> "${GITHUB_STEP_SUMMARY}"
           fi
       # Sync uses a named entrypoint on Vault. Publish Vault first.
-      - name: Verify both private Workers before uploading a version
+      - name: Verify all three Workers before uploading a version
         if: ${{ steps.current.outputs.release == 'true' }}
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -155,6 +155,28 @@ jobs:
           production-strategy: versions
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify both private Workers before updating MCP
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
+          VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
+          SYNC_VERSION: ${{ steps.sync.outputs.version-id }}
+          SYNC_DEPLOYMENT: ${{ steps.sync.outputs.deployment-id }}
+        run: node scripts/check-deployment.mjs sync
+      - name: Deploy the MCP Worker
+        id: mcp
+        if: ${{ steps.current.outputs.release == 'true' }}
+        uses: risu729/wrangler-deploy-action@v4.2.0
+        with:
+          mode: production
+          working-directory: workers/mcp
+          worker: recludat-mcp
+          build-mode: production
+          production-strategy: versions
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       - name: Verify subdomains, bindings and active versions after release
         if: ${{ steps.current.outputs.release == 'true' }}
         env:
@@ -164,6 +186,8 @@ jobs:
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
           SYNC_VERSION: ${{ steps.sync.outputs.version-id }}
           SYNC_DEPLOYMENT: ${{ steps.sync.outputs.deployment-id }}
+          MCP_VERSION: ${{ steps.mcp.outputs.version-id }}
+          MCP_DEPLOYMENT: ${{ steps.mcp.outputs.deployment-id }}
         run: node scripts/check-deployment.mjs verify
       - name: Record the deployed commit
         if: ${{ steps.current.outputs.release == 'true' }}
@@ -174,7 +198,7 @@ jobs:
             printf 'Run: %s/%s/actions/runs/%s\n\n' \
               "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" \
               "${GITHUB_RUN_ID}"
-            printf 'Verified both Workers at 100%% traffic.\n'
+            printf 'Verified Vault, Sync and MCP at 100%% traffic.\n'
           } >> "${GITHUB_STEP_SUMMARY}"
   actions-timeline:
     name: Generate Actions Timeline

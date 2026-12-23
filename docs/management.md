@@ -130,33 +130,50 @@ provider objects away from the management service binding.
    previews and development subdomains for both. In an existing installation
    Vault can reference Sync's named `Refresh` entrypoint before upgrading
    Sync. A new installation needs those named targets in place first.
-2. Provision **different** random 32-byte base64url `PROTECTION_KEY` secrets
-   for Sync and Vault. See the [initial setup record](#initial-private-keys).
-   Never include their values in configuration, build inputs,
-   tests, plans, repository secrets used for deployment or logs. A deploy
-   credential able to change both Workers remains a highly trusted principal.
-   Keep both `bindings.secret()` declarations. They
+2. Provision **different** random 32-byte base64url `PROTECTION_KEY` secrets for
+   Sync and Vault. See the [initial setup record](#initial-private-keys). Never
+   include their values in configuration, build inputs, tests, plans, repository
+   secrets used for deployment or logs. A deploy credential able to change both
+   Workers remains a highly trusted principal. Keep both `bindings.secret()`
+   declarations. They
    [inherit bindings by name](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/#inherit-bindings)
    from the newest upload. Before the first upload of any release,
-   [check both Workers](../scripts/deployment.mjs) for the expected
-   secret names and types, service destinations, production entrypoints,
-   SQLite declarations and disabled development and preview URLs. Require
-   the newest upload to serve all traffic. Check Vault again before releasing
-   Sync. Check both afterwards against the exact deployment and version IDs
-   from the release steps. The API can omit service properties. The build
-   tests check the declared properties separately. Metadata cannot establish
-   key strength or exclude concurrent writes.
+   [check both Workers](../scripts/deployment.mjs) for the expected secret names
+   and types, service destinations, production entrypoints, SQLite declarations
+   and disabled development and preview URLs. Require the newest upload to serve
+   all traffic. Check Vault again before releasing Sync. Check both before MCP.
+   After each deployment compare the active version and deployment IDs with the
+   release outputs so far. The API can omit service properties. The build tests
+   check the declared properties separately. Metadata cannot establish key
+   strength or exclude concurrent writes.
 3. Verify the two Access applications and deploy MCP only after the
    management and enrollment entrypoints exist. Bind `MCP_HOST`,
    `ACCESS_ISSUER`, `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` and `OWNER_SUBJECT`
    as retained Worker secrets. The issuer is the HTTPS team origin without
    a trailing slash. The host has no scheme or path. Keep development and
    preview URLs off. Attach only the exact protected custom domain.
+   Limit the production token to Individual Workers Editor on these three
+   existing Workers. Manage the domain separately. The workflow only uploads and
+   activates versions, and an empty Worker has no secrets to inherit. Install
+   the first version once, outside the workflow. It answers every request with
+   404 and holds only the five settings as `secret_text`. Keep their values out
+   of the workflow, the repository and logs. The check before a release accepts
+   that version or a complete one. After the release, require the assets
+   binding, the three service bindings and the five settings at full traffic.
+   Check Access, static asset routing, distinct audiences and the custom domain
+   separately. Avoid concurrent changes to configuration or versions.
 4. Verify unauthenticated denial, owner access and rejection of each
    audience on the other path. Check both cookies together, direct asset
    requests and aliases. Register only `/mcp` in the Portal. Confirm the
    upstream OAuth grant, three read-only tools, downstream tool refresh
    and synthetic calls before any owner registration.
+   With no account connected, expect valid tool calls to return a generic
+   error. Check the empty state separately on the owner page. This tests
+   routing and denial. The [isolated test](../tests/owner-connection.test.mjs)
+   exercises successful reads with a synthetic account. Before connecting
+   real data, review the Portal's inspection of tool inputs and results,
+   any log forwarding and the retention policies of each connected client.
+   Any client sharing the grant can explicitly request current TOTP codes.
 5. Test failed refresh, interruption, restart and revocation. Do not restore
    a database, version or credential backup into an active deployment.
    [Point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api)
