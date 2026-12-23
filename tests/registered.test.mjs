@@ -186,6 +186,19 @@ test("A group of usernames refuses every other request", (t) =>
       unavailable,
     );
     assert.equal((await ask([good, request(two)])).length, 2);
+    // Thirty-three valid requests, sent without the client's own limit.
+    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 33).ciphers;
+    const larger = await scan(revision);
+    const { snapshotId: next } = larger.revision;
+    const every = larger.catalog.items.map((entry) =>
+      request(entry, { stamp: { snapshotId: next, keyGeneration } }),
+    );
+    assert.equal(every.length, 33);
+    await assert.rejects(ask(every, larger.revision), unavailable);
+    assert.equal((await ask(every.slice(1), larger.revision)).length, 32);
+    // The account changes before the first read of a held selection.
+    sync.raw.sync.ciphers.pop();
+    await assert.rejects(ask(every.slice(1, 3), larger.revision), unavailable);
   }));
 
 test("A change, outage or revocation before the second read withholds every username", (t) =>
@@ -194,6 +207,7 @@ test("A change, outage or revocation before the second read withholds every user
     const { deps, sync, scan } = account;
     const original = repeatCipher(sync.raw.sync, 3).ciphers;
     const { source, openSnapshot: open } = deps;
+    let live = 0;
     const { fetch } = sync.store;
     for (const late of [
       // An item that the group does not contain.
@@ -215,10 +229,17 @@ test("A change, outage or revocation before the second read withholds every user
       assert.equal((await usernames(account, first, items)).length, 2);
       deps.openSnapshot = async (...args) => {
         const provider = await open(...args);
+        const free = provider.free.bind(provider);
+        live++;
+        provider.free = () => {
+          live--;
+          free();
+        };
         late();
         return provider;
       };
       await assert.rejects(usernames(account, first, items), unavailable);
+      assert.equal(live, 0);
     }
   }));
 
