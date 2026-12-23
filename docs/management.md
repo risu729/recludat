@@ -159,10 +159,11 @@ provider objects away from the management service binding.
    `production` environment with the same names. The check before the first
    upload accepts an MCP Worker that was never deployed. This step runs after
    Vault and Sync are verified. Once the MCP Worker is deployed it does nothing,
-   and later versions inherit the settings. Then remove the step, the exception
-   in the check and the five GitHub secrets. Keep the values out of the workflow
-   file, the repository and logs. Every check of a deployed MCP Worker requires
-   the assets binding, the three service bindings and the five settings at full
+   and later versions inherit the settings. The five secrets are declared in the
+   owner's infrastructure repository. They identify the host, the applications
+   and the owner, and grant no access. Keep the values out of the workflow file,
+   the repository and logs. Every check of a deployed MCP Worker requires the
+   assets binding, the three service bindings and the five settings at full
    traffic. Check Access, static asset routing, distinct audiences and the
    custom domain separately. Avoid concurrent changes to configuration or
    versions.
