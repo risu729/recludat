@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:https";
+import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright";
 import { Miniflare, Log, LogLevel } from "miniflare";
@@ -11,12 +12,14 @@ import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { accountUserId, syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
+import { createClient, initSync } from "../packages/client/src/index.ts";
 import { output, text, service, fixture } from "./runtime.mjs";
 import { mcpFixture } from "./vaultwarden-mcp.mjs";
 import { rawFixture } from "./fixtures.mjs";
 import { owner } from "../workers/mcp/enroll.mjs";
 import { serve } from "../workers/mcp/server.mjs";
 
+initSync({ module: new WebAssembly.Module(readFileSync(".build/credential_client_bg.wasm")) });
 const host = "owner.example.test";
 const origin = "https://" + host;
 const conf = {
@@ -134,6 +137,28 @@ function protectedKey() {
   return text(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url"));
 }
 
+// The proxy returned by getBindings blocks this thread, which also has to
+// answer the provider's requests. Call the host's binding inside workerd.
+const relayHost = `export default {
+  async fetch(request, env) {
+    const [binding, method, ...args] = await request.json();
+    return Response.json(await env[binding][method](...args));
+  },
+};`;
+async function hostOf(mf, name = "HOST") {
+  const worker = await mf.getWorker("tester");
+  const call = async (...message) => {
+    const body = JSON.stringify([name, ...message]);
+    const response = await worker.fetch("https://unit.invalid/", { method: "POST", body });
+    return await response.json();
+  };
+  return {
+    session: () => call("session"),
+    request: (session, body) => call("request", session, body),
+    end: (launchId) => call("end", launchId),
+  };
+}
+
 const identity = "https://identity.bitwarden.eu";
 const api = "https://api.bitwarden.eu";
 function cloud(base, records) {
@@ -218,11 +243,20 @@ function cloud(base, records) {
       ),
       output("vault", { PROTECTION_KEY: protectedKey() }),
       output("sync", { PROTECTION_KEY: protectedKey() }, "recludat-sync", runtime(provider)),
-      fixture("tester", "export default {fetch(){return new Response(null,{status:404})}}", {
+      fixture("tester", relayHost, {
         GUEST: service("recludat-sync", "Enrollment"),
         SNOOP: service("recludat-vault", "Enrollment"),
         SOURCE: service("recludat-sync", "Refresh"),
         PATEAT: service("recludat-vault", "Pateat"),
+        HOST: {
+          ...service("recludat-vault", "PateatHost"),
+          props: { consumer: "lustret", scope: "pateat-v1" },
+        },
+        HOST_NO_PROPS: service("recludat-vault", "PateatHost"),
+        HOST_OTHER: {
+          ...service("recludat-vault", "PateatHost"),
+          props: { consumer: "recludat-mcp", scope: "read-v1" },
+        },
       }),
     ],
   });
@@ -252,6 +286,19 @@ function cloud(base, records) {
       changed = next;
     },
   };
+}
+
+// Send every message of one scan through the binding.
+async function scanThrough(binding, session) {
+  const { launchId: _, ...account } = session;
+  const { scan } = await binding.request(session, { op: "scan", previous: null });
+  const catalog = await createClient({
+    connectionId: "primary",
+    ...account,
+    exchange: async (raw) => (await binding.request(session, { op: "page", scan, raw })).reply,
+  }).catalog();
+  const { revision } = await binding.request(session, { op: "finish", scan });
+  return { catalog, revision };
 }
 
 async function withOwner(check, records, revision) {
@@ -342,6 +389,7 @@ async function withOwner(check, records, revision) {
     assert.equal(await tester.GUEST.status(), null);
     assert.equal(await tester.SNOOP.status(), null);
     assert.equal(await tester.SOURCE.pull(crypto.randomUUID()), null);
+    assert.equal(await tester.HOST.session(), null);
     assert.equal((await mf.dispatchFetch(base + "/enroll/provider.wasm")).status, 401);
     assert.equal((await mf.dispatchFetch(base + "/enroll/index.html")).status, 404);
     for (const [path, grant] of [
@@ -432,11 +480,12 @@ async function withOwner(check, records, revision) {
     });
     assert.equal(await tester.PATEAT.exchange(catalog), null);
     assert.deepEqual(ops, ["prelogin", "password", "password", "sync", "sync"]);
-    await check({ client, ops, search, change });
+    await check({ client, ops, search, change, tester, mf });
     await page.click("#revoke");
     await page.click("#confirm");
     await checkUi("#reconnect");
     await restart(true);
+    assert.equal(await tester.HOST.session(), null);
     const count = ops.length;
     assert.equal((await submit(saved)).status, 409);
     assert.equal((await search()).isError, true);
@@ -505,6 +554,30 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
     assert.equal((await search()).isError, true);
     change(false);
     assert.ok(!(await search()).isError);
+  }));
+
+test("Only the browser host's binding serves a managed launch", () =>
+  withOwner(async ({ tester, mf }) => {
+    const browserHost = await hostOf(mf);
+    const { region, ...pinned } = await browserHost.session();
+    assert.equal(region, "eu");
+    assert.equal(pinned.userId, accountUserId);
+    const session = { launchId: crypto.randomUUID(), ...pinned };
+    const start = { op: "scan", previous: null };
+    for (const name of ["HOST_NO_PROPS", "HOST_OTHER"]) {
+      const binding = await hostOf(mf, name);
+      assert.equal(await binding.session(), null);
+      assert.equal(await binding.request(session, start), null);
+      assert.equal(await binding.end(session.launchId), false);
+    }
+    // Neither the management nor the comparison binding knows these operations.
+    await assert.rejects(async () => tester.PATEAT.request(session, start));
+    const held = await scanThrough(browserHost, session);
+    assert.ok(held.catalog.items.length > 0);
+    assert.equal(held.revision.keyGeneration, session.keyGeneration);
+    const { scan } = await browserHost.request(session, start);
+    assert.equal(await browserHost.end(session.launchId), true);
+    assert.equal(await browserHost.request(session, { op: "finish", scan }), null);
   }));
 
 for (const revision of ["2025-11-25", "2026-07-28"]) {

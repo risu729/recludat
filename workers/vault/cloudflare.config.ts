@@ -11,6 +11,7 @@ export default defineConfig({
     exports: {
       SyncIngress: exports.worker(),
       Pateat: exports.worker(),
+      PateatHost: exports.worker(),
       Management: exports.worker(),
       Enrollment: exports.worker(),
       VaultState: exports.durableObject({ storage: "sqlite" }),

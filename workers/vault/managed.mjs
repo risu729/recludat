@@ -1,6 +1,5 @@
-// Private operations for a future authenticated host. No Worker entrypoint
-// accepts a session or exposes these functions. The host must supply the
-// connection, user and enrollment from its own authority on every operation.
+// Private operations behind the browser host's binding (host.mjs). The host
+// supplies the user and enrollment from its own authority on every operation.
 import { connectionId, generation } from "../ticket.mjs";
 import { check, exact, fingerprint, identifier, sameStamp, stampOf } from "../wire.mjs";
 import { freshAccount } from "./account.mjs";
@@ -87,35 +86,45 @@ async function deliver(pages, userId, stamp, confirm, consume) {
   }
 }
 
+// Return only what a running scan needs. The account's ciphertext and the
+// parsed records go out of scope here, before any page waits for its reader.
+async function collect(deps, session, previous) {
+  const { control, record, stamp, unchanged, revision, listing } = await prepare(
+    deps,
+    session,
+    previous,
+    true,
+  );
+  const { digest, userId } = record;
+  const confirm = async () => {
+    check((await control.confirm(connectionId, stamp, digest)) === true);
+  };
+  if (unchanged) {
+    await confirm();
+    return { revision };
+  }
+  // Changed accounts already went through complete admission in advance.
+  // A cold reader of the same account opens the verified generation once.
+  let batch = listing;
+  if (!batch) {
+    const { provider, data } = await openVerified(deps.openSnapshot, record, record.ciphertext);
+    try {
+      check(provider.securityVersion === record.enrollment.metadata.securityVersion);
+      batch = catalogInput(provider, data);
+    } finally {
+      provider.close();
+    }
+  }
+  const pages = await catalogPages(batch);
+  control.release();
+  return { revision, stamp, userId, confirm, pages };
+}
+
 export async function scanManaged(deps, session, previous, consume) {
   try {
-    const { control, record, stamp, unchanged, revision, listing } = await prepare(
-      deps,
-      session,
-      previous,
-      true,
-    );
-    const confirm = async () => {
-      check((await control.confirm(connectionId, stamp, record.digest)) === true);
-    };
-    if (unchanged) {
-      await confirm();
-      return { kind: "unchanged", revision };
-    }
-    // Changed accounts already went through complete admission in advance.
-    // A cold reader of the same account opens the verified generation once.
-    let batch = listing;
-    if (!batch) {
-      const { provider, data } = await openVerified(deps.openSnapshot, record, record.ciphertext);
-      try {
-        check(provider.securityVersion === record.enrollment.metadata.securityVersion);
-        batch = catalogInput(provider, data);
-      } finally {
-        provider.close();
-      }
-    }
-    const pages = await catalogPages(batch);
-    const catalog = await deliver(pages, record.userId, stamp, confirm, consume);
+    const { revision, pages, userId, stamp, confirm } = await collect(deps, session, previous);
+    if (!pages) return { kind: "unchanged", revision };
+    const catalog = await deliver(pages, userId, stamp, confirm, consume);
     return { kind: "catalog", revision, catalog };
   } catch {
     throw new Error("unavailable");
