@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { createClient } from "../packages/client/src/index.ts";
 import { connectionId } from "../workers/ticket.mjs";
-import { createHost } from "../workers/vault/host.mjs";
+import { createHost, createTurns } from "../workers/vault/host.mjs";
+import { check } from "../workers/wire.mjs";
 import { register } from "./account.mjs";
 import { repeatCipher } from "./fixtures.mjs";
 import { assertion, makeBackend } from "./managed.mjs";
 import { compare } from "./setup.mjs";
+
+setFlagsFromString("--expose-gc");
+const collectGarbage = runInNewContext("gc");
 
 const unavailable = { name: "Error", message: "unavailable" };
 
@@ -142,7 +149,7 @@ test("Overlapping reads of two launches take turns, up to four waiting for each 
     let running = 0;
     sync.store.fetch = async (...args) => {
       assert.equal(++running, 1);
-      await new Promise((resolve) => setImmediate(resolve));
+      await setImmediate();
       running--;
       return fetch(...args);
     };
@@ -167,17 +174,25 @@ for (const [name, stop] of [
 ])
   test(`A provider read that outlives ${name} keeps its turn`, (t) =>
     compare("uri-totp", async ({ enrollment }) => {
-      const { host, session, sync } = await launched(t, enrollment, 2);
+      const { host, session, deps } = await launched(t, enrollment, 2);
       const other = { ...session, launchId: crypto.randomUUID() };
       const healthy = await host.request(other, { op: "scan", previous: null });
       t.mock.timers.enable({ apis: ["setTimeout"] });
-      const { fetch } = sync.store;
+      // Block outside Sync, whose own request limit would end at the same time.
+      const { pull } = deps.source;
       const reached = Promise.withResolvers();
       const answered = Promise.withResolvers();
-      sync.store.fetch = async (...args) => {
+      let running = 0;
+      let most = 0;
+      deps.source.pull = async (...args) => {
+        most = Math.max(most, ++running);
         reached.resolve();
-        await answered.promise;
-        return fetch(...args);
+        try {
+          await answered.promise;
+          return await pull(...args);
+        } finally {
+          running--;
+        }
       };
       const start = { op: "scan", previous: null };
       const slow = host.request(session, start);
@@ -187,10 +202,50 @@ for (const [name, stop] of [
       await assert.rejects(slow, unavailable);
       const next = host.request({ ...session, launchId: crypto.randomUUID() }, start);
       const page = guest(host, other).page(healthy.scan);
+      await setImmediate();
       answered.resolve();
       assert.equal((await next).kind, "scan");
       assert.equal((await page).items.length, 2);
+      assert.equal(most, 1);
     }));
+
+test("At most 32 reads wait or run, and each gives its place back", async () => {
+  const turns = createTurns();
+  const gate = Promise.withResolvers();
+  const reads = Array.from({ length: 33 }, () => turns(() => gate.promise));
+  await assert.rejects(reads.pop());
+  gate.resolve("read");
+  assert.deepEqual(await Promise.all(reads), Array(32).fill("read"));
+  for (let read = 0; read < 40; read++) {
+    // Alternate failed reads and reads that hold their turn.
+    const failed = read % 2 === 0;
+    const turn = turns(async (hold) => {
+      hold(failed ? Promise.reject(new Error("held")) : setImmediate());
+      check(!failed);
+    });
+    if (failed) await assert.rejects(turn);
+    else await turn;
+  }
+});
+
+test("An open scan keeps neither the enrollment nor its user key", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const { host, session, deps } = await launched(t, enrollment, 2);
+    const { load } = deps.store;
+    const loaded = [];
+    deps.store.load = async () => {
+      const value = await load.call(deps.store);
+      loaded.push(new WeakRef(value.value.enrollment));
+      return value;
+    };
+    const { scan } = await host.request(session, { op: "scan", previous: null });
+    assert.ok(loaded.length > 0);
+    await setImmediate();
+    collectGarbage();
+    assert.ok(loaded.every((enrollment) => enrollment.deref() === undefined));
+    assert.equal((await guest(host, session).page(scan)).items.length, 2);
+    host.end(session.launchId);
+  }));
 
 test("Pateat signs with a passkey over the same messages", (t) =>
   compare("passkey", async ({ enrollment }) => {

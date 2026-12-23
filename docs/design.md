@@ -187,8 +187,8 @@ once, each launch can have four unanswered requests and the account 32. A scan's
 request nor blocks one that waits or comes later. The host must check the launch
 before it calls Vault and again before it releases the reply.
 
-A refused or failed call answers `null` without a reason. A new enrollment needs
-a new launch.
+A refused or failed call answers without a reason: `end` with `false`, the
+others with `null`. A new enrollment needs a new launch.
 
 - A cold or changed scan requests one provider sync, admits the complete account
   and opens every cipher together. Close the provider before delivering
