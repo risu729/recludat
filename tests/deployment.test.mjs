@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -274,8 +283,13 @@ test("The first release installs the settings only into an MCP Worker that was n
   let file;
   const deploy = (path) => {
     file = path;
-    assert.equal(statSync(path).mode & 0o777, 0o600);
-    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), values);
+    const descriptor = openSync(path, "r");
+    try {
+      assert.equal(fstatSync(descriptor).mode & 0o777, 0o600);
+      assert.deepEqual(JSON.parse(readFileSync(descriptor, "utf8")), values);
+    } finally {
+      closeSync(descriptor);
+    }
   };
   assert.equal(await firstRelease(env, api([]), deploy), true);
   assert.equal(existsSync(file), false);
