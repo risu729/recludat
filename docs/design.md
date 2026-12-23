@@ -156,11 +156,39 @@ missing data and no match. Handles stay in the trusted extension. Recheck the
 running attempt, tab, documents, page and top-level destination before release.
 
 [Private registered reads](../workers/vault/managed.mjs) use the same
-protected account and freshness checks as management. No deployed binding
-routes to those operations. The existing Pateat entrypoint still requires
-the isolated comparison authority. A future authenticated host must bind
-the session to the connection, user and enrollment generation independently
-of each request. Neither MCP may supply that identity or obtain a catalog.
+protected account and freshness checks as management. The
+[PateatHost entrypoint](../workers/vault/host.mjs) serves them to one consumer,
+the browser host, whose binding must carry the properties `lustret` and
+`pateat-v1`. No Worker has that binding yet. The `Pateat` entrypoint requires
+the isolated comparison authority and answers nothing in production. Neither MCP
+may supply a session or obtain a catalog.
+
+The host authenticates the launch before it calls Vault:
+
+1. At launch, `session()` returns the enrolled user, the enrollment generation
+   and the region. The host keeps them in its own launch record with a random
+   launch ID.
+2. `request(session, body)` takes exactly `launchId`, `userId` and
+   `keyGeneration` from that record, and the body that the extension sent. The
+   body names one operation and its inputs. A user, connection or revision
+   inside those inputs is only compared with the session. `exchange` and
+   `usernames` answer in one message.
+3. `scan` answers `unchanged` or a scan ID. The extension then sends each `page`
+   request and `finish`, which confirms once more and returns the revision. The
+   pages stay in Vault's memory, without the account's ciphertext. A scan ends
+   after 15 seconds, on any failure, when its launch starts another and on
+   `end(launchId)`.
+
+Sync refuses a provider read while another runs. Vault therefore gives all reads
+of the account their turn, including management. A read whose caller has left
+keeps its turn until the provider read ends. Up to eight scans can be open at
+once, each launch can have four unanswered requests and the account 32. A scan's
+15 seconds include the time its pages wait for a turn. `end` neither cancels a
+request nor blocks one that waits or comes later. The host must check the launch
+before it calls Vault and again before it releases the reply.
+
+A refused or failed call answers `null` without a reason. A new enrollment needs
+a new launch.
 
 - A cold or changed scan requests one provider sync, admits the complete account
   and opens every cipher together. Close the provider before delivering
@@ -168,8 +196,7 @@ of each request. Neither MCP may supply that identity or obtain a catalog.
   serialized item data and 2 MiB per reply. Confirm both stores before
   each release and after the consumer finishes. A failed, incomplete or
   replayed scan yields no reusable revision. Retire an old selection even
-  when the new catalog cannot fit the transfer limits. A future transport
-  must cancel or expire interrupted scans and discard their contents.
+  when the new catalog cannot fit the transfer limits.
 - Only the trusted extension may reuse a complete admitted catalog, in
   memory for the current session. Check all active connections before the
   next choice, including a default, a sole candidate or no match. A fresh

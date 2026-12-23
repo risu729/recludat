@@ -1,7 +1,8 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { ownerEntry } from "../owner.mjs";
+import { authorized, ownerEntry } from "../owner.mjs";
 import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
+import { createHost, createTurns } from "./host.mjs";
 import { initSync, openSnapshot } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
 import { identifier } from "../wire.mjs";
@@ -11,9 +12,15 @@ import { publish, exchange } from "./operations.mjs";
 initSync({ module });
 export class VaultState extends DurableObject {
   #store;
+  #host;
+  #turns = createTurns();
   constructor(ctx, env) {
     super(ctx, env);
     this.#store = new AccountStore(ctx.storage, "vault", env.PROTECTION_KEY);
+    this.#host = createHost(
+      { store: this.#store, source: env.PROVIDER, openSnapshot },
+      this.#turns,
+    );
   }
   status() {
     return this.#store.ownerStatus();
@@ -36,15 +43,65 @@ export class VaultState extends DurableObject {
       return false;
     }
   }
+  async pateatSession() {
+    try {
+      return await this.#host.session();
+    } catch {
+      return null;
+    }
+  }
+  async pateatRequest(session, body) {
+    try {
+      return await this.#host.request(session, body);
+    } catch {
+      return null;
+    }
+  }
+  pateatEnd(launchId) {
+    this.#host.end(launchId);
+  }
   async read(request) {
     try {
-      return await readAccount(this.#store, this.env.PROVIDER, openSnapshot, request);
+      return await this.#turns(() =>
+        readAccount(this.#store, this.env.PROVIDER, openSnapshot, request),
+      );
     } catch {
       return null;
     }
   }
 }
 export class Enrollment extends ownerEntry("vault") {}
+
+// The browser host's binding. The host authenticates the launch and supplies
+// its session on every request. A guest's request reaches only the body.
+export class PateatHost extends WorkerEntrypoint {
+  #vault() {
+    authorized(this.ctx.props, "lustret", "pateat-v1");
+    return this.ctx.exports.VaultState.getByName("primary");
+  }
+  async session() {
+    try {
+      return await this.#vault().pateatSession();
+    } catch {
+      return null;
+    }
+  }
+  async request(session, body) {
+    try {
+      return await this.#vault().pateatRequest(session, body);
+    } catch {
+      return null;
+    }
+  }
+  async end(launchId) {
+    try {
+      await this.#vault().pateatEnd(launchId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
 export class SyncIngress extends WorkerEntrypoint {
   async begin(connectionId) {
     try {
@@ -63,7 +120,7 @@ export class SyncIngress extends WorkerEntrypoint {
   }
 }
 
-// Only the dedicated managed extension host can be granted this binding.
+// The isolated comparison harness only. Production supplies no CONTROL.
 export class Pateat extends WorkerEntrypoint {
   async exchange(raw, assertion) {
     try {

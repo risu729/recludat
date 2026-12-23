@@ -1,5 +1,5 @@
 import { unseal } from "../protection.mjs";
-import { check, exact, sameStamp, fingerprint, parse } from "../wire.mjs";
+import { check, exact, sameStamp, stampOf, fingerprint, parse } from "../wire.mjs";
 import { binding, connectionId, generation, live } from "../ticket.mjs";
 import { manage } from "./management.mjs";
 import { catalogInput, openVerified, validateRecord } from "./operations.mjs";
@@ -163,23 +163,30 @@ export async function freshAccount(store, source, openSnapshot, session, catalog
     incoming,
     catalog,
   );
-  const record = asRecord(selected);
+  // A scan confirms for as long as it runs. Until release() its control also
+  // holds the enrollment and the ciphertext. Keep both out of confirm().
+  let record = { ...asRecord(selected), ciphertext: incoming.ciphertext };
+  const { digest: expected } = record;
+  const held = stampOf(record);
+  const { version } = selected;
+  const { sourceId } = selected.value;
   const control = {
     current(connection) {
-      check(connection === connectionId);
-      return { ...record, ciphertext: incoming.ciphertext };
+      check(connection === connectionId && record !== null);
+      return { ...record };
+    },
+    release() {
+      record = null;
     },
     async confirm(connection, stamp, digest) {
-      check(connection === connectionId && record.digest === digest);
-      sameStamp(stamp, record);
-      await confirmSource(source, id, digest, selected.value.sourceId);
+      check(connection === connectionId && expected === digest);
+      sameStamp(stamp, held);
+      await confirmSource(source, id, digest, sourceId);
       const current = await store.load();
-      return (
-        current.id === id && current.phase === "active" && current.version === selected.version
-      );
+      return current.id === id && current.phase === "active" && current.version === version;
     },
   };
-  return { control, listing, sourceId: selected.value.sourceId };
+  return { control, listing, sourceId };
 }
 
 export async function readAccount(store, source, openSnapshot, request) {
