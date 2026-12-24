@@ -31,6 +31,11 @@ export default defineConfig({
         exportName: "Management",
         props: { consumer: "recludat-mcp", scope: "read-v1" },
       }),
+      CHANGES: bindings.worker({
+        worker: "recludat-vault",
+        exportName: "Changes",
+        props: { consumer: "recludat-mcp", scope: "write-v1" },
+      }),
     },
   },
 });

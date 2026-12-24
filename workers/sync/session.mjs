@@ -3,7 +3,11 @@
 import { same, tokenClaims } from "../../packages/provider/src/account-response.ts";
 import { admitRelayRequest, relayProvider } from "../../enrollment/provider-relay.mjs";
 import { prepareAccount, sessionTokens } from "../../enrollment/provider-session.mjs";
-import { admitProviderSession, refreshProvider } from "../../enrollment/provider-sync.mjs";
+import {
+  admitProviderSession,
+  refreshProvider,
+  sendChange,
+} from "../../enrollment/provider-sync.mjs";
 import { unseal } from "../protection.mjs";
 import { sealResponse } from "../response-packet.mjs";
 import { binding, connectionId, generation, live } from "../ticket.mjs";
@@ -320,4 +324,43 @@ export async function pull(store, id, format) {
       throw new Error("unavailable");
     }
   });
+}
+
+// Send one change for the exact state that Vault has just read. Vault builds
+// the request, and the provider module maps it to a fixed route. The result
+// says only how the request ended. A fresh read decides what it did.
+export async function submit(store, id, digest, sourceId, change) {
+  let claim;
+  try {
+    const prior = await active(store, id);
+    const { session, ready, readUntil } = prior.value;
+    generation(sourceId);
+    check(ready && readUntil === 0);
+    check(prior.value.digest === digest && prior.value.sourceId === sourceId);
+    // From here on no read of the earlier state can be confirmed. Another
+    // read starts only after this one ends or its claim expires.
+    claim = await store.swap(prior, "active", {
+      digest,
+      sourceId,
+      session,
+      ready: false,
+      readUntil: Date.now() + 45_000,
+    });
+  } catch {
+    return "refused";
+  }
+  const fetch = store.fetch ?? globalThis.fetch.bind(globalThis);
+  const result = await sendChange(claim.value.session, change, { fetch });
+  try {
+    // Even a change that is undone before the next read retires every
+    // selection made before it.
+    await store.swap(claim, "active", {
+      ...claim.value,
+      sourceId: crypto.randomUUID(),
+      readUntil: 0,
+    });
+  } catch {
+    // The owner revoked the account meanwhile. The next read will fail.
+  }
+  return result;
 }

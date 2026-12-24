@@ -358,6 +358,7 @@ const subtypeFields: Record<string, readonly string[]> = {
     "uris",
     "totp",
     "autofillOnPageLoad",
+    "httpAuthenticationEnabled",
     "fido2Credentials",
   ],
   secureNote: ["type"],

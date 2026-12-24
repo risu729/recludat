@@ -1,0 +1,306 @@
+// One typed change of the personal vault for the MCP Worker. Each call names
+// the snapshot of the client's last read, encrypts here, is sent once by Sync
+// and is judged by a fresh read. Errors never say more than a fixed reason.
+import { contentOf, digestOf, updateOf } from "../cipher.mjs";
+import { encryptChange } from "../provider.mjs";
+import { connectionId } from "../ticket.mjs";
+import { check, exact, fingerprint, stampOf } from "../wire.mjs";
+import { freshAccount } from "./account.mjs";
+import { snapshotOf } from "./management.mjs";
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+// Sync gives up after 30 seconds. A request without a trace after this time
+// never reached the provider or was dropped there.
+const lostMs = 60_000;
+
+function isId(value) {
+  return typeof value === "string" && uuid.test(value);
+}
+
+function isText(value, max, min = 0) {
+  return (
+    typeof value === "string" &&
+    value.length >= min &&
+    value.length <= max &&
+    value.isWellFormed() &&
+    !value.includes("\0")
+  );
+}
+
+function isWebUri(value) {
+  if (!isText(value, 2000, 1)) return false;
+  const url = URL.parse(value);
+  return (
+    /^https?:$/u.test(url?.protocol) && Boolean(url.hostname) && !url.username && !url.password
+  );
+}
+
+const item = { id: isId };
+const fields = {
+  "create-login": {
+    name: (value) => isText(value, 200, 1),
+    username: (value) => value === null || isText(value, 320, 1),
+    uris: (value) => Array.isArray(value) && value.length <= 10 && value.every(isWebUri),
+    notes: (value) => value === null || isText(value, 5000, 1),
+    folderId: (value) => value === null || isId(value),
+    password: (value) => {
+      exact(value, ["length", "uppercase", "lowercase", "digits", "symbols"]);
+      const { length, ...classes } = value;
+      const chosen = Object.values(classes);
+      return (
+        Number.isInteger(length) &&
+        length >= 8 &&
+        length <= 128 &&
+        chosen.every((used) => typeof used === "boolean") &&
+        chosen.includes(true)
+      );
+    },
+  },
+  "create-folder": { name: (value) => isText(value, 200, 1) },
+  "add-field": {
+    ...item,
+    name: (value) => isText(value, 200, 1),
+    type: (value) => value === "text" || value === "boolean",
+    value: (value) => isText(value, 2000),
+  },
+  move: { ...item, folderId: (value) => value === null || isId(value) },
+  archive: item,
+  unarchive: item,
+  trash: item,
+  restore: item,
+};
+
+function validate(request) {
+  const { op, snapshot, args } = request;
+  exact(request, ["op", "snapshot", "args"]);
+  check(typeof op === "string" && Object.hasOwn(fields, op));
+  check(typeof snapshot === "string" && /^[0-9a-f]{64}$/u.test(snapshot));
+  const rules = fields[op];
+  exact(args, Object.keys(rules));
+  check(Object.entries(rules).every(([name, valid]) => valid(args[name]) === true));
+  if (args.type === "boolean") check(args.value === "true" || args.value === "false");
+}
+
+// How each operation shows in the encrypted account. `rest` leaves out what
+// the operation itself may change. Everything else must stay the same.
+const single = {
+  move: {
+    ignored: ["folderId"],
+    done: (found, { folderId }) => (found.folderId ?? null) === folderId,
+  },
+  archive: { ignored: ["archivedDate"], done: (found) => found.archivedDate != null },
+  unarchive: { ignored: ["archivedDate"], done: (found) => found.archivedDate == null },
+  trash: { ignored: ["deletedDate"], done: (found) => found.deletedDate != null },
+  restore: { ignored: ["deletedDate"], done: (found) => found.deletedDate == null },
+};
+
+function rest(found, ignored) {
+  return digestOf(contentOf(found, ["revisionDate", ...ignored]));
+}
+
+function markOf({ key, name, data }) {
+  return digestOf([key ?? null, name ?? null, data ?? null]);
+}
+
+function byId(data, id) {
+  return data.ciphers.find((entry) => entry.id.toLowerCase() === id);
+}
+
+async function trace(entry, data) {
+  if (entry.op === "create-folder") {
+    for (const { id, name } of data.encryptedMetadata.folders)
+      if ((await digestOf(name)) === entry.mark) return { id: id.toLowerCase(), same: true };
+    return null;
+  }
+  if (entry.op === "create-login") {
+    for (const found of data.ciphers)
+      if ((await markOf(found)) === entry.mark) return { id: found.id.toLowerCase(), same: true };
+    return null;
+  }
+  const found = byId(data, entry.id);
+  if (!found) return null;
+  if (entry.op === "add-field") {
+    // The provider stores the prepared content as it was sent.
+    const marks = await Promise.all([found.data ?? null, ...(found.fields ?? [])].map(digestOf));
+    if (!marks.includes(entry.mark)) return null;
+    return { id: entry.id, same: (await rest(found, [])) === entry.after };
+  }
+  const { ignored, done } = single[entry.op];
+  if (!done(found, entry)) return null;
+  return { id: entry.id, same: (await rest(found, ignored)) === entry.after };
+}
+
+// Decide what a sent change did from the provider's own fresh data. Only an
+// unknown result stays open.
+async function settle(entry, data, now) {
+  if (entry.status !== "unknown") return entry;
+  const found = await trace(entry, data);
+  if (found) return { ...entry, id: found.id, status: found.same ? "done" : "conflict" };
+  if (entry.answer === "accepted") return { ...entry, status: "conflict" };
+  if (entry.answer === "rejected" || now - entry.sentAt >= lostMs)
+    return { ...entry, status: "not-applied" };
+  return entry;
+}
+
+function refuse(reason) {
+  return { refused: reason };
+}
+
+function admitItem(op, found) {
+  if (!found) return refuse("not-found");
+  if (found.organizationId || !found.edit) return refuse("not-personal");
+  const trashed = found.deletedDate != null;
+  if (trashed && !["trash", "restore"].includes(op)) return refuse("in-trash");
+  return null;
+}
+
+async function prepareItem({ op, args }, data, encrypt) {
+  const found = byId(data, args.id);
+  const problem = admitItem(op, found);
+  if (problem) return problem;
+  if (args.folderId && !hasFolder(data, args.folderId)) return refuse("folder-not-found");
+  const base = await digestOf(contentOf(found));
+  if (op !== "add-field") {
+    const { ignored, done } = single[op];
+    if (done(found, args)) return { unchanged: args.id };
+    const target = op === "move" ? { folderId: args.folderId } : {};
+    return {
+      change: { op, id: args.id, base, ...target },
+      entry: { id: args.id, after: await rest(found, ignored), ...target },
+    };
+  }
+  const { name, type, value } = args;
+  const result = await encrypt({ op, name, type, value }, found);
+  if (result.refused) return result;
+  const next = result.sealed ?? { fields: [...(found.fields ?? []), result.field] };
+  const body = { ...updateOf(found, next), encryptedByKeyId: result.encryptedByKeyId };
+  return {
+    change: { op: "update", id: args.id, base, body },
+    entry: {
+      id: args.id,
+      after: await rest({ ...found, ...next }, []),
+      mark: await digestOf(result.field ?? next.data),
+    },
+  };
+}
+
+function hasFolder(data, id) {
+  return data.encryptedMetadata.folders.some((folder) => folder.id.toLowerCase() === id);
+}
+
+async function prepare(request, data, encrypt) {
+  const { op, args } = request;
+  if (op === "create-login") {
+    if (args.folderId && !hasFolder(data, args.folderId)) return refuse("folder-not-found");
+    const now = new Date().toISOString();
+    const { request: body } = await encrypt({ op, ...args, now });
+    return { change: { op, body }, entry: { id: null, mark: await markOf(body) } };
+  }
+  if (op === "create-folder") {
+    const { folders } = data.encryptedMetadata;
+    const result = await encrypt({ op, name: args.name, folders });
+    if (result.refused) return result;
+    const { request: body } = result;
+    return { change: { op, body }, entry: { id: null, mark: await digestOf(body.name) } };
+  }
+  return await prepareItem(request, data, encrypt);
+}
+
+// Sync answers "refused" and these reasons before it sends anything.
+const unsent = { refused: "not-sent", changed: "changed", incomplete: "unsupported-item" };
+
+export async function changeAccount(deps, input, clock = Date.now) {
+  const { store, journal, source, openSnapshot, prepareChange } = deps;
+  const request = structuredClone(input);
+  validate(request);
+  const { op, args, snapshot: expected } = request;
+
+  async function look() {
+    const { control, sourceId } = await freshAccount(store, source, openSnapshot);
+    const record = control.current(connectionId);
+    const stamp = stampOf(record);
+    // A change needs the source generation of an up-to-date Sync.
+    check(sourceId && (await control.confirm(connectionId, stamp, record.digest)));
+    const data = JSON.parse(record.ciphertext);
+    const id = record.keyGeneration;
+    const prior = await journal.load(id);
+    const now = clock();
+    const entries = await Promise.all(prior.map((entry) => settle(entry, data, now)));
+    if (entries.some((entry, index) => entry !== prior[index]))
+      await journal.save(store, id, entries, now);
+    return { record, sourceId, data, entries, id, snapshot: await snapshotOf(stamp) };
+  }
+
+  const intent = await fingerprint(JSON.stringify(canonicalArgs(op, args)));
+  const before = await look();
+  const { record, data, entries, id, snapshot } = before;
+  const reply = (status, reason = null, target = args.id ?? null) => ({
+    status,
+    reason,
+    id: target,
+    snapshot,
+  });
+
+  // The same arguments always mean the same change. Report its result, and
+  // never send it a second time.
+  const repeated = entries.find((entry) => entry.intent === intent && entry.expected === expected);
+  if (repeated) return reply(repeated.status, null, repeated.id);
+  const open = entries.find(
+    (entry) =>
+      entry.status === "unknown" && (entry.intent === intent || (args.id && entry.id === args.id)),
+  );
+  if (open)
+    return open.intent === intent
+      ? reply("unknown", null, open.id)
+      : reply("refused", "change-pending");
+  if (snapshot !== expected) return reply("refused", "stale-snapshot");
+
+  const encrypt = (change, found) =>
+    encryptChange(prepareChange, data, record.enrollment, change, found);
+  const plan = await prepare(request, data, encrypt);
+  if (plan.refused) return reply("refused", plan.refused);
+  if (plan.unchanged) return reply("unchanged");
+
+  const sentAt = clock();
+  const entry = {
+    ...plan.entry,
+    intent,
+    expected,
+    op,
+    sentAt,
+    answer: "unknown",
+    status: "unknown",
+  };
+  await journal.save(store, id, [entry, ...entries], sentAt);
+  let answer = "unknown";
+  try {
+    answer = await source.submit(id, record.digest, before.sourceId, plan.change);
+  } catch {
+    // The request may have left. Only a fresh read can tell.
+  }
+  if (Object.hasOwn(unsent, answer)) {
+    await journal.save(store, id, entries, clock());
+    return reply("refused", unsent[answer]);
+  }
+  if (answer !== "accepted" && answer !== "rejected") answer = "unknown";
+  await journal.save(store, id, [{ ...entry, answer }, ...entries], clock());
+  try {
+    const after = await look();
+    const settled = after.entries.find(
+      (item) => item.intent === intent && item.expected === expected,
+    );
+    return { status: settled.status, reason: null, id: settled.id, snapshot: after.snapshot };
+  } catch {
+    // The change left, and the account cannot be read now.
+    return { status: "unknown", reason: null, id: entry.id, snapshot: null };
+  }
+}
+
+function canonicalArgs(op, args) {
+  return [op, ...Object.keys(fields[op]).map((name) => [name, ordered(args[name])])];
+}
+
+function ordered(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  return Object.entries(value).sort(([left], [right]) => (left < right ? -1 : 1));
+}

@@ -709,10 +709,13 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "bitwarden-core",
+ "bitwarden-crypto",
+ "bitwarden-random",
  "bitwarden-vault",
  "chrono",
  "js-sys",
  "p256",
+ "rand",
  "serde",
  "serde_json",
  "sha2",

@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
 mod assertion;
+mod change;
 mod management;
 
 #[derive(Deserialize)]
@@ -29,6 +30,7 @@ struct Account {
     minimum_security_version: u64,
     ciphers: Vec<Cipher>,
     management: Option<management::Read>,
+    change: Option<change::Change>,
 }
 
 #[wasm_bindgen]
@@ -125,18 +127,18 @@ async fn verify(client: &Client, cipher: &Cipher) -> Result<CipherView, JsValue>
     Ok(view)
 }
 
-/// The caller has bound this encrypted envelope to an enrollment and has
-/// supplied the corresponding key privately. Reject every other unlock mode.
-#[wasm_bindgen(js_name = openSnapshot)]
-pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, JsValue> {
-    let account: Account = serde_json::from_str(input).map_err(|_| denied())?;
-    if !matches!(
-        account.user.method,
-        InitUserCryptoMethod::DecryptedKey { .. }
-    ) || account.user.upgrade_token.is_some()
-        || account.user.user_id.is_none()
-        || !matches!(account.minimum_security_version, 1 | 2)
-        || account.ciphers.len() > 10_000
+/// Open the enrolled user's keys. The caller has bound this encrypted
+/// envelope to an enrollment and has supplied the corresponding key
+/// privately. Reject every other unlock mode.
+async fn unlock(
+    user: InitUserCryptoRequest,
+    keys: InitOrgCryptoRequest,
+    minimum: u64,
+) -> Result<(Client, u64), JsValue> {
+    if !matches!(user.method, InitUserCryptoMethod::DecryptedKey { .. })
+        || user.upgrade_token.is_some()
+        || user.user_id.is_none()
+        || !matches!(minimum, 1 | 2)
     {
         return Err(denied());
     }
@@ -150,7 +152,7 @@ pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, Js
     }
     client
         .crypto()
-        .initialize_user_crypto(account.user)
+        .initialize_user_crypto(user)
         .await
         .map_err(|_| denied())?;
     let version = {
@@ -162,7 +164,50 @@ pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, Js
         }
         ctx.get_security_state_version()
     };
-    if version < account.minimum_security_version || version > 2 {
+    if version < minimum || version > 2 {
+        return Err(denied());
+    }
+    if !keys.organization_keys.is_empty() {
+        client
+            .crypto()
+            .initialize_org_crypto(keys)
+            .await
+            .map_err(|_| denied())?;
+    }
+    Ok((client, version))
+}
+
+/// Encrypt one change for the enrolled account. Returns ciphertext or the
+/// reason for refusing, and retains nothing.
+#[wasm_bindgen(js_name = prepareChange)]
+pub async fn prepare_change(input: &str, check: &Function) -> Result<String, JsValue> {
+    let account: Account = serde_json::from_str(input).map_err(|_| denied())?;
+    // Changes stay inside the personal vault. No organization key is loaded.
+    if account.management.is_some()
+        || account.ciphers.len() > 1
+        || !account.organizations.organization_keys.is_empty()
+        || account
+            .ciphers
+            .iter()
+            .any(|cipher| cipher.organization_id.is_some())
+    {
+        return Err(denied());
+    }
+    let change = account.change.ok_or_else(denied)?;
+    let (client, _) = unlock(
+        account.user,
+        account.organizations,
+        account.minimum_security_version,
+    )
+    .await?;
+    let result = change.prepare(&client, account.ciphers, check).await?;
+    Ok(result.to_string())
+}
+
+#[wasm_bindgen(js_name = openSnapshot)]
+pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, JsValue> {
+    let account: Account = serde_json::from_str(input).map_err(|_| denied())?;
+    if account.ciphers.len() > 10_000 || account.change.is_some() {
         return Err(denied());
     }
     let organizations: HashSet<_> = account
@@ -171,13 +216,12 @@ pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, Js
         .keys()
         .copied()
         .collect();
-    if !organizations.is_empty() {
-        client
-            .crypto()
-            .initialize_org_crypto(account.organizations)
-            .await
-            .map_err(|_| denied())?;
-    }
+    let (client, version) = unlock(
+        account.user,
+        account.organizations,
+        account.minimum_security_version,
+    )
+    .await?;
     let mut items = match &account.management {
         Some(read) => read.start(&client, account.ciphers.len())?,
         None => Vec::new(),
