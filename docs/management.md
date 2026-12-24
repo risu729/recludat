@@ -112,8 +112,11 @@ administrative grant does not identify the individual downstream caller.
 
 ## Tool contract
 
-Only POST requests at `/mcp` reach the stateless MCP server. No tool takes
-a URL to fetch, an identity selector, a provider token or a password.
+Only POST requests at `/mcp` reach the stateless MCP server. It answers MCP
+2026-07-28 only and
+[refuses older versions](research/README.md#december-24--mcp-2026-07-28-only).
+No tool takes a URL to fetch, an identity selector, a provider token or a
+password.
 
 | Tool | Request and result |
 | --- | --- |

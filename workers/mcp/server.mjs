@@ -103,7 +103,7 @@ export async function serve(request, env, resolveKeys) {
   if (request.method !== "POST") return reply(405);
   const handler = createMcpHandler(() => makeServer(env), {
     logger: {},
-    legacy: "stateless",
+    legacy: "reject",
     responseMode: "json",
     maxRequestBodySize: 64 * 1024,
   });
