@@ -179,9 +179,12 @@ provider objects away from the management service binding.
    host has no scheme or path. Keep development and preview URLs off. The
    production build declares only the protected host from `MCP_HOST`, and the
    MCP release attaches it as a custom domain. Give Sync and Vault no host.
-   Changing the host needs separate maintenance: the deploy action refuses to
-   remove the old domain, and the Worker inherits its old `MCP_HOST`. A first
-   release into a recreated Worker attaches the host through `cf deploy`,
+   Changing the host needs separate maintenance: the first check stops while the
+   old domain is attached. The Worker also inherits its old `MCP_HOST` and would
+   deny every request at the new host, which no check detects. The action tests
+   for conflicting domains and the domain permission only in the MCP step, so
+   such a failure leaves Vault and Sync released. Fix the cause and rerun. A
+   first release into a recreated Worker attaches the host through `cf deploy`,
    without the action's conflict check. Limit the production token to Individual
    Workers Editor on these three existing Workers and Workers Routes Write on
    the host's zone. An empty Worker has no secrets to inherit, so the
