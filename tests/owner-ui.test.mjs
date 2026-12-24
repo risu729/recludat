@@ -17,7 +17,7 @@ const pages = new Map([
 const fixture = `
   const mock = globalThis.mock = {
     state: INITIAL_STATE, reads: 0, enrolls: 0, aborts: 0, revocations: 0,
-    steps: [], replies: 0, checked: true, server: "cloud-us"
+    steps: [], replies: 0, versions: INITIAL_VERSIONS, deletions: 0, checked: true, server: "cloud-us"
   };
   const refuse = () => { throw new Error("private test diagnostic"); };
   export async function registrationState() {
@@ -51,6 +51,16 @@ const fixture = `
     if (mock.lostReply) refuse();
     return true;
   }
+  export async function savedVersions() {
+    if (mock.versions === "error") refuse();
+    return mock.versions;
+  }
+  export async function deleteVersions() {
+    mock.deletions++;
+    if (mock.failDelete) refuse();
+    mock.versions = 0;
+    return true;
+  }
   export async function revoke() {
     mock.revocations++;
     if (mock.failRevoke) refuse();
@@ -63,6 +73,7 @@ async function probe(
   run,
   {
     initial = "empty",
+    versions = 0,
     path = "/enroll",
     host = origin,
     js = true,
@@ -79,7 +90,12 @@ async function probe(
       const url = new URL(request.url());
       const file =
         url.pathname === "/registration.mjs"
-          ? ["text/javascript", fixture.replace("INITIAL_STATE", JSON.stringify(initial))]
+          ? [
+              "text/javascript",
+              fixture
+                .replace("INITIAL_STATE", JSON.stringify(initial))
+                .replace("INITIAL_VERSIONS", JSON.stringify(versions)),
+            ]
           : pages.get(url.pathname);
       if (
         !file ||
@@ -362,6 +378,53 @@ test("Owner UI blocks replacement and requires a separate confirmation and resta
       { initial },
     );
   }
+});
+
+test("Owner UI deletes saved item versions separately from the connection", async () => {
+  for (const [initial, title] of [
+    ["active", "Vault connected"],
+    ["empty", "Connect Bitwarden"],
+  ]) {
+    await probe(
+      async (page) => {
+        await heading(page, title);
+        await page.getByText("3 earlier item versions are saved").waitFor();
+        await click(page, "Delete saved versions");
+        await heading(page, "Delete saved versions?");
+        assert.equal(await page.locator("#setup, #connected").locator("visible=true").count(), 0);
+        await click(page, "Keep saved versions");
+        await heading(page, title);
+        assert.equal(await page.evaluate(() => globalThis.mock.deletions), 0);
+        await page.evaluate(() => {
+          globalThis.mock.failDelete = true;
+        });
+        await click(page, "Delete saved versions");
+        await click(page, "Confirm deletion");
+        await heading(page, title);
+        await page.getByRole("alert").waitFor();
+        await page.evaluate(() => {
+          globalThis.mock.failDelete = false;
+        });
+        await click(page, "Delete saved versions");
+        await click(page, "Confirm deletion");
+        await heading(page, title);
+        await page.waitForFunction(() => globalThis.mock.versions === 0);
+        assert.equal(await page.locator("#saved").isVisible(), false);
+        assert.equal(await page.evaluate(() => globalThis.mock.revocations), 0);
+      },
+      { initial, versions: 3 },
+    );
+  }
+  // The connection stays manageable when the count is unavailable.
+  await probe(
+    async (page) => {
+      await heading(page, "Vault connected");
+      assert.equal(await page.locator("#saved").isVisible(), false);
+      await click(page, "Revoke connection");
+      await heading(page, "Revoke connection?");
+    },
+    { initial: "active", versions: "error" },
+  );
 });
 
 test("Owner UI stays inert without JavaScript, trusted top-level HTTPS or a known state", async () => {

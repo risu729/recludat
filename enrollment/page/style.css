@@ -109,12 +109,14 @@ h1 {
 }
 
 #status,
-#connected p {
+#connected p,
+#saved p {
   color: #455d64;
 }
 
 #error,
-#connected p {
+#connected p,
+#saved p {
   margin-top: 1rem;
 }
 

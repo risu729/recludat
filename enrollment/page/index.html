@@ -42,8 +42,8 @@
           <dt>Sync</dt>
           <dd>
             Sync relays your email, password verifier and one-time codes to Bitwarden only during
-            enrollment. It keeps the protected session and latest digest. It stores no vault
-            snapshot.
+            enrollment. It keeps the protected session, the latest digest and, for one year, an
+            encrypted copy of each item that Recludat overwrites. It cannot decrypt them.
           </dd>
           <dt>Vault</dt>
           <dd>
@@ -116,6 +116,14 @@
         <fieldset id="confirmation" aria-labelledby="title" hidden disabled>
           <button id="keep" type="button" class="secondary">Keep connection</button>
           <button id="confirm" type="button" class="danger">Confirm revocation</button>
+        </fieldset>
+        <fieldset id="saved" aria-labelledby="saved-title" hidden disabled>
+          <p id="saved-title"></p>
+          <button id="clear" type="button" class="secondary danger">Delete saved versions</button>
+        </fieldset>
+        <fieldset id="clearing" aria-labelledby="title" hidden disabled>
+          <button id="keep-saved" type="button" class="secondary">Keep saved versions</button>
+          <button id="confirm-clear" type="button" class="danger">Confirm deletion</button>
         </fieldset>
         <button id="retry" type="button" class="secondary" hidden>Check again</button>
         <button id="reconnect" type="button" hidden>Start new enrollment</button>

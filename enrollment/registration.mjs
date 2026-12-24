@@ -52,6 +52,15 @@ export async function revoke() {
   const result = await call({ op: "revoke", revision });
   return result.ok === true;
 }
+export async function savedVersions() {
+  const result = await call({ op: "versions" });
+  exact(result, ["count"]);
+  check(Number.isSafeInteger(result.count) && result.count >= 0);
+  return result.count;
+}
+export async function deleteVersions() {
+  return (await call({ op: "clear-versions" })).ok === true;
+}
 
 export async function register(input, { signal, challenge, onCommit }) {
   try {

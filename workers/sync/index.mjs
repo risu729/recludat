@@ -2,19 +2,38 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authorized, ownerEntry, registration } from "../owner.mjs";
 import { AccountStore } from "../state.mjs";
 import { relay, stage, pull, confirm } from "./session.mjs";
+import { VersionStore } from "./versions.mjs";
 import { envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
 
 export class SyncState extends DurableObject {
   #store;
+  #versions;
   constructor(ctx, env) {
     super(ctx, env);
     this.#store = new AccountStore(ctx.storage, "sync", env.PROTECTION_KEY);
+    this.#versions = new VersionStore(ctx.storage, env.PROTECTION_KEY);
   }
   status() {
     return this.#store.ownerStatus();
   }
-  alarm() {
-    return this.#store.expire(this.ctx.storage);
+  // One alarm serves both a pending enrollment and the oldest saved version.
+  // Whichever is due first runs it, and each run schedules what remains.
+  async alarm() {
+    await this.#store.expire(this.ctx.storage);
+    await this.#expireVersions();
+  }
+  async #expireVersions() {
+    const next = this.#versions.expire();
+    if (next === null) return;
+    const scheduled = await this.ctx.storage.getAlarm();
+    if (scheduled === null || scheduled > next) await this.ctx.storage.setAlarm(next);
+  }
+  versionCount() {
+    return this.#versions.count();
+  }
+  clearVersions() {
+    this.#versions.clear();
+    return this.#versions.count() === 0;
   }
   async begin(expected, ticket) {
     const key = await this.#store.begin(expected, ticket);
@@ -54,6 +73,21 @@ export class SyncState extends DurableObject {
   }
 }
 export class Enrollment extends ownerEntry("sync") {
+  // Saved versions outlive a revoke, so the owner needs a way to delete them.
+  async versionCount() {
+    try {
+      return await registration(this.ctx, "sync").versionCount();
+    } catch {
+      return null;
+    }
+  }
+  async clearVersions() {
+    try {
+      return (await registration(this.ctx, "sync").clearVersions()) === true;
+    } catch {
+      return false;
+    }
+  }
   async relay(id, index, payload) {
     try {
       return await registration(this.ctx, "sync").relay(id, index, payload);

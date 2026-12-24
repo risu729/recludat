@@ -1,7 +1,23 @@
-import { registrationState, register, revoke } from "../registration.mjs";
+import {
+  deleteVersions,
+  registrationState,
+  register,
+  revoke,
+  savedVersions,
+} from "../registration.mjs";
 
 const byId = (id) => document.getElementById(id);
-const panels = ["setup", "challenge", "cancel", "connected", "confirmation", "retry", "reconnect"];
+const panels = [
+  "setup",
+  "challenge",
+  "cancel",
+  "connected",
+  "confirmation",
+  "saved",
+  "clearing",
+  "retry",
+  "reconnect",
+];
 const uncertain =
   "Recludat could not confirm the result of this enrollment. Check the current connection before trying again.";
 let generation = 0;
@@ -65,6 +81,22 @@ function connected(message) {
   show("Vault connected", message, "connected");
 }
 
+// Shown beside the connection state. Failing to count them must not hide it.
+async function showSaved(current) {
+  let count = 0;
+  try {
+    count = await savedVersions();
+  } catch {
+    return;
+  }
+  if (current !== generation || !trusted() || count === 0) return;
+  byId("saved-title").textContent =
+    (count === 1 ? "1 earlier item version is" : count + " earlier item versions are") +
+    " saved, encrypted, from before Recludat overwrote a value. Revoking keeps them so that they can still be restored after a new enrollment.";
+  byId("saved").hidden = false;
+  byId("saved").disabled = false;
+}
+
 async function refresh(failure, revoked = false) {
   if (!trusted()) return lock();
   const current = ++generation;
@@ -96,6 +128,7 @@ async function refresh(failure, revoked = false) {
       throw new Error("Unavailable");
     }
     if (failure) problem(failure);
+    await showSaved(current);
   } catch {
     if (current === generation)
       show(
@@ -267,7 +300,32 @@ byId("confirm").onclick = async () => {
   if (current === generation)
     await refresh(removed ? "" : "Revocation could not be confirmed.", removed);
 };
-for (const id of ["keep", "reconnect", "retry"]) byId(id).onclick = () => refresh();
+byId("clear").onclick = () => {
+  if (byId("saved").hidden) return;
+  if (!trusted()) return lock();
+  generation++;
+  show(
+    "Delete saved versions?",
+    "Recludat will no longer be able to restore values it has overwritten. Your Bitwarden vault does not change.",
+    "clearing",
+  );
+  byId("keep-saved").focus();
+};
+byId("confirm-clear").onclick = async () => {
+  if (byId("clearing").hidden) return;
+  if (!trusted()) return lock();
+  const current = ++generation;
+  show("Deleting…", "Please wait while Recludat deletes the saved versions.");
+  let deleted = false;
+  try {
+    deleted = (await deleteVersions()) === true;
+  } catch {
+    // Count again below. The panel stays if any version remains.
+  }
+  if (current === generation)
+    await refresh(deleted ? "" : "Deletion of the saved versions could not be confirmed.");
+};
+for (const id of ["keep", "keep-saved", "reconnect", "retry"]) byId(id).onclick = () => refresh();
 window.addEventListener("pagehide", lock);
 window.addEventListener("pageshow", (event) => {
   if (event.persisted) {
