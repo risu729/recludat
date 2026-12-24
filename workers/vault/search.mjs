@@ -2,7 +2,7 @@
 // that get_item shows, so a hidden value, a secret link target or a seed is
 // already gone and cannot influence a result.
 import { kinds } from "../filter.mjs";
-import { finder, sameSpelling, spelling } from "../spelling.mjs";
+import { finder, sameSpelling, spellings } from "../spelling.mjs";
 import { domains, visibleField, visibleUri } from "../visible.mjs";
 
 // The MCP Worker refuses a result over 256 KiB.
@@ -17,7 +17,7 @@ function alternatives({ query, queryMode }) {
   if (query === undefined) return null;
   return list(query).map((text) =>
     (queryMode === "allTerms" ? text.split(/\s+/u) : [text])
-      .filter((term) => spelling(term) !== "")
+      .filter((term) => spellings(term).every(Boolean))
       .map(finder),
   );
 }
@@ -55,13 +55,13 @@ function places(item) {
   }
   return found.map(({ texts, ...place }) => ({
     ...place,
-    forms: texts.filter((text) => typeof text === "string").map(spelling),
+    forms: texts.filter((text) => typeof text === "string").map(spellings),
   }));
 }
 
 function findQuery(item, hosts, queries) {
   if (queries === null) return [];
-  const summary = [item.name, item.username ?? "", ...hosts].map(spelling);
+  const summary = [item.name, item.username ?? "", ...hosts].map(spellings);
   const others = places(item);
   const holds = (forms, term) => forms.some(term);
   const matching = queries.filter((terms) =>
@@ -89,7 +89,7 @@ function valueMatcher(value) {
   const finders = list(value).map(finder);
   return (field) => {
     if (typeof field.value !== "string") return false;
-    const forms = spelling(field.value);
+    const forms = spellings(field.value);
     return finders.some((find) => find(forms));
   };
 }
@@ -148,7 +148,7 @@ export function search(items, filter) {
       hasTotp,
       cardNumber,
       state: stateOf(item),
-      hosts: hosts.slice(0, 100),
+      hosts: hosts.slice(0, 100).map((host) => clip(host, 253)),
       matches,
       fields,
     };

@@ -19,53 +19,78 @@ const kana = "ァ-ヺー";
 const chome =
   /(?:[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=丁目)|(?<=丁目|丁目[^\s番]{1,3}番地?)(?:[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=番|号)/gu;
 
-// One spelling for all common ones. Marks and spaces are left out, except that
-// a single hyphen separates the numbers of an address, a phone number or a
-// date. So 1丁目2番3号 is 1-2-3 and not 123.
-export function spelling(text) {
-  return (
-    text
-      .normalize("NFKC")
-      .toLowerCase()
-      .replace(/[\p{Cf}\p{Variation_Selector}]+/gu, "")
+const marks = String.raw`\s\p{Pd}−~〜・(),、`;
+const betweenDigits = new RegExp(`(?<=\\d)[${marks}]+(?=\\d)`, "gu");
+const elsewhere = new RegExp(`(?!(?<=\\d)-(?=\\d))[${marks}]`, "gu");
+
+function plain(text) {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\p{Cf}\p{Variation_Selector}]+/gu, "");
+}
+
+// Leave out marks and spaces, except that a single hyphen separates the
+// numbers of an address, a phone number or a date.
+function compact(text) {
+  return text
+    .replace(/[ァ-ヶ]/gu, (letter) => String.fromCharCode(letter.charCodeAt(0) - 0x60))
+    .replace(/(?<=\d),(?=\d{3}(?!\d))/gu, "")
+    .replace(betweenDigits, "-")
+    .replace(elsewhere, "");
+}
+
+// The usual spelling of a whole text. 1丁目2番3号 is 1-2-3 and not 123.
+function usualSpelling(text) {
+  return compact(
+    plain(text)
       .replace(/\p{sc=Han}/gu, (character) => usual.get(character) ?? character)
-      // 霞ヶ関, 霞ケ関 and 霞が関 are one place. 3ヶ月 is 3か月.
-      .replace(/(?<=\p{sc=Han})[ヶケ](?=\p{sc=Han}|$)/gu, "が")
-      .replace(/(?<=\d)[ヶケヵカ箇](?=[月所国年条])/gu, "か")
+      // +81 90 is 090.
+      .replace(/\+81[\s\p{Pd}]*(?:\(?0\)?)?[\s\p{Pd}]*(?=\d)/gu, "0")
+      // 3ヶ月 and 三箇月 are 3か月 and 三か月. 霞ヶ関 and 霞ケ関 are 霞が関.
+      .replace(/(?<=[\d一二三四五六七八九十何数])[ヶケヵカ箇](?=[月所国年条])/gu, "か")
+      .replace(/ヶ(?=\p{sc=Han})|(?<=[\p{sc=Han}ぁ-ん])ケ(?=\p{sc=Han})|(?<=\p{sc=Han})ヶ$/gu, "が")
       .replace(chome, number)
       .replace(/(?<=\d)ー(?=\d)/gu, "-")
       // サーバー is サーバ, but キー is not キ, and メール is not める.
+      .replace(new RegExp(`(?<=[${kana}])[\\s・]+(?=[${kana}])`, "gu"), "")
       .replace(new RegExp(`(?<=[${kana}]{3})ー(?![${kana}])`, "gu"), "")
-      .replace(/[ァ-ヶ]/gu, (letter) => String.fromCharCode(letter.charCodeAt(0) - 0x60))
-      .replace(/(?<=\d),(?=\d{3}(?!\d))/gu, "")
-      .replace(/(?<=\d)(?:(?:丁目|番地?|号)の?|の)\s*(?=\d)/gu, "-")
-      .replace(/(?<=\d)[\s\p{Pd}−~〜・(),、]+(?=\d)/gu, "-")
-      .replace(/(?!(?<=\d)-(?=\d))[\s\p{Pd}−~〜・(),、]/gu, "")
-      // The last number of an address may lack its unit.
-      .replace(/(?<=\d)号室|(?<=-\d+)(?:番地?|号)/gu, "")
-  );
+      .replace(/(?<=\d)(?:(?:丁目|番地?|号)の?|の)\s*(?=\d)/gu, "-"),
+  )
+    .replace(/(?<=\d)号室|(?<=-\d+)号/gu, "")
+    .replace(/(?<=-\d+|\d\d)番地|(?<=-\d+)番/gu, "");
+}
+
+// The usual spelling depends on what is around a word. タワー is タワー alone
+// but part of パークタワ. So also keep the text almost as it is, which holds
+// every part of it.
+export function spellings(text) {
+  return [usualSpelling(text), compact(plain(text))];
 }
 
 export function sameSpelling(a, b) {
-  return spelling(a) === spelling(b);
+  const other = spellings(b);
+  return spellings(a).some((form, index) => form === other[index]);
 }
 
 const joined = (text) => text.replace(/(?<=\d)-(?=\d)/gu, "");
 
 // Prepare a term once and test it against the spellings of many texts.
 export function finder(term) {
-  const plain = spelling(term);
+  const [usualTerm, light] = spellings(term);
+  const holds = ([text, lightText]) => text.includes(usualTerm) || lightText.includes(light);
   // People write a long number, such as a phone number, with or without
   // hyphens. In a short one they matter. 12-3 is not 1-23.
-  if ((plain.match(/\d/gu) ?? []).length >= 7) {
-    const number = joined(plain);
-    return (text) => text.includes(plain) || joined(text).includes(number);
+  if ((usualTerm.match(/\d/gu) ?? []).length >= 7) {
+    const long = joined(usualTerm);
+    return (forms) => holds(forms) || joined(forms[0]).includes(long);
   }
   // 本町1丁目 is also the start of 本町1-2-3, but not of 本町11-2.
-  const start = /\d丁目$/u.test(plain) ? plain.slice(0, -2) + "-" : null;
-  return (text) => {
-    if (text.includes(plain)) return true;
-    if (start === null) return false;
+  if (!/\d丁目$/u.test(usualTerm)) return holds;
+  const start = usualTerm.slice(0, -2) + "-";
+  return (forms) => {
+    if (holds(forms)) return true;
+    const [text] = forms;
     for (let at = text.indexOf(start); at !== -1; at = text.indexOf(start, at + 1))
       if (!/^\d/u.test(start) || !/\d/u.test(text[at - 1] ?? "")) return true;
     return false;

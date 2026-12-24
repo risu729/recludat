@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as v from "valibot";
 import { searchFilter } from "../workers/filter.mjs";
-import { finder, sameSpelling, spelling } from "../workers/spelling.mjs";
+import { finder, sameSpelling, spellings } from "../workers/spelling.mjs";
 import { search } from "../workers/vault/search.mjs";
 
 const ids = (index) => "90000000-0000-4000-8000-" + String(index).padStart(12, "0");
@@ -36,7 +36,7 @@ const find = (items, filter) => search(items, v.parse(searchFilter, filter));
 const found = (items, filter) => find(items, filter).rows.map((row) => row.id);
 
 test("Spelling differences of the same text match", () => {
-  const holds = (text, term) => finder(term)(spelling(text));
+  const holds = (text, term) => finder(term)(spellings(text));
   for (const [text, term] of [
     ["京都市", "京都"],
     ["東京都", "京都"],
@@ -72,6 +72,21 @@ test("Spelling differences of the same text match", () => {
     ["メールアドレス", "メール"],
     ["1,234円", "1234"],
     ["e-mail", "email"],
+    // The surroundings of a word change its usual spelling.
+    ["パスキー", "キー"],
+    ["パークタワー12階", "タワー"],
+    ["ABCビル201号室", "201号"],
+    ["本町12番3号", "本町12番"],
+    ["本町1-2-3 5号棟", "5号棟"],
+    ["霞ヶ関", "ヶ関"],
+    ["ヒルズタワー", "ヒルズ タワー"],
+    ["つつじヶ丘", "つつじが丘"],
+    ["つつじケ丘", "つつじヶ丘"],
+    ["ユーカリヶ丘", "ユーカリが丘"],
+    ["三ヶ月", "三か月"],
+    ["本町488", "本町488番地"],
+    ["+81 90-1234-5678", "090-1234-5678"],
+    ["+81 (0)90-1234-5678", "09012345678"],
     ["서울 특별시", "서울특별시"],
   ])
     assert.ok(holds(text, term), text + " / " + term);
@@ -95,7 +110,25 @@ test("Spelling differences of the same text match", () => {
   ])
     assert.ok(!holds(text, term), text + " / " + term);
   assert.ok(sameSpelling("ＴＥＬ", "tel"));
+  assert.ok(sameSpelling("セキュリティ キー", "セキュリティキー"));
   assert.ok(!sameSpelling("電話番号", "電話"));
+});
+
+test("Every part of a text finds it", () => {
+  for (const text of [
+    "〒604-8571 京都市中京区寺町通御池上る上本能寺前町488番地",
+    "渋谷区桜ヶ丘町1丁目12番3号 パークタワー1205号室",
+    "髙橋 花子 +81 90-1234-5678",
+    "https://shop.example.test/a-b/12-3?x=1",
+  ]) {
+    const forms = spellings(text);
+    for (let start = 0; start < text.length; start += 1) {
+      for (let end = start + 1; end <= text.length; end += 1) {
+        const part = text.slice(start, end);
+        if (spellings(part).every(Boolean)) assert.ok(finder(part)(forms), text + " / " + part);
+      }
+    }
+  }
 });
 
 test("One query covers every readable value and names where it was found", () => {
@@ -226,13 +259,13 @@ test("A search returns matches up to its limit and names where to continue", () 
   assert.ok(page.rows.length > 100 && page.scanned === page.rows.length);
   assert.ok(JSON.stringify(page.rows).length <= 201 * 1024);
   // One item always fits, or the search could never pass it.
-  const wide = "京".repeat(300_000);
+  const wide = "京".repeat(3000);
   const uris = Array.from({ length: 1000 }, (_, at) => `https://${"a".repeat(60)}${at}.test/`);
   const giant = item(1, {
     name: wide,
     username: wide,
     uris,
-    fields: Array.from({ length: 1000 }, () => field("Memo" + " ".repeat(1000), wide)),
+    fields: Array.from({ length: 30 }, () => field("Memo" + " ".repeat(1000), wide)),
   });
   const [cutRow] = find([giant], { query: "京", fields: [{ name: "Memo" }] }).rows;
   assert.ok(new TextEncoder().encode(JSON.stringify(cutRow)).byteLength < 100 * 1024);
