@@ -300,7 +300,9 @@ a password. Changes apply to personal items only.
    the client has read or that its own last change produced, and only once.
    Recludat has no approval page. The owner decided on 2026-12-24 to have none
    for overwriting values. The changes here follow the same rule because each
-   one can be undone. Tool annotations let a client ask first. Recludat does not
+   one can be undone. On the same day the owner approved all eight tools for
+   regular use through the MCP Portal. A further change tool needs its own
+   approval there. Tool annotations let a client ask first. Recludat does not
    know whether it did.
 2. **Prepare.** [Vault](../workers/vault/changes.mjs) reads the account again
    and checks the item in its latest state. The
