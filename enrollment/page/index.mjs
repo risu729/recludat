@@ -65,12 +65,20 @@ function connected(message) {
   show("Vault connected", message, "connected");
 }
 
+// The deployment alone names a Vaultwarden server. The page never takes a URL.
+function offer(vaultwarden) {
+  const option = byId("vaultwarden");
+  option.hidden = option.disabled = vaultwarden === null;
+  option.value = vaultwarden ?? "";
+  option.textContent = vaultwarden ? "Vaultwarden · " + new URL(vaultwarden).host : "";
+}
+
 async function refresh(failure, revoked = false) {
   if (!trusted()) return lock();
   const current = ++generation;
   show("Checking connection…", "Please wait while Recludat checks the stored connection.");
   try {
-    const state = await registrationState();
+    const { state, vaultwarden } = await registrationState();
     if (current !== generation) return;
     if (!trusted()) return lock();
     if (state === "empty") {
@@ -81,7 +89,8 @@ async function refresh(failure, revoked = false) {
           "reconnect",
         );
       } else {
-        show("Connect Bitwarden", "Choose the region where your account is hosted.", "setup");
+        offer(vaultwarden);
+        show("Connect your vault", "Choose the server where your account is hosted.", "setup");
       }
     } else if (state === "active") {
       connected("Recludat has a stored Bitwarden connection.");
@@ -183,8 +192,7 @@ async function enroll() {
   if (byId("setup").hidden || !byId("consent").checked || attempt) return;
   byId("consent").checked = false;
   byId("enroll").disabled = true;
-  if (!["cloud-us", "cloud-eu"].includes(byId("server").value))
-    return problem("Select a Bitwarden region.", "server");
+  if (!byId("server").value) return problem("Select a server.", "server");
   if (!byId("email").validity.valid) return problem("Enter a valid email address.", "email");
   if (!byId("password").value) return problem("Enter your master password.", "password");
   const current = ++generation;

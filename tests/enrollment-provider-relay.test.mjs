@@ -63,7 +63,16 @@ test("The private relay has no arbitrary requests, destinations, secrets, or ref
   };
   const relay = (request, extra = {}) => relayProvider(request, { ...grant, fetch, ...extra });
   await Promise.all(cases.map((request) => assert.rejects(relay(request), denied)));
-  await assert.rejects(relay(password, { server: "vaultwarden" }), denied);
+  const vaultwardenOrigin = "https://vaultwarden.example.test";
+  const other = "https://other.example.test";
+  for (const change of [
+    { server: "vaultwarden" },
+    { server: vaultwardenOrigin },
+    { server: other, vaultwardenOrigin },
+    { server: vaultwardenOrigin + "/", vaultwardenOrigin },
+    { server: "http://127.0.0.1", vaultwardenOrigin: "http://127.0.0.1" },
+  ])
+    await assert.rejects(relay(password, change), denied);
   await assert.rejects(relay(password, { email: "other@example.test" }), denied);
   for (const change of [
     { iss: "https://identity.bitwarden.com" },
@@ -79,6 +88,44 @@ test("The private relay has no arbitrary requests, destinations, secrets, or ref
     );
   }
   assert.equal(attempts, 0);
+});
+
+test("The relay reaches the deployment's Vaultwarden server and binds that server's tokens", async () => {
+  const vaultwardenOrigin = "https://vaultwarden.example.test";
+  const urls = [];
+  const relay = (request) =>
+    relayProvider(request, {
+      ...grant,
+      server: vaultwardenOrigin,
+      vaultwardenOrigin,
+      async fetch(url) {
+        urls.push(url);
+        return Response.json(rawFixture("v1").sync);
+      },
+    });
+  const issued = {
+    iss: vaultwardenOrigin + "|login",
+    client_id: "web",
+    device: crypto.randomUUID(),
+    aud: undefined,
+    scope: ["api", "offline_access"],
+  };
+  const read = (change) =>
+    relay({ op: "sync", accessToken: syntheticJwt({ ...issued, ...change }) });
+  for (const change of [
+    { iss: identity },
+    { iss: vaultwardenOrigin },
+    { iss: "https://other.example.test|login" },
+    { aud: "api" },
+    { scope: ["api"] },
+    { client_id: "browser" },
+    { sub: crypto.randomUUID() },
+    { email: "other@example.test" },
+  ])
+    await assert.rejects(read(change), denied);
+  assert.deepEqual(urls, []);
+  await read();
+  assert.deepEqual(urls, [vaultwardenOrigin + "/api/sync"]);
 });
 
 test("The relay rejects redirects, oversized responses, cancellations and private errors", async () => {

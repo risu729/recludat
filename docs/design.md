@@ -58,15 +58,17 @@ standalone owner comparison. The
 [full HTTPS test](../tests/owner-connection.test.mjs) exercises the Worker
 builds, browser and encrypted durable state with a simulated provider.
 
-1. Issue a fresh four-minute challenge for the owner-selected Bitwarden
-   region. Bind all requests to the same connection, grant ID, role, step
-   and expiry. Each private Worker creates its own P-256 recipient. Store
-   pending private material under separate keys. The
+1. Issue a fresh four-minute challenge for the server that the owner selects: a
+   region of Bitwarden's cloud or the one
+   [Vaultwarden origin](management.md#a-vaultwarden-server) that Sync's
+   deployment names. Sync refuses any other. Bind all requests to the same
+   connection, grant ID, role, step and expiry. Each private Worker creates its
+   own P-256 recipient. Store pending private material under separate keys. The
    [protection profiles](../workers/protection.mjs) use the maintained JOSE
    library, ECDH-ES and A256GCM for delivery, and direct A256GCM at rest.
-   Recipient encryption alone cannot establish the sender's identity.
-   The owner application, its publisher and the authenticated bindings
-   are trusted. Reserve each step durably before a provider request.
+   Recipient encryption alone cannot establish the sender's identity. The owner
+   application, its publisher and the authenticated bindings are trusted.
+   Reserve each step durably before a provider request.
 2. Derive the verifier and open the user symmetric key in a disposable
    Worker in the owner's browser. The approved hosted flow relays the
    verifier and any one-time codes through Sync during sign-in. Neither
@@ -74,7 +76,7 @@ builds, browser and encrypted durable state with a simulated provider.
    password verifier can authorize a login. This is an explicit trust in
    Sync. The browser separately seals the provider session for Sync and
    the user key for Vault. The user ID, email, account version, connection,
-   region and initial record digest must agree. Reject a changed digest
+   server and initial record digest must agree. Reject a changed digest
    during activation even when the change would be allowed later.
 3. Sync and Vault use separate SQLite Durable Objects and protection keys.
    A single conditional update advances a local generation. There is no
@@ -166,8 +168,8 @@ may supply a session or obtain a catalog.
 The host authenticates the launch before it calls Vault:
 
 1. At launch, `session()` returns the enrolled user, the enrollment generation
-   and the region. The host keeps them in its own launch record with a random
-   launch ID.
+   and either the cloud `region` or the origin of the Vaultwarden `server`. The
+   host keeps them in its own launch record with a random launch ID.
 2. `request(session, body)` takes exactly `launchId`, `userId` and
    `keyGeneration` from that record, and the body that the extension sent. The
    body names one operation and its inputs. A user, connection or revision

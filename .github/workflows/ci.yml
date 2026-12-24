@@ -36,6 +36,8 @@ jobs:
         run: mise run ci
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # Test the binding that only a build with a Vaultwarden server has.
+          VAULTWARDEN_ORIGIN: https://vaultwarden.example.test
       - name: Validate the Vault Worker
         uses: risu729/wrangler-deploy-action@v4.2.0
         with:
@@ -99,7 +101,10 @@ jobs:
       - name: Install locked dependencies
         run: mise deps
       # The deploy action uploads the Build Output; it does not build.
+      # Unset, the Sync build pins no Vaultwarden server.
       - name: Build and validate the production Workers
+        env:
+          VAULTWARDEN_ORIGIN: ${{ secrets.VAULTWARDEN_ORIGIN }}
         run: mise run check:output
       - name: Release only the current main head
         id: current

@@ -64,7 +64,8 @@ test("Only a pinned provider session with matching issuer, device, audience and 
   const vw = vaultwarden();
   assert.ok(isDeepStrictEqual(admitProviderSession(vw, pinned), vw));
   assert.throws(() => admitProviderSession(vw), denied);
-  assert.throws(() => admitProviderSession(session, pinned), denied);
+  // The cloud stays available beside a pinned server.
+  assert.ok(isDeepStrictEqual(admitProviderSession(session, pinned), session));
   for (const change of [
     { iss: vaultwardenOrigin },
     { iss: vaultwardenOrigin + "|refresh" },
