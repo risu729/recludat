@@ -67,8 +67,9 @@ The deployment names it. Neither the owner page nor a request can.
 
 Production sets no origin until the owner has decided on a server. The
 production build reads it from a secret of the GitHub `production` environment
-with the same name, only to keep it out of the public logs. An unset secret
-means the cloud only.
+with the same name, only to keep it out of the public logs. The job also masks
+every start of it, because `cf` shortens long values. An unset secret means the
+cloud only.
 
 ## Who can use each endpoint
 

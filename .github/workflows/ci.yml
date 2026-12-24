@@ -38,6 +38,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           # Test the binding that only a build with a Vaultwarden server has.
           VAULTWARDEN_ORIGIN: https://vaultwarden.example.test
+      # The builds below are validated as production makes them today.
+      - name: Build the Workers without a Vaultwarden server
+        run: mise run check:output
       - name: Validate the Vault Worker
         uses: risu729/wrangler-deploy-action@v4.2.0
         with:
@@ -101,6 +104,15 @@ jobs:
       - name: Install locked dependencies
         run: mise deps
       # The deploy action uploads the Build Output; it does not build.
+      # cf prints a shortened binding, which the secret's own mask would miss.
+      - name: Mask every start of the Vaultwarden origin
+        env:
+          VAULTWARDEN_ORIGIN: ${{ secrets.VAULTWARDEN_ORIGIN }}
+        run: |-
+          for ((n = ${#VAULTWARDEN_ORIGIN}; n > 12; n--)); do
+            start="${VAULTWARDEN_ORIGIN:0:n}"
+            echo "::add-mask::${start}"
+          done
       # Unset, the Sync build pins no Vaultwarden server.
       - name: Build and validate the production Workers
         env:

@@ -96,7 +96,11 @@ async function operation(request, env) {
   const { op, id } = input;
   if (op === "state") {
     exact(input, ["op"]);
-    const [{ visible }, offered] = await Promise.all([inspect(sync, vault), vaultwarden(sync)]);
+    const [{ visible }, offered] = await Promise.all([
+      inspect(sync, vault),
+      // Without this answer the owner can still see and revoke the connection.
+      vaultwarden(sync).catch(() => null),
+    ]);
     return { ...visible, vaultwarden: offered };
   }
   if (op === "start" || op === "revoke") {

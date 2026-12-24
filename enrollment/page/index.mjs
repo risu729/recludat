@@ -85,7 +85,7 @@ async function refresh(failure, revoked = false) {
       if (revoked) {
         show(
           "Connection revoked",
-          "End the session in Bitwarden separately. You can now enroll again.",
+          "End the session on your Bitwarden or Vaultwarden server separately. You can now enroll again.",
           "reconnect",
         );
       } else {
@@ -93,7 +93,7 @@ async function refresh(failure, revoked = false) {
         show("Connect your vault", "Choose the server where your account is hosted.", "setup");
       }
     } else if (state === "active") {
-      connected("Recludat has a stored Bitwarden connection.");
+      connected("Recludat has a stored connection.");
     } else if (state === "incomplete") {
       byId("updates").hidden = true;
       show(
@@ -119,7 +119,7 @@ function method() {
   const email = byId("provider").value === "1";
   byId("send").hidden = !email || sentEmail;
   byId("status").textContent = email
-    ? "Enter the code from your Bitwarden email."
+    ? "Enter the code from the email your server sent."
     : "Enter the current code from your authenticator app.";
   byId("code").value = "";
   byId("error").hidden = true;
@@ -142,7 +142,7 @@ function challenge(request, signal) {
 
   show(
     device ? "Verify this device" : "Two-step login",
-    "Enter the new-device code Bitwarden sent by email.",
+    "Enter the new-device code your server sent by email.",
     "challenge",
     "cancel",
   );
@@ -183,7 +183,7 @@ function takeInput() {
     email: byId("email").value.trim(),
     password: byId("password").value,
   };
-  show("Connecting…", "Keep this page open while Bitwarden verifies your sign-in.", "cancel");
+  show("Connecting…", "Keep this page open while your server verifies your sign-in.", "cancel");
   return input;
 }
 
@@ -256,7 +256,7 @@ byId("revoke").onclick = () => {
   if (!trusted()) return lock();
   show(
     "Revoke connection?",
-    "This removes the stored session from Sync and the protected key from Vault. End the Bitwarden session separately in Bitwarden.",
+    "This removes the stored session from Sync and the protected key from Vault. End the session on your Bitwarden or Vaultwarden server separately.",
     "confirmation",
   );
   byId("keep").focus();

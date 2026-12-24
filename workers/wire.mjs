@@ -21,7 +21,7 @@ export function serverEnvironment(server) {
   if (server === "cloud-us") return { kind: "cloud", region: "us" };
   if (server === "cloud-eu") return { kind: "cloud", region: "eu" };
   check(typeof server === "string" && server.length <= 2048);
-  check(server.startsWith("https://") && URL.parse(server)?.origin === server);
+  check(/^https:\/\/[^*]+$/u.test(server) && URL.parse(server)?.origin === server);
   return { kind: "self-hosted", baseUrl: server };
 }
 export function stampOf(record) {

@@ -42,6 +42,7 @@ test("Sync starts a connection to the cloud or to the deployment's Vaultwarden s
     vaultwardenOrigin + "/",
     vaultwardenOrigin + "/path",
     "https://user@vaultwarden.example.test",
+    "https://*.example.test",
     "HTTPS://vaultwarden.example.test",
     undefined,
   ])

@@ -20,6 +20,7 @@ import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
 import { rawFixture } from "./fixtures.mjs";
 import { owner } from "../workers/mcp/enroll.mjs";
 import { serve } from "../workers/mcp/server.mjs";
+import { newTicket } from "../workers/ticket.mjs";
 
 initSync({ module: new WebAssembly.Module(readFileSync(".build/credential_client_bg.wasm")) });
 const host = "owner.example.test";
@@ -277,6 +278,10 @@ function cloud(base, records, vaultwarden) {
       ),
       fixture("tester", relayHost, {
         GUEST: service("recludat-sync", "Enrollment"),
+        OWNER: {
+          ...service("recludat-sync", "Enrollment"),
+          props: { consumer: "recludat-owner", scope: "enroll-v1" },
+        },
         SNOOP: service("recludat-vault", "Enrollment"),
         SOURCE: service("recludat-sync", "Refresh"),
         PATEAT: service("recludat-vault", "Pateat"),
@@ -470,11 +475,14 @@ async function withOwner(check, { records, revision, vaultwarden } = {}) {
       state: "empty",
       vaultwarden: vaultwarden ? vaultwardenOrigin : null,
     });
-    for (const server of [
-      "https://other.example.test",
-      ...(vaultwarden ? [] : [vaultwardenOrigin]),
-    ])
+    const { id: unused } = await tester.OWNER.status();
+    const refuse = async (server) => {
       assert.equal((await submit({ op: "start", revision: seen, server })).status, 409);
+      // Sync refuses it as well, without the check in MCP.
+      assert.equal(await tester.OWNER.begin(unused, newTicket(server)), null);
+    };
+    await refuse("https://other.example.test");
+    if (!vaultwarden) await refuse(vaultwardenOrigin);
     await page.selectOption("#server", vaultwarden ? vaultwardenOrigin : "cloud-eu");
     await page.fill("#email", email);
     await page.fill("#password", v1Password);
