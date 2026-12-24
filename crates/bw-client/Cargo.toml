@@ -14,6 +14,7 @@ base64 = "=0.23.1"
 bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "e5d44db24d3a9f49ada86a60b374036a38903b76", features = ["internal", "wasm"] }
 bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "e5d44db24d3a9f49ada86a60b374036a38903b76" }
 bitwarden-random = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "e5d44db24d3a9f49ada86a60b374036a38903b76" }
+bitwarden-ssh = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "e5d44db24d3a9f49ada86a60b374036a38903b76" }
 bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "e5d44db24d3a9f49ada86a60b374036a38903b76" }
 chrono = { version = "=0.4.46", default-features = false }
 ciborium = { version = "=0.2.2", default-features = false }

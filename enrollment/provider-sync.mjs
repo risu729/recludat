@@ -162,7 +162,8 @@ const loginKeys = "type folderId favorite reprompt key name notes login data enc
 const noteKeys = loginKeys.replace("login", "secureNote");
 const updateKeys =
   loginKeys +
-  " card identity secureNote fields passwordHistory attachments2 lastKnownRevisionDate archivedDate";
+  " card identity secureNote sshKey bankAccount driversLicense passport" +
+  " fields passwordHistory attachments2 lastKnownRevisionDate archivedDate";
 
 function closed(body, keys) {
   const known = keys.split(" ");

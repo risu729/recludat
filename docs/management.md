@@ -254,7 +254,7 @@ These tools each make one change to the personal vault. Every call needs the
 | `move_item` | Item ID and folder ID, or null for no folder |
 | `archive_item`, `unarchive_item` | Item ID |
 | `trash_item`, `restore_item` | Item ID. Bitwarden empties the trash after 30 days. |
-| `set_item_values` | Item ID and up to 20 values for name, notes, login, card, identity or existing custom fields. `generate` creates a password. Null clears a value. `overwrite: true` allows replacing existing values. |
+| `set_item_values` | Item ID and up to 20 values for name, notes, existing custom fields and the [values of its type](../workers/values.mjs). Dates have the form `YYYY-MM-DD`. For an SSH key only the private key can be set. `generate` creates a password. Null clears a value. `overwrite: true` allows replacing existing values. |
 | `edit_item_uris` | Item ID, HTTP(S) URIs to add, and URIs to remove as `get_item` shows them |
 | `restore_item_values`, `restore_item_uris` | Item ID and a version from `list_item_history`, with the fields to restore |
 

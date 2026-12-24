@@ -144,6 +144,8 @@ const limits = {
   uri: 10_000,
   password: 5000,
   value: 5000,
+  privateKey: 5000,
+  publicKey: 5000,
 };
 
 function tooLong(value, name) {

@@ -7,10 +7,12 @@ use bitwarden_core::{
     key_management::{KeySlotIds, SymmetricKeySlotId},
 };
 use bitwarden_crypto::{CompositeEncryptable, Decryptable, KeyStoreContext, PrimitiveEncryptable};
+use bitwarden_ssh::import::import_key;
 use bitwarden_vault::{
     Cipher, CipherType, CipherView, FieldType, LoginUriView, LoginView, PasswordHistoryView,
+    SshKeyView,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use ciborium::Value as Cbor;
 use js_sys::Function;
 use serde::Deserialize;
@@ -59,6 +61,31 @@ enum Slot {
     Ssn,
     PassportNumber,
     LicenseNumber,
+    PrivateKey,
+    BankName,
+    NameOnAccount,
+    AccountType,
+    AccountNumber,
+    RoutingNumber,
+    BranchNumber,
+    Pin,
+    SwiftCode,
+    Iban,
+    BankContactPhone,
+    DateOfBirth,
+    IssuingCountry,
+    IssuingState,
+    IssueDate,
+    ExpirationDate,
+    IssuingAuthority,
+    LicenseClass,
+    Surname,
+    GivenName,
+    Sex,
+    BirthPlace,
+    Nationality,
+    PassportType,
+    NationalIdentificationNumber,
     Custom,
 }
 
@@ -101,10 +128,53 @@ fn finish(outcome: Outcome<Value>) -> Result<Value, JsValue> {
     }
 }
 
+/// A stored value. The SDK opens a date as one, but encrypts its text.
+enum Held<'a> {
+    Text(&'a mut Option<String>),
+    Date(&'a mut Option<NaiveDate>),
+}
+
+impl<'a> From<&'a mut Option<String>> for Held<'a> {
+    fn from(value: &'a mut Option<String>) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl<'a> From<&'a mut Option<NaiveDate>> for Held<'a> {
+    fn from(value: &'a mut Option<NaiveDate>) -> Self {
+        Self::Date(value)
+    }
+}
+
+impl Held<'_> {
+    fn get(&self) -> Option<String> {
+        match self {
+            Self::Text(value) => (*value).clone(),
+            Self::Date(value) => value.map(|date| date.to_string()),
+        }
+    }
+
+    fn set(&mut self, new: Option<&str>) -> Outcome<()> {
+        match self {
+            Self::Text(value) => **value = new.map(str::to_owned),
+            Self::Date(value) => **value = new.map(date).transpose()?,
+        }
+        Ok(())
+    }
+}
+
+/// Accept only `YYYY-MM-DD`, the form in which clients store a date.
+fn date(text: &str) -> Outcome<NaiveDate> {
+    text.parse()
+        .ok()
+        .filter(|date: &NaiveDate| text.len() == 10 && date.to_string() == text)
+        .ok_or(Stop::Refused("unsupported-value"))
+}
+
 /// Where a value lives. The path is the same in the encrypted item.
 struct Place<'a> {
     path: Vec<Key>,
-    value: &'a mut Option<String>,
+    value: Held<'a>,
     kind: Option<FieldType>,
 }
 
@@ -125,18 +195,21 @@ fn stored<'a>(record: &'a Value, path: &[Key]) -> &'a Value {
 /// item types under one name.
 fn sealed_place<'a>(content: &'a mut Cbor, path: &[Key]) -> Option<&'a mut Cbor> {
     path.iter().try_fold(content, |node, key| match key {
-        Key::Name("login" | "card" | "identity") => property(node, "typeData"),
+        Key::Name(
+            "login" | "card" | "identity" | "sshKey" | "bankAccount" | "driversLicense"
+            | "passport",
+        ) => property(node, "typeData"),
         Key::Name(name) => property(node, name),
         Key::Index(index) => node.as_array_mut()?.get_mut(*index),
     })
 }
 
 fn builtin(view: &mut CipherView, slot: Slot) -> Option<Place<'_>> {
-    let (group, key, value) = match view.r#type {
+    let (group, key, value): (_, _, Held<'_>) = match view.r#type {
         _ if slot == Slot::Notes => {
             return Some(Place {
                 path: vec![Key::Name("notes")],
-                value: &mut view.notes,
+                value: (&mut view.notes).into(),
                 kind: None,
             });
         }
@@ -148,7 +221,7 @@ fn builtin(view: &mut CipherView, slot: Slot) -> Option<Place<'_>> {
                 Slot::Totp => ("totp", &mut login.totp),
                 _ => return None,
             };
-            ("login", key, value)
+            ("login", key, value.into())
         }
         CipherType::Card => {
             let card = view.card.as_mut()?;
@@ -161,7 +234,7 @@ fn builtin(view: &mut CipherView, slot: Slot) -> Option<Place<'_>> {
                 Slot::Code => ("code", &mut card.code),
                 _ => return None,
             };
-            ("card", key, value)
+            ("card", key, value.into())
         }
         CipherType::Identity => {
             let identity = view.identity.as_mut()?;
@@ -186,7 +259,69 @@ fn builtin(view: &mut CipherView, slot: Slot) -> Option<Place<'_>> {
                 Slot::LicenseNumber => ("licenseNumber", &mut identity.license_number),
                 _ => return None,
             };
-            ("identity", key, value)
+            ("identity", key, value.into())
+        }
+        CipherType::BankAccount => {
+            let account = view.bank_account.as_mut()?;
+            let (key, value) = match slot {
+                Slot::BankName => ("bankName", &mut account.bank_name),
+                Slot::NameOnAccount => ("nameOnAccount", &mut account.name_on_account),
+                Slot::AccountType => ("accountType", &mut account.account_type),
+                Slot::AccountNumber => ("accountNumber", &mut account.account_number),
+                Slot::RoutingNumber => ("routingNumber", &mut account.routing_number),
+                Slot::BranchNumber => ("branchNumber", &mut account.branch_number),
+                Slot::Pin => ("pin", &mut account.pin),
+                Slot::SwiftCode => ("swiftCode", &mut account.swift_code),
+                Slot::Iban => ("iban", &mut account.iban),
+                Slot::BankContactPhone => ("bankContactPhone", &mut account.bank_contact_phone),
+                _ => return None,
+            };
+            ("bankAccount", key, value.into())
+        }
+        CipherType::DriversLicense => {
+            let license = view.drivers_license.as_mut()?;
+            let (key, value) = match slot {
+                Slot::FirstName => ("firstName", (&mut license.first_name).into()),
+                Slot::MiddleName => ("middleName", (&mut license.middle_name).into()),
+                Slot::LastName => ("lastName", (&mut license.last_name).into()),
+                Slot::DateOfBirth => ("dateOfBirth", (&mut license.date_of_birth).into()),
+                Slot::LicenseNumber => ("licenseNumber", (&mut license.license_number).into()),
+                Slot::IssuingCountry => ("issuingCountry", (&mut license.issuing_country).into()),
+                Slot::IssuingState => ("issuingState", (&mut license.issuing_state).into()),
+                Slot::IssueDate => ("issueDate", (&mut license.issue_date).into()),
+                Slot::ExpirationDate => ("expirationDate", (&mut license.expiration_date).into()),
+                Slot::IssuingAuthority => {
+                    ("issuingAuthority", (&mut license.issuing_authority).into())
+                }
+                Slot::LicenseClass => ("licenseClass", (&mut license.license_class).into()),
+                _ => return None,
+            };
+            ("driversLicense", key, value)
+        }
+        CipherType::Passport => {
+            let passport = view.passport.as_mut()?;
+            let (key, value) = match slot {
+                Slot::Surname => ("surname", (&mut passport.surname).into()),
+                Slot::GivenName => ("givenName", (&mut passport.given_name).into()),
+                Slot::DateOfBirth => ("dateOfBirth", (&mut passport.date_of_birth).into()),
+                Slot::Sex => ("sex", (&mut passport.sex).into()),
+                Slot::BirthPlace => ("birthPlace", (&mut passport.birth_place).into()),
+                Slot::Nationality => ("nationality", (&mut passport.nationality).into()),
+                Slot::IssuingCountry => ("issuingCountry", (&mut passport.issuing_country).into()),
+                Slot::PassportNumber => ("passportNumber", (&mut passport.passport_number).into()),
+                Slot::PassportType => ("passportType", (&mut passport.passport_type).into()),
+                Slot::NationalIdentificationNumber => (
+                    "nationalIdentificationNumber",
+                    (&mut passport.national_identification_number).into(),
+                ),
+                Slot::IssuingAuthority => {
+                    ("issuingAuthority", (&mut passport.issuing_authority).into())
+                }
+                Slot::IssueDate => ("issueDate", (&mut passport.issue_date).into()),
+                Slot::ExpirationDate => ("expirationDate", (&mut passport.expiration_date).into()),
+                _ => return None,
+            };
+            ("passport", key, value)
         }
         _ => return None,
     };
@@ -226,7 +361,7 @@ fn place<'a>(view: &'a mut CipherView, target: &Target) -> Outcome<Place<'a>> {
     Ok(Place {
         path: vec![Key::Name("fields"), Key::Index(index), Key::Name("value")],
         kind: Some(field.r#type),
-        value: &mut field.value,
+        value: (&mut field.value).into(),
     })
 }
 
@@ -237,6 +372,7 @@ struct Edit<'a> {
     view: CipherView,
     changed: CipherView,
     written: Vec<Vec<Key>>,
+    blank: Vec<Vec<Key>>,
     history: Vec<PasswordHistoryView>,
     now: DateTime<Utc>,
 }
@@ -255,6 +391,7 @@ impl<'a> Edit<'a> {
             changed: view.clone(),
             view,
             written: Vec::new(),
+            blank: Vec::new(),
             history: Vec::new(),
             now,
         })
@@ -273,10 +410,14 @@ impl<'a> Edit<'a> {
             self.written.push(vec![Key::Name("name")]);
             return Ok(());
         }
-        let place = place(&mut self.changed, target)?;
-        let old = place.value.clone().filter(|value| !value.is_empty());
+        let mut place = place(&mut self.changed, target)?;
+        let old = place.value.get();
+        if old.is_none() {
+            self.blank.push(place.path.clone());
+        }
+        let old = old.filter(|value| !value.is_empty());
         let new = accept(place.kind, old.is_some())?;
-        place.value.clone_from(&new);
+        place.value.set(new.as_deref())?;
         self.written.push(place.path);
         // Never report whether the values were equal. That would let a caller
         // test guesses against a value that it cannot read.
@@ -303,6 +444,22 @@ impl<'a> Edit<'a> {
         Ok(())
     }
 
+    /// Replace an SSH key. Its public key and fingerprint always belong to the
+    /// private key, so no caller can set them on their own.
+    fn write_key(&mut self, new: SshKeyView, overwrite: bool) -> Outcome<()> {
+        let key = self.changed.ssh_key.as_mut();
+        let key = key.ok_or(Stop::Refused("unsupported-field"))?;
+        if !overwrite && !key.private_key.is_empty() {
+            return Err(Stop::Refused("not-empty"));
+        }
+        *key = new;
+        for name in ["privateKey", "publicKey", "fingerprint"] {
+            self.written
+                .push(vec![Key::Name("sshKey"), Key::Name(name)]);
+        }
+        Ok(())
+    }
+
     /// Encrypt what changed. The caller keeps the exact stored text of all
     /// other values, unless the item has only a single ciphertext.
     async fn seal(mut self) -> Outcome<Value> {
@@ -310,6 +467,16 @@ impl<'a> Edit<'a> {
         self.history.truncate(HISTORY);
         if self.cipher.data.is_some() {
             return self.seal_content().await;
+        }
+        // The SDK leaves out a value of these types that it cannot read. Never
+        // take one for an empty value.
+        let record = serde_json::to_value(&self.cipher).map_err(|_| denied())?;
+        if self
+            .blank
+            .iter()
+            .any(|path| !stored(&record, path).is_null())
+        {
+            return Err(Stop::Refused("unsupported-item"));
         }
         let mut context = self.client.internal.get_key_store().context();
         let key = item_key(&mut context, &self.cipher)?;
@@ -378,7 +545,14 @@ impl<'a> Edit<'a> {
             self.history.truncate(HISTORY);
             self.changed.password_history = Some(self.history);
         }
+        let blank = self.blank;
         let edit = |content: &mut Cbor| {
+            // The same as for an item without a single ciphertext.
+            for path in &blank {
+                if !sealed_place(content, path)?.is_null() {
+                    return None;
+                }
+            }
             for (path, value) in values {
                 *sealed_place(content, &path)? = Cbor::serialized(&value).ok()?;
             }
@@ -403,6 +577,15 @@ fn encrypted(
     };
     let sealed = value.encrypt(context, key).map_err(|_| denied())?;
     serde_json::to_value(sealed).map_err(|_| denied())
+}
+
+/// Read a private key as the official clients import one. They store it in the
+/// OpenSSH format and without a passphrase.
+fn ssh_key(value: Option<String>) -> Outcome<SshKeyView> {
+    value
+        .and_then(|text| import_key(text, None).ok())
+        .map(SshKeyView::from)
+        .ok_or(Stop::Refused("unsupported-value"))
 }
 
 /// Replace values with ones from the caller, or with a new password.
@@ -430,6 +613,10 @@ pub(super) async fn set_values(
                 Some(_) => return Err(Stop::Failed(denied())),
                 None => value,
             };
+            if field == Slot::PrivateKey && name.is_none() {
+                edit.write_key(ssh_key(value)?, overwrite)?;
+                continue;
+            }
             edit.write(&Target { field, name }, |kind, exists| {
                 if exists && !overwrite {
                     return Err(Stop::Refused("not-empty"));
@@ -472,13 +659,18 @@ pub(super) async fn restore_values(
                 edit.write(target, |_, _| Ok(Some(name)))?;
                 continue;
             }
+            if target.field == Slot::PrivateKey && target.name.is_none() {
+                let key = old.ssh_key.clone();
+                edit.write_key(key.ok_or(Stop::Refused("unsupported-field"))?, true)?;
+                continue;
+            }
             let from = place(&mut old, target)?;
             edit.write(target, |kind, _| {
                 // The owner may have hidden this field since then.
                 if kind != from.kind {
                     return Err(Stop::Refused("field-type-changed"));
                 }
-                Ok(from.value.clone())
+                Ok(from.value.get())
             })?;
         }
         edit.seal().await
