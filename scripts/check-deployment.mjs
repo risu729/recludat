@@ -14,6 +14,7 @@ const released = phase
 await checkDeployment(
   env.CLOUDFLARE_ACCOUNT_ID,
   env.CLOUDFLARE_API_TOKEN,
+  env.MCP_HOST,
   fetch,
   released,
   phase === "verify" ? "mcp" : phase,

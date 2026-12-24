@@ -206,10 +206,18 @@ provider objects away from the management service binding.
    and enrollment entrypoints exist. Bind `MCP_HOST`, `ACCESS_ISSUER`,
    `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` and `OWNER_SUBJECT` as retained Worker
    secrets. The issuer is the HTTPS team origin without a trailing slash. The
-   host has no scheme or path. Keep development and preview URLs off. Attach
-   only the exact protected custom domain. Limit the production token to
-   Individual Workers Editor on these three existing Workers. Manage the domain
-   separately. An empty Worker has no secrets to inherit, so the
+   host has no scheme or path. Keep development and preview URLs off. The
+   production build declares only the protected host from `MCP_HOST`, and the
+   MCP release attaches it as a custom domain. Give Sync and Vault no host.
+   Changing the host needs separate maintenance: the first check stops while the
+   old domain is attached. The Worker also inherits its old `MCP_HOST` and would
+   deny every request at the new host, which no check detects. The action tests
+   for conflicting domains and the domain permission only in the MCP step, so
+   such a failure leaves Vault and Sync released. Fix the cause and rerun. A
+   first release into a recreated Worker attaches the host through `cf deploy`,
+   without the action's conflict check. Limit the production token to Individual
+   Workers Editor on these three existing Workers and Workers Routes Write on
+   the host's zone. An empty Worker has no secrets to inherit, so the
    [first release](../scripts/first-release.mjs) passes the five settings to
    `cf deploy` in a temporary file. It reads them from secrets of the GitHub
    `production` environment with the same names. The check before the first
@@ -220,9 +228,11 @@ provider objects away from the management service binding.
    and the owner, and grant no access. Keep the values out of the workflow file,
    the repository and logs. Every check of a deployed MCP Worker requires the
    assets binding, the three service bindings and the five settings at full
-   traffic. Check Access, static asset routing, distinct audiences and the
-   custom domain separately. Avoid concurrent changes to configuration or
-   versions.
+   traffic. The checks also stop at any custom domain on Vault or Sync and at
+   any other than the protected host on MCP. After a release that host must be
+   attached. They cannot read routes. Check Access, static asset routing,
+   distinct audiences and the zone's routes separately. Avoid concurrent changes
+   to configuration or versions.
 4. Verify unauthenticated denial, owner access and rejection of each
    audience on the other path. Check both cookies together, direct asset
    requests and aliases. Register only `/mcp` in the Portal. Confirm the
