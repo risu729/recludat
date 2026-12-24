@@ -96,14 +96,9 @@ function authentication(session) {
 // automatic replay on transport, authentication, or persistence failure.
 export async function refreshProvider(input, options = {}) {
   try {
-    const {
-      signal,
-      fetch = globalThis.fetch.bind(globalThis),
-      onRotate,
-      vaultwardenOrigin,
-    } = options;
+    const { signal, fetch = globalThis.fetch.bind(globalThis), onRotate } = options;
     check(signal === undefined || signal instanceof AbortSignal);
-    let session = admitProviderSession(input, { vaultwardenOrigin });
+    let session = admitProviderSession(input);
     const clientId = tokenClaims(session.accessToken, 0).client_id;
     const transport = { fetch, signal, clientId };
     const { identityUrl, apiUrl } = bitwardenEndpoints(session.profile);
@@ -132,13 +127,10 @@ export async function refreshProvider(input, options = {}) {
         refreshToken: reply.refresh_token,
         expiresIn: reply.expires_in,
       };
-      session = admitProviderSession(
-        {
-          ...session,
-          ...sessionTokens(renewed, { ...session, clientId }, Date.now()),
-        },
-        { vaultwardenOrigin },
-      );
+      session = admitProviderSession({
+        ...session,
+        ...sessionTokens(renewed, { ...session, clientId }, Date.now()),
+      });
       check((await onRotate(structuredClone(session))) === true);
     }
     check(session.expiresAt > Date.now());
