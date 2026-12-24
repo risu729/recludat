@@ -300,7 +300,7 @@ personal items only.
 | Change | Provider request | Refused when |
 | --- | --- | --- |
 | Create a login with a generated password | `POST /ciphers` | The folder does not exist |
-| Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible field would hold an authenticator seed, or the update would lose data |
+| Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible value is one that reads would hide, such as an authenticator seed, or the update would lose data |
 | Create a secure note | `POST /ciphers` | The folder does not exist |
 | Create a card or an identity | `POST /ciphers` | The folder does not exist, or an expiry date has a form that Bitwarden's apps cannot show |
 | Create a folder | `POST /folders` | The exact name exists |

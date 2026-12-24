@@ -113,7 +113,7 @@ export const changes = {
   create_item: {
     op: "create-item",
     description:
-      "Save a new personal card or identity. Pass exactly one of card and identity, with the properties that the user gave. For a card, expMonth is 1 to 12 without a leading zero, expYear has four digits, and Bitwarden's apps know the brands Visa, Mastercard, Amex, Discover, Diners Club, JCB, Maestro, UnionPay, RuPay and Other. get_item never returns the full card number or the security code, but shows every property of an identity. Search for an existing item first. Use create_login and create_note for the other kinds, and add_field for custom fields.",
+      "Save a new personal card or identity. Pass exactly one of card and identity, with the properties that the user gave. For a card, expMonth is 1 to 12 without a leading zero, expYear has four digits, and Bitwarden's apps know the brands Visa, Mastercard, Amex, Discover, Diners Club, JCB, Maestro, UnionPay, RuPay and Other. For an identity, the apps offer the titles Mr, Mrs, Ms, Mx and Dr in English and show another one as empty when editing. get_item never returns the full card number or the security code, but shows every property of an identity. Search for an existing item first. Use create_login and create_note for the other kinds, and add_field for custom fields.",
     schema: v.pipe(
       v.strictObject({
         name: text(200),
@@ -136,7 +136,7 @@ export const changes = {
   add_field: {
     op: "add-field",
     description:
-      "Append one text, boolean or hidden custom field to a personal item. Set hidden to true for a password, code or other secret, and never put one in a visible field. No tool returns the value of a hidden field. Refused if the item already has a field with this name, including a hidden one.",
+      "Append one text, boolean or hidden custom field to a personal item. Set hidden to true for a password, code or other secret, whose value must be a string, and never put one in a visible field. No tool returns the value of a hidden field. Refused if the item already has a field with this name, including a hidden one.",
     schema: v.pipe(
       v.strictObject({
         id: uuid,

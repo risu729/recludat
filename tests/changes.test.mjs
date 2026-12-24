@@ -658,7 +658,7 @@ for (const name of ["v1", "v2"])
 for (const name of ["uri-totp", "v2"])
   test(`A new hidden field shows its value to nobody: ${name}`, (t) =>
     compare(name, async ({ enrollment }) => {
-      const { raw, change, detail, upstream, id } = await open(t, name, enrollment);
+      const { raw, change, detail, read, upstream, id } = await open(t, name, enrollment);
       const before = (await detail(id)).fields;
       const value = "otpauth://totp/demo?secret=JBSWY3DPEHPK3PXP";
       const field = { id, name: "Recovery", type: "hidden", value };
@@ -679,7 +679,34 @@ for (const name of ["uri-totp", "v2"])
       const replace = (overwrite) => change("set-values", { id, values, overwrite });
       assert.equal((await replace(false)).reason, "not-empty");
       assert.equal((await replace(true)).status, "done");
+      const results = [
+        await readTool("get_item", { id }, { read }),
+        await readTool("search_items", {}, { read }),
+        await readTool("search_items", { query: "Next" }, { read }),
+        await readTool("list_changes", {}, { read }),
+        await readTool("list_item_history", { id }, { read }),
+      ];
+      assert.ok(!/JBSWY3DPEHPK3PXP|Next/u.test(JSON.stringify(results)));
+      assert.deepEqual(results[2].items, []);
     }));
+
+test("A new card with a lost answer is found again and never sent twice", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, snapshot, upstream } = await open(t, "v1", enrollment);
+    upstream.answer = () => {
+      throw new Error("Connection lost");
+    };
+    const args = { name: "Card", notes: null, folderId: null };
+    const expected = await snapshot();
+    const card = { number: "4111111111111111", code: "987" };
+    const first = await change("create-item", { ...args, content: { card } }, expected);
+    assert.deepEqual([first.status, first.id], ["done", raw.ciphers.at(-1).id]);
+    // The order of the properties has no meaning.
+    const same = { code: card.code, number: card.number };
+    const again = await change("create-item", { content: { card: same }, ...args }, expected);
+    assert.deepEqual([again.status, again.id], ["done", first.id]);
+    assert.equal(upstream.requests.length, 1);
+  }));
 
 for (const name of ["uri-totp", "uri-passkey"])
   test(`Adding a field keeps all other ciphertext: ${name}`, (t) =>
