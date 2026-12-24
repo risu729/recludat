@@ -3,7 +3,7 @@ import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
-const sdk = "69320d32075c0dc27a893e35ecaecbc7671b3e7e";
+const sdk = "e5d44db24d3a9f49ada86a60b374036a38903b76";
 const dependency = "@bitwarden/sdk-internal";
 const manifest = (path) => JSON.parse(readFileSync(path + "/package.json", "utf8"));
 const version = manifest("packages/provider").dependencies[dependency];
