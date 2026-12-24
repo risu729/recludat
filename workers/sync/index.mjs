@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authorized, ownerEntry, registration } from "../owner.mjs";
 import { AccountStore } from "../state.mjs";
-import { server, relay, stage, pull, confirm } from "./session.mjs";
+import { account, relay, stage, pull, confirm } from "./session.mjs";
 import { envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
 
 export class SyncState extends DurableObject {
@@ -21,9 +21,9 @@ export class SyncState extends DurableObject {
     await this.ctx.storage.setAlarm(ticket.expiresAt);
     return key;
   }
-  async server() {
+  async account() {
     try {
-      return await server(this.#store);
+      return await account(this.#store);
     } catch {
       return null;
     }
@@ -61,10 +61,10 @@ export class SyncState extends DurableObject {
   }
 }
 export class Enrollment extends ownerEntry("sync") {
-  // The connected server, for the owner to check, or null.
-  async server() {
+  // The connected account, for the owner to check, or null.
+  async account() {
     try {
-      return await registration(this.ctx, "sync").server();
+      return await registration(this.ctx, "sync").account();
     } catch {
       return null;
     }
