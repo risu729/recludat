@@ -79,7 +79,7 @@ a URL to fetch, an identity selector, a provider token or a password.
 
 | Tool | Request and result |
 | --- | --- |
-| `search_items` | Browse active items or filter by state, kind, folder, favorite status and query. A null folder selects unfiled items. Return a summary, username and hosts. |
+| `search_items` | Browse active items or filter by state, kind, folder, favorite status and query. A null folder selects unfiled items. Return a summary, username, hosts and the [card number parts](#card-numbers). |
 | `get_item` | Select one ID. Include the search snapshot to detect a change. Request `totp: true` only when the owner explicitly wants a current numeric code. |
 | `list_folders` | List personal folders, including empty ones. |
 
@@ -113,11 +113,37 @@ Do not infer a unique item from an incomplete listing.
 | Login | Username and eligible URI strings, including their query and fragment. Strip user information from URL authorities. Omit OTP URIs. |
 | Notes | Ordinary notes and secure-note content. The supported schema has no independent hidden flag for the notes property. |
 | Custom fields | Visible text and Boolean values, and links resolved from the allowed fields of this same item. Never copy a stored linked value. Exclude hidden values, secret targets and recognized seed fields. |
-| Card | Cardholder, brand, expiry month and year. Withhold the card number and security code. |
+| Card | Cardholder, brand, expiry month and year, and the [card number parts](#card-numbers). Withhold the rest of the number and the security code. |
 | Identity | All supported identity properties, including document numbers. |
 | Passkeys | Relying party, user display information and creation date. No private key, signing capability or reusable assertion. |
 | One-time code | Current eligible numeric TOTP on explicit request, validity boundary and period. No seed, setup URI, future codes or caller-supplied clock. Archived and trashed items are ineligible. Respect organization and collection limitations. |
 | Other types | SSH keys and newer unsupported item types contribute only to the count. Passwords, Bitwarden's history, raw attachments, private keys and unrecognized properties are excluded. |
+
+### Card numbers
+
+The owner asked on 2026-12-24 to read the last four digits, which tell cards
+apart, and as many leading digits as identify only the type of card.
+`search_items` and `get_item` return them for a card, for example
+`"cardNumber": { "first6": "411111", "last4": "1111" }`.
+
+| Digits in the stored number | `first6` | `last4` | Withheld |
+| --- | --- | --- | --- |
+| 14 to 19 | First six | Last four | 4 to 9 digits |
+| 12 or 13 | `null` | Last four | 8 or 9 digits |
+
+`cardNumber` is `null` for other items, a missing number, any other length and
+text other than digits, spaces and hyphens. Six leading digits are enough to
+identify the network and often identify the issuer as well. Issuer prefixes
+can have eight, but the extra two only narrow down the issuer. The first six
+and last four are also the baseline of the payment card industry's
+[truncation formats](https://www.pcisecuritystandards.org/faqs/1091/).
+
+Vault cuts the number, so the middle digits never reach the MCP Worker. A
+query does not match these digits, and a custom field linked to the number
+stays absent. Digits that a person typed after the number, such as a security
+code, can end up in `last4` while the total stays within 19 digits.
+
+### Untrusted values
 
 Visible values are untrusted data. A person can paste a credential into
 notes, a name, a query or any other readable field. No content filter can
@@ -145,9 +171,11 @@ These tools each make one change to the personal vault. Every call needs the
 | `restore_item_values`, `restore_item_uris` | Item ID and a version from `list_item_history`, with the fields to restore |
 
 A result has a `status`, a `reason` if it was refused, the ID and the new
-snapshot. See the [status list](design.md#changes-to-personal-items). After
-`unknown` or a failed call, repeat it with the same arguments. An error or
-a missing result never means that nothing happened.
+snapshot. The snapshot is null when the client has not seen the current state.
+Read again in that case. See the
+[status list](design.md#changes-to-personal-items). After `unknown` or a failed
+call, repeat it with the same arguments. Only `refused` and `unchanged` say that
+a call sent nothing.
 
 Recludat does not ask the owner before a change. A client can. Turn off the
 change tools in a client or in the Portal where they are not wanted.
@@ -159,9 +187,13 @@ first. Pass `nextBefore` as `before` for the next page. A `withheld` value is
 one that the tools never show or that `get_item` does not show now.
 
 Recludat does not log arguments. A value given to `set_item_values` still
-passes through the MCP client, its model provider and the Portal. Before using
-it for passwords or authenticator keys, turn off the logging of request bodies
-in the Portal and check the retention of the client. Use `generate` for a new
+passes through the MCP client, its model provider and the Portal. The
+[Portal's log fields](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/mcp_portal_logs/)
+name the tool and not its arguments. Before using the tool for passwords or
+authenticator keys, leave
+[Gateway routing](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/#route-portal-traffic-through-gateway)
+off for this server, because it adds HTTP logging and payload scanning, and
+check the retention of the client. Use `generate` for a new
 password where possible.
 
 ## Deployment and recovery
@@ -213,13 +245,14 @@ password where possible.
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth
    grant, the four read tools and twelve change tools, downstream tool refresh
    and synthetic calls before any owner registration. With no account connected,
-   expect a valid read to return a generic error and a valid change to report
-   `unknown`. Check the empty state separately on the owner page. This tests
-   routing and denial. The [isolated test](../tests/owner-connection.test.mjs)
-   exercises successful reads with a synthetic account. Before connecting real
-   data, review the Portal's inspection of tool inputs and results, any log
-   forwarding and the retention policies of each connected client. Any client
-   sharing the grant can explicitly request current TOTP codes.
+   expect a valid read to return a generic error and a valid change to be
+   refused as `unavailable`. Check the empty state separately on the owner page.
+   This tests routing and denial. The
+   [isolated test](../tests/owner-connection.test.mjs) exercises successful
+   reads with a synthetic account. Before connecting real data, review the
+   Portal's inspection of tool inputs and results, any log forwarding and the
+   retention policies of each connected client. Any client sharing the grant can
+   explicitly request current TOTP codes.
 5. Test failed refresh, interruption, restart and revocation. Do not restore
    a database, version or credential backup into an active deployment.
    [Point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api)
@@ -232,13 +265,14 @@ During the Vault-first rollout an unversioned enrollment or management read can
 still use the former Sync response. The upgraded Sync also accepts the earlier
 Vault call. The first versioned read of an existing row upgrades it in place and
 retires old page handles. Restart that search if necessary. A change needs an
-upgraded Sync. Before that it reports `unknown` or an error and sends nothing.
-Managed reads require versioned responses from the outset. A pinned record
-rejects an older peer or an unversioned response. A boolean confirmation cannot
-validate a versioned read. Keep a compatible Sync build when recovering a
-partially upgraded release. The previous Sync code cannot open upgraded records.
-Restore service by deploying the compatible code without rewriting or restoring
-account data.
+upgraded Sync. Before that it reports `unknown` and sends nothing. An owner page
+that was open before the release has the earlier account mapper. Reload it
+before connecting an account. Managed reads require versioned responses from the
+outset. A pinned record rejects an older peer or an unversioned response. A
+boolean confirmation cannot validate a versioned read. Keep a compatible Sync
+build when recovering a partially upgraded release. The previous Sync code
+cannot open upgraded records. Restore service by deploying the compatible code
+without rewriting or restoring account data.
 
 Review the [verification record](research/README.md) before enabling real
 traffic. Keep enrollment outside AI-controlled clients and previews.

@@ -5,7 +5,7 @@ import { protect, unprotect } from "../protection.mjs";
 import { check } from "../wire.mjs";
 
 const keepMs = 24 * 60 * 60 * 1000;
-const maxEntries = 64;
+const maxEntries = 200;
 
 export class Journal {
   #sql;
@@ -31,7 +31,8 @@ export class Journal {
     if (row.id !== id) return [];
     return await unprotect(this.#key, "vault", this.#purpose(id), row.body);
   }
-  // `store` holds the enrollment. The final check and the write share one
+  // Entries come newest first. Results beyond the limit go before their time,
+  // open entries never do. `store` holds the enrollment. The final check and the write share one
   // turn of the event loop, so a revoked enrollment never gets a new row.
   async save(store, id, entries, now = Date.now()) {
     const open = entries.filter((entry) => entry.status === "unknown");
@@ -39,7 +40,7 @@ export class Journal {
       (entry) => entry.status !== "unknown" && now - entry.sentAt < keepMs,
     );
     check(open.length < maxEntries);
-    const kept = [...open, ...settled.slice(open.length - maxEntries)];
+    const kept = [...open, ...settled.slice(0, maxEntries - open.length)];
     const body = await protect(this.#key, "vault", this.#purpose(id), kept);
     const { id: current, phase } = store.status();
     check(current === id && phase === "active");

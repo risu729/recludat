@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { slotNames } from "../values.mjs";
 import { check } from "../wire.mjs";
+import { visibleField } from "./read.mjs";
 
 const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
 const snapshot = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
@@ -61,11 +62,16 @@ export const changes = {
   create_login: {
     op: "create-login",
     description:
-      "Save a new personal login with a newly generated password. The password is never returned, and you cannot choose it. Search for an existing login for the site first. Save before registering on the site, so that the password cannot be lost. Password classes default to all enabled with length 20. Turn off a class only if the site forbids it.",
+      "Save a new personal login with a newly generated password. The password is never returned, and you cannot choose it. Search for an existing login for the site first. Save before registering on the site, so that the password cannot be lost. Each URI starts with https:// or http://. Password classes default to all enabled with length 20. Turn off a class only if the site forbids it, and keep at least one.",
     schema: v.strictObject({
       name: text(200),
       username: v.optional(text(320)),
-      uris: v.optional(v.pipe(v.array(text(2000)), v.maxLength(10))),
+      uris: v.optional(
+        v.pipe(
+          v.array(v.pipe(text(2000), v.regex(/^https?:\/\/[^/?#@]+(?:[/?#]|$)/))),
+          v.maxLength(10),
+        ),
+      ),
       notes: v.optional(text(5000)),
       folderId: v.optional(uuid),
       password: v.optional(policy),
@@ -221,6 +227,8 @@ const result = v.strictObject({
   status: v.picklist(["done", "unchanged", "refused", "not-applied", "conflict", "unknown"]),
   reason: v.nullable(
     v.picklist([
+      "invalid-request",
+      "unavailable",
       "stale-snapshot",
       "change-pending",
       "not-found",
@@ -228,6 +236,7 @@ const result = v.strictObject({
       "in-trash",
       "folder-not-found",
       "name-in-use",
+      "too-long",
       "unsupported-value",
       "unsupported-item",
       "unsupported-field",
@@ -252,9 +261,13 @@ export async function changeTool(name, input, target) {
   check(Object.hasOwn(changes, name));
   const { op, schema, args } = changes[name];
   const { snapshot: expected, ...values } = v.parse(schema, input);
+  const typed = args(values);
+  // get_item would hide such a value again.
+  if (op === "add-field" && !visibleField(typed))
+    return { status: "refused", reason: "unsupported-value", id: typed.id, snapshot: null };
   let reply;
   try {
-    reply = await target.change({ op, snapshot: expected, args: args(values) });
+    reply = await target.change({ op, snapshot: expected, args: typed });
     if (reply === null) return unknown;
   } catch {
     // The change may have been sent before the connection failed.

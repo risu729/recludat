@@ -6,11 +6,12 @@ use bitwarden_core::{
     Client,
     key_management::{KeySlotIds, SymmetricKeySlotId},
 };
-use bitwarden_crypto::{CompositeEncryptable, KeyStoreContext, PrimitiveEncryptable};
+use bitwarden_crypto::{CompositeEncryptable, Decryptable, KeyStoreContext, PrimitiveEncryptable};
 use bitwarden_vault::{
     Cipher, CipherType, CipherView, FieldType, LoginUriView, LoginView, PasswordHistoryView,
 };
 use chrono::{DateTime, Utc};
+use ciborium::Value as Cbor;
 use js_sys::Function;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -18,7 +19,7 @@ use url::Url;
 use wasm_bindgen::JsValue;
 
 use super::{
-    change::{Policy, generate, item_key, refused, reseal},
+    change::{Policy, edit_sealed, generate, item_key, key_id, list, property, refused},
     current_code, denied,
     management::otp_uri,
     seed, verify,
@@ -117,6 +118,16 @@ fn stored<'a>(record: &'a Value, path: &[Key]) -> &'a Value {
     path.iter().fold(record, |value, key| match key {
         Key::Name(name) => &value[*name],
         Key::Index(index) => &value[*index],
+    })
+}
+
+/// The same place in the content of a sealed item. It holds the values of all
+/// item types under one name.
+fn sealed_place<'a>(content: &'a mut Cbor, path: &[Key]) -> Option<&'a mut Cbor> {
+    path.iter().try_fold(content, |node, key| match key {
+        Key::Name("login" | "card" | "identity") => property(node, "typeData"),
+        Key::Name(name) => property(node, name),
+        Key::Index(index) => node.as_array_mut()?.get_mut(*index),
     })
 }
 
@@ -298,13 +309,7 @@ impl<'a> Edit<'a> {
         self.history.reverse();
         self.history.truncate(HISTORY);
         if self.cipher.data.is_some() {
-            if !self.history.is_empty() {
-                let earlier = self.changed.password_history.take().unwrap_or_default();
-                self.history.extend(earlier);
-                self.history.truncate(HISTORY);
-                self.changed.password_history = Some(self.history);
-            }
-            return Ok(reseal(self.client, &self.changed).await?);
+            return self.seal_content().await;
         }
         let mut context = self.client.internal.get_key_store().context();
         let key = item_key(&mut context, &self.cipher)?;
@@ -331,21 +336,60 @@ impl<'a> Edit<'a> {
                 "lastUsedDate": entry.last_used_date,
             }));
         }
-        let revised = |view: &CipherView| {
-            view.login
-                .as_ref()
-                .and_then(|login| login.password_revision_date)
-        };
         let mut parts = Map::new();
-        if revised(&self.changed) != revised(&self.view) {
-            values.push(json!([
-                ["login", "passwordRevisionDate"],
-                revised(&self.changed)
-            ]));
+        if let Some(date) = self.revised() {
+            values.push(json!([["login", "passwordRevisionDate"], date]));
         }
         parts.insert("values".into(), Value::Array(values));
         parts.insert("history".into(), Value::Array(history));
         Ok(json!({ "parts": parts, "encryptedByKeyId": key_id(&context) }))
+    }
+
+    /// The new date of the password, if this edit replaced it.
+    fn revised(&self) -> Option<DateTime<Utc>> {
+        let date = |view: &CipherView| view.login.as_ref()?.password_revision_date;
+        date(&self.changed).filter(|new| date(&self.view) != Some(*new))
+    }
+
+    async fn seal_content(mut self) -> Outcome<Value> {
+        let record = serde_json::to_value(&self.changed).map_err(|_| denied())?;
+        let mut values: Vec<(Vec<Key>, Value)> = self
+            .written
+            .iter()
+            .map(|path| (path.clone(), stored(&record, path).clone()))
+            .collect();
+        if let Some(date) = self.revised() {
+            let path = vec![Key::Name("login"), Key::Name("passwordRevisionDate")];
+            values.push((path, json!(date)));
+        }
+        let entries = self
+            .history
+            .iter()
+            .map(|entry| {
+                Cbor::serialized(&json!({
+                    "password": entry.password, "lastUsedDate": entry.last_used_date,
+                }))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| denied())?;
+        if !self.history.is_empty() {
+            let earlier = self.changed.password_history.take().unwrap_or_default();
+            self.history.extend(earlier);
+            self.history.truncate(HISTORY);
+            self.changed.password_history = Some(self.history);
+        }
+        let edit = |content: &mut Cbor| {
+            for (path, value) in values {
+                *sealed_place(content, &path)? = Cbor::serialized(&value).ok()?;
+            }
+            if !entries.is_empty() {
+                let history = list(content, "passwordHistory")?;
+                history.splice(0..0, entries);
+                history.truncate(HISTORY);
+            }
+            Some(())
+        };
+        Ok(edit_sealed(self.client, self.cipher, &self.changed, edit).await?)
     }
 }
 
@@ -359,12 +403,6 @@ fn encrypted(
     };
     let sealed = value.encrypt(context, key).map_err(|_| denied())?;
     serde_json::to_value(sealed).map_err(|_| denied())
-}
-
-fn key_id(context: &KeyStoreContext<KeySlotIds>) -> Option<String> {
-    context
-        .get_symmetric_key_id(SymmetricKeySlotId::User)
-        .map(|id| id.to_string())
 }
 
 /// Replace values with ones from the caller, or with a new password.
@@ -427,7 +465,7 @@ pub(super) async fn restore_values(
 ) -> Result<Value, JsValue> {
     let run = async {
         let mut edit = Edit::open(client, ciphers, now).await?;
-        let mut old = earlier(client, &edit.cipher, old).await?;
+        let (_, mut old) = earlier(client, &edit.cipher, old).await?;
         for target in &targets {
             if target.field == Slot::Name {
                 let name = old.name.clone();
@@ -448,16 +486,17 @@ pub(super) async fn restore_values(
     finish(run.await)
 }
 
-async fn earlier(client: &Client, cipher: &Cipher, old: Value) -> Outcome<CipherView> {
+async fn earlier(client: &Client, cipher: &Cipher, old: Value) -> Outcome<(Cipher, CipherView)> {
     // A changed account key or item format leaves earlier copies unreadable.
     let old: Cipher =
         serde_json::from_value(old).map_err(|_| Stop::Refused("unreadable-version"))?;
     if old.id != cipher.id || old.r#type != cipher.r#type || old.organization_id.is_some() {
         return Err(Stop::Failed(denied()));
     }
-    verify(client, &old)
+    let view = verify(client, &old)
         .await
-        .map_err(|_| Stop::Refused("unreadable-version"))
+        .map_err(|_| Stop::Refused("unreadable-version"))?;
+    Ok((old, view))
 }
 
 /// The form of a URI that a client can read. The MCP Worker applies the same
@@ -475,12 +514,40 @@ fn visible_uri(raw: &str) -> Option<String> {
     Some(url.into())
 }
 
-fn login_uris(view: &CipherView) -> Outcome<&[LoginUriView]> {
+/// The URIs in their stored order. The SDK leaves out one whose checksum is
+/// missing or wrong when it opens a whole item, so the positions in a view can
+/// differ from the stored ones.
+fn stored_uris(client: &Client, cipher: &Cipher, view: &CipherView) -> Outcome<Vec<LoginUriView>> {
     let login = view
         .login
         .as_ref()
         .ok_or(Stop::Refused("unsupported-field"))?;
-    Ok(login.uris.as_deref().unwrap_or_default())
+    if cipher.data.is_some() {
+        return Ok(login.uris.clone().unwrap_or_default());
+    }
+    let uris = cipher.login.as_ref().and_then(|login| login.uris.as_ref());
+    let mut context = client.internal.get_key_store().context();
+    let key = item_key(&mut context, cipher)?;
+    uris.into_iter()
+        .flatten()
+        .map(|uri| uri.decrypt(&mut context, key))
+        .collect::<Result<_, _>>()
+        .map_err(|_| Stop::Failed(denied()))
+}
+
+fn with_checksums(uris: Vec<LoginUriView>) -> Vec<LoginUriView> {
+    let mut login = LoginView {
+        username: None,
+        password: None,
+        password_revision_date: None,
+        uris: Some(uris),
+        totp: None,
+        autofill_on_page_load: None,
+        http_authentication_enabled: None,
+        fido2_credentials: None,
+    };
+    login.generate_checksums();
+    login.uris.unwrap_or_default()
 }
 
 pub(super) async fn edit_uris(
@@ -492,7 +559,7 @@ pub(super) async fn edit_uris(
 ) -> Result<Value, JsValue> {
     let run = async {
         let edit = Edit::open(client, ciphers, now).await?;
-        let uris = login_uris(&edit.view)?;
+        let uris = stored_uris(client, &edit.cipher, &edit.view)?;
         let mut kept: Vec<usize> = (0..uris.len()).collect();
         for unwanted in &remove {
             let before = kept.len();
@@ -504,12 +571,16 @@ pub(super) async fn edit_uris(
                 return Err(Stop::Refused("uri-not-found"));
             }
         }
+        // One that clients leave out does not count as already there.
+        let shown = edit.view.login.iter().flat_map(|login| &login.uris);
+        let shown: Vec<_> = shown.flatten().filter_map(|uri| uri.uri.as_ref()).collect();
         let added: Vec<LoginUriView> = add
             .into_iter()
             .filter(|uri| {
-                !kept
-                    .iter()
-                    .any(|index| uris[*index].uri.as_ref() == Some(uri))
+                !shown.contains(&uri)
+                    || !kept
+                        .iter()
+                        .any(|index| uris[*index].uri.as_ref() == Some(uri))
             })
             .map(|uri| LoginUriView {
                 uri: Some(uri),
@@ -520,7 +591,7 @@ pub(super) async fn edit_uris(
         if added.is_empty() && kept.len() == uris.len() {
             return Ok(json!({ "unchanged": true }));
         }
-        seal_uris(edit, kept, added).await
+        seal_uris(edit, kept, with_checksums(added)).await
     };
     finish(run.await)
 }
@@ -535,8 +606,15 @@ pub(super) async fn restore_uris(
 ) -> Result<Value, JsValue> {
     let run = async {
         let edit = Edit::open(client, ciphers, now).await?;
-        let old = earlier(client, &edit.cipher, old).await?;
-        let uris = login_uris(&old)?.to_vec();
+        let (old, view) = earlier(client, &edit.cipher, old).await?;
+        let uris = if old.data.is_none() && edit.cipher.data.is_none() {
+            // A URI with a wrong checksum comes back as it was. Clients go on
+            // leaving it out.
+            stored_uris(client, &old, &view)?
+        } else {
+            let login = view.login.ok_or(Stop::Refused("unsupported-field"))?;
+            with_checksums(login.uris.unwrap_or_default())
+        };
         seal_uris(edit, Vec::new(), uris).await
     };
     finish(run.await)
@@ -548,26 +626,23 @@ async fn seal_uris(
     kept: Vec<usize>,
     added: Vec<LoginUriView>,
 ) -> Outcome<Value> {
-    let mut sum = LoginView {
-        username: None,
-        password: None,
-        password_revision_date: None,
-        uris: Some(added),
-        totp: None,
-        autofill_on_page_load: None,
-        http_authentication_enabled: None,
-        fido2_credentials: None,
-    };
-    sum.generate_checksums();
-    let added = sum.uris.unwrap_or_default();
     if edit.cipher.data.is_some() {
+        let entries = added
+            .iter()
+            .map(|uri| Cbor::serialized(&json!({ "uri": uri.uri, "match": uri.r#match })))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| denied())?;
         let login = edit.changed.login.as_mut().ok_or_else(denied)?;
         let uris = login.uris.take().unwrap_or_default();
-        let kept = kept
-            .into_iter()
-            .filter_map(|index| uris.get(index).cloned());
-        login.uris = Some(kept.chain(added).collect());
-        return edit.seal().await;
+        let retained = kept.iter().filter_map(|index| uris.get(*index).cloned());
+        login.uris = Some(retained.chain(added).collect());
+        let write = |content: &mut Cbor| {
+            let uris = list(property(content, "typeData")?, "uris")?;
+            let retained: Option<Vec<_>> = kept.iter().map(|i| uris.get(*i).cloned()).collect();
+            *uris = retained?.into_iter().chain(entries).collect();
+            Some(())
+        };
+        return Ok(edit_sealed(edit.client, edit.cipher, &edit.changed, write).await?);
     }
     let mut context = edit.client.internal.get_key_store().context();
     let key = item_key(&mut context, &edit.cipher)?;

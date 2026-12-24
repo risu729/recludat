@@ -1,5 +1,4 @@
-// One enrolled account with the shared path for changes, over a simulated
-// provider that answers only the fixed routes.
+// The production stores, Sync, Vault and WASM over a simulated provider.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
@@ -16,6 +15,15 @@ import { database, memory } from "./registered.mjs";
 
 export const api = "https://api.bitwarden.com";
 export const folder = "60000000-0000-4000-8000-000000000001";
+const allClasses = { uppercase: true, lowercase: true, digits: true, symbols: true };
+export const login = {
+  name: "Synthetic shop",
+  username: "synthetic@example.test",
+  uris: ["https://shop.example.test/login"],
+  notes: null,
+  folderId: null,
+  password: { length: 24, ...allClasses },
+};
 
 const actions = {
   archive: (item, date) => ({ ...item, archivedDate: date }),
@@ -117,10 +125,14 @@ export async function open(t, name, enrollment, edit) {
   const notes = new Notes(key);
   const versions = new VersionStore({ sql: memory(t) }, randomBytes(32).toString("base64url"));
   const upstream = provider(sync);
-  const { ciphers, folders } = sync.raw.sync;
-  // An item with a single ciphertext has no name of its own to borrow.
-  if (ciphers[0].name)
-    folders.push({ id: folder, name: ciphers[0].name, revisionDate: "2024-01-30T17:55:36.150Z" });
+  // A sealed item has no separate encrypted name to borrow.
+  const [{ name: label }] = sync.raw.sync.ciphers;
+  if (label)
+    sync.raw.sync.folders.push({
+      id: folder,
+      name: label,
+      revisionDate: "2024-01-30T17:55:36.150Z",
+    });
   edit?.(sync.raw.sync);
   const source = {
     ...deps.source,

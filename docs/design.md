@@ -273,10 +273,11 @@ publishes both packages at one semantic version through GitHub OIDC.
 The [management contract](management.md#tool-contract) implements four read
 tools and twelve changes. The MCP Worker owns policy. Each binding serves one
 purpose, and the read binding cannot change anything. No client can select raw
-passwords, hidden values, secret links, history, TOTP seeds, card numbers,
-security codes or private keys. Notes, URL queries, identity documents and
-other ordinary values can contain sensitive data. Never search a secret as
-a yes/no oracle.
+passwords, hidden values, secret links, history, TOTP seeds, full card numbers,
+security codes or private keys. Cards show only the
+[first six and last four digits](management.md#card-numbers). Notes, URL
+queries, identity documents and other ordinary values can contain sensitive
+data. Never search a secret as a yes/no oracle.
 
 ### Changes to personal items
 
@@ -287,7 +288,7 @@ takes a password or another secret. Changes apply to personal items only.
 | Change | Provider request | Refused when |
 | --- | --- | --- |
 | Create a login with a generated password | `POST /ciphers` | The folder does not exist |
-| Append a visible text or Boolean field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, the value is an authenticator seed, or the update would lose data |
+| Append a visible text or Boolean field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, reads would hide the value, such as an authenticator seed, or the update would lose data |
 | Create a folder | `POST /folders` | The exact name exists |
 | Move one item to a folder or out of its folder | `PUT /ciphers/move` with one ID | The folder does not exist |
 | Archive, unarchive | `PUT /ciphers/{id}/archive` or `/unarchive` | The item is in the trash |
@@ -295,27 +296,33 @@ takes a password or another secret. Changes apply to personal items only.
 | Set or clear values, restore values from a version | `PUT /ciphers/{id}` | See [replacing values](#replacing-values) |
 | Add and remove URIs, restore the URIs of a version | `PUT /ciphers/{id}` | A URI to remove is not visible in the item |
 
-1. **Authorize.** The MCP Worker uses the `CHANGES` binding with the
-   properties `recludat-mcp` and `write-v1`. A request names one operation,
-   its typed values and the snapshot of the client's last read or change.
-   A different current snapshot stops it. One call can therefore change only
-   the state that the client has seen, and only once. Recludat has no approval
-   page. The owner decided on 2026-12-24 to have none for overwriting values.
-   The changes here follow the same rule because each one can be undone. Tool
-   annotations let a client ask first. Recludat does not know whether it did.
+1. **Authorize.** The MCP Worker uses the `CHANGES` binding with the properties
+   `recludat-mcp` and `write-v1`. A request names one operation, its typed
+   values and the snapshot of the client's last read or change. A different
+   current snapshot stops it, and the refusal does not return the current one.
+   The client has to read again. One call can therefore change only a state that
+   the client has read or that its own last change produced, and only once.
+   Recludat has no approval page. The owner decided on 2026-12-24 to have none
+   for overwriting values. The changes here follow the same rule because each
+   one can be undone. Tool annotations let a client ask first. Recludat does not
+   know whether it did.
 2. **Prepare.** [Vault](../workers/vault/changes.mjs) reads the account again
    and checks the item in its latest state. The
    [WASM module](../crates/bw-client/src/change.rs) generates the password from
    the characters of Bitwarden's own generator, encrypts and proves that the
-   result opens to the intended item. The password leaves it only as
-   ciphertext. An appended field is encrypted alone under the item's key. All
-   other ciphertext of that item stays byte for byte the same. An item in the
-   sealed format has one ciphertext for everything. It is encrypted again and
-   refused if anything else would differ.
+   result opens to the intended item. The password leaves it only as ciphertext.
+   An appended field is encrypted alone under the item's key. All other
+   ciphertext of that item stays byte for byte the same. An item in the sealed
+   format has one ciphertext for everything. Vault adds the field to the
+   decrypted content as it is, including properties that the SDK does not know,
+   and encrypts that content again. The SDK must then read the same item with
+   one more field. Text that the hosted provider would reject as too long after
+   encryption is refused.
 3. **Record.** Before it sends, Vault writes the intent to its
    [journal](../workers/vault/journal.mjs), protected like the account row. An
-   entry holds IDs, fingerprints and the result, and no value or name. Settled
-   entries stay for 24 hours. Revoking the account clears them.
+   entry holds IDs, fingerprints and the result, and no value or name. Results
+   stay for 24 hours, up to the newest 200. An open entry stays until it is
+   settled. Revoking the account clears them.
 4. **Send.** [Sync](../enrollment/provider-sync.mjs) accepts a change only for
    the exact source generation that it returned last. It has a closed list of
    routes. Permanent deletion, bulk changes and vault purge are not on it. For
@@ -330,14 +337,15 @@ takes a password or another secret. Changes apply to personal items only.
 | --- | --- |
 | `done` | The fresh read shows the change and nothing else changed in the item. |
 | `unchanged` | The item already was in that state. Nothing was sent. |
-| `refused` | Nothing was sent. The reason comes from a fixed list. |
+| `refused` | This call sent nothing. The reason comes from a fixed list. `name-in-use` can reveal the name of a hidden field, never its value. |
 | `not-applied` | The provider rejected the change, or it left no trace for 60 seconds. |
-| `conflict` | The change arrived and something else in the item changed too, or an accepted change is missing. Read the item again. |
+| `conflict` | The change arrived and something else in the item changed too, or an accepted change is missing. |
 | `unknown` | No fresh read could settle it yet. Another change of the same item waits. |
 
 Repeating a call with the same arguments, including the old snapshot, reports
-the recorded result for 24 hours and never sends again. The same arguments
-with a new snapshot are a new request.
+the recorded result and never sends again while the journal has it. A result
+without a snapshot means that the client must read before another change. The
+same arguments with a new snapshot are a new request.
 
 The provider has no atomic conditional update. Between Sync's last comparison
 and the write, another client's edit can still be lost when a field is appended
@@ -360,8 +368,13 @@ these tools.
   If this fails, nothing is sent. Sync holds no key to the item. Vault adds a
   sealed [note](../workers/vault/notes.mjs) with the operation, the written
   fields and a digest of the item. Sync can neither read the note nor present
-  another item with it. Vault removes a version again when a fresh read shows
-  that its change never happened.
+  another item with it. Vault removes a version again only if the provider
+  rejected the change or a fresh read still shows the old item. An item that
+  another client changed or deleted meanwhile is a `conflict`, and the version
+  stays.
+- **Everything else.** Only the written values get new ciphertext. In the sealed
+  format Vault edits the decrypted content in place, including what the SDK
+  does not know, and the SDK must then read exactly the intended item.
 - **Bitwarden's own history.** The provider stores the history that a client
   sends. Vault therefore adds a replaced login password or named hidden value
   in the format of the official clients, newest first, with at most five
@@ -375,13 +388,16 @@ these tools.
 - **No comparison.** Writing a secret always encrypts and sends it, even if it
   is the same as before. The result and the listing never say whether it was
   equal. Otherwise a client could test guesses.
-- **Listing.** `list_item_history` names what each change wrote. It shows an
-  old value only if the item read shows that field both in the old state and
-  now. A password, authenticator key, card number, security code or hidden
-  value is named only. A client can restore it without seeing it. Bitwarden's
-  own history is not listed.
+- **Listing.** `list_item_history` names what each change wrote. It shows an old
+  value only if the item read shows that field both in the old state and now. A
+  password, authenticator key, card number, security code or hidden value is
+  named only. So is a custom field whose name occurs more than once. A client
+  can restore it without seeing it. Bitwarden's own history is not listed. A
+  page ends early rather than exceed the response limit.
 - **URIs.** They decide where a client offers a password. Their own tools allow
   a separate prompt in the MCP client. A kept URI retains its match rule.
+  Clients leave out a URI with a missing or wrong checksum. It keeps its place
+  and text.
 
 A client that passes a password or authenticator key has already seen it. The
 [operating rules](management.md#changes) cover where such an argument can be

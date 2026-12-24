@@ -102,6 +102,7 @@ const entry = {
   username: "Synthetic",
   uris: [withUserinfo("https://example.test/sensitive?q=sentinel#x", "user", "example")],
   hasTotp: false,
+  cardNumber: null,
 };
 const detail = {
   ...entry,
@@ -132,6 +133,7 @@ test("The MCP Worker has closed input and response schemas, including links", as
     })),
     { passkeys: [{ keyValue: "never" }] },
     { card: { code: "never", number: "never" } },
+    { cardNumber: { first6: null, last4: "1111" } },
     { hasTotp: true, totp: { value: "123456", validUntilMs: Date.now() + 30000, period: 30 } },
     { notes: { unexpected: true } },
   ])
@@ -163,6 +165,40 @@ test("The MCP Worker has closed input and response schemas, including links", as
     readTool("search_items", {}, data({ ...page, items: [{ ...entry, password: entry.name }] })),
   );
   await assert.rejects(readTool("read_field", {}, data(page)));
+});
+
+test("MCP accepts only the fixed parts of a card number and never searches them", async () => {
+  const cardNumber = { first6: "411111", last4: "1111" };
+  const card = { cardholderName: null, brand: null, expMonth: null, expYear: null };
+  const row = { ...entry, type: 3, username: null, uris: [], cardNumber };
+  const page = (item) =>
+    data({ items: [item], offset: 0, total: 1, snapshot: snap, unsupportedCount: 0 });
+  const single = (item) =>
+    data({ snapshot: snap, unsupportedCount: 0, item: { ...detail, ...item, card } });
+  for (const parts of [cardNumber, { ...cardNumber, first6: null }, null]) {
+    const item = { ...row, cardNumber: parts };
+    const found = await readTool("search_items", { kind: "card" }, page(item));
+    assert.deepEqual(found.items[0].cardNumber, parts);
+    const read = await readTool("get_item", { id }, single(item));
+    assert.deepEqual(read.item.cardNumber, parts);
+  }
+  for (const query of ["1111", "411111"]) {
+    assert.deepEqual((await readTool("search_items", { query }, page(row))).items, []);
+  }
+  for (const parts of [
+    undefined,
+    "4111111111111111",
+    { ...cardNumber, first6: "41111111" },
+    { ...cardNumber, last4: "11111" },
+    { ...cardNumber, last4: null },
+    { ...cardNumber, length: 16 },
+  ]) {
+    const item = { ...row, cardNumber: parts };
+    await assert.rejects(readTool("search_items", {}, page(item)));
+    await assert.rejects(readTool("get_item", { id }, single(item)));
+  }
+  // Only a card may carry them.
+  await assert.rejects(readTool("search_items", {}, page({ ...entry, cardNumber })));
 });
 
 async function searchIds(rows, args) {
@@ -460,10 +496,9 @@ test("An MCP client can list and call the packaged tools through authenticated W
       const bad = await invoke("get_item", { ...args, slot: "synthetic_private_argument" });
       assert.equal(bad.isError, true);
       assert.ok(!JSON.stringify(bad).includes("synthetic_private_argument"));
-      // No account is enrolled here. A change that got no answer is never
-      // reported as refused or done.
-      const change = await invoke("trash_item", args);
-      assert.equal(JSON.parse(change.content[0].text).status, "unknown");
+      // No account is enrolled here, so nothing can have been sent.
+      const change = JSON.parse((await invoke("trash_item", args)).content[0].text);
+      assert.deepEqual([change.status, change.reason], ["refused", "unavailable"]);
       await env.AUTH.revoke();
       assert.equal((await invoke("get_item", args)).isError, true);
     } finally {
@@ -526,6 +561,10 @@ test("Each change tool sends one closed, typed request without a password", asyn
   }
   for (const password of ["chosen", { value: "chosen" }, { length: 7 }, { length: 129 }])
     await assert.rejects(changeTool("create_login", { name: "A", password, snapshot }, target));
+  for (const uri of ["shop.example.test", "androidapp://example", "https://user@example.test/"])
+    await assert.rejects(changeTool("create_login", { name: "A", uris: [uri], snapshot }, target));
+  const hidden = { id, name: "A", value: "https://user:@example.test/", snapshot };
+  assert.equal((await changeTool("add_field", hidden, target)).reason, "unsupported-value");
   await assert.rejects(changeTool("delete_item", { id, snapshot }, target));
   assert.deepEqual(sent, []);
   const unknown = { status: "unknown", reason: null, id: null, snapshot: null };

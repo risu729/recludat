@@ -17,6 +17,7 @@ const operations = {
   "restore-values": "restore",
   "restore-uris": "restore",
 };
+const encoder = new TextEncoder();
 const groups = { 1: "login", 3: "card", 4: "identity" };
 
 function validate(request) {
@@ -30,8 +31,10 @@ function validate(request) {
 // The value in the public view, or undefined if the view does not have it.
 function shown(view, { field, name }) {
   if (field === "custom") {
-    const found = view.fields.filter((entry) => entry.name === name);
-    return found.length === 1 && found[0].type !== "linked" ? found[0] : undefined;
+    // The written field may be a hidden one with the same name.
+    if (view.repeated.includes(name)) return undefined;
+    const found = view.fields.find((entry) => entry.name === name);
+    return found?.type === "linked" ? undefined : found;
   }
   if (field === "uris") return { value: view.uris };
   if (secret.has(field) || !slots[view.type].includes(field)) return undefined;
@@ -44,6 +47,31 @@ function describe(target, view, current) {
   const now = shown(current, target);
   const visible = old && now && old.type === now.type;
   return { ...target, withheld: !visible, oldValue: visible ? old.value : null };
+}
+
+// End a page early rather than exceed the response limit of the MCP Worker.
+// Old values that are too large on their own stay out, but can be restored.
+const pageLimit = 200 * 1024;
+function fit(versions) {
+  const page = [];
+  let size = 0;
+  for (const version of versions) {
+    let next = version;
+    let length = encoder.encode(JSON.stringify(next)).length;
+    if (length > pageLimit) {
+      const written = version.written.map((entry) => ({
+        ...entry,
+        withheld: true,
+        oldValue: null,
+      }));
+      next = { ...version, written };
+      ({ length } = encoder.encode(JSON.stringify(next)));
+    }
+    size += length;
+    if (size > pageLimit && page.length > 0) break;
+    page.push(next);
+  }
+  return page;
 }
 
 export async function readHistory({ store, notes, source, openSnapshot }, input) {
@@ -76,5 +104,6 @@ export async function readHistory({ store, notes, source, openSnapshot }, input)
     written: written.map((target) => describe(target, views[index], current)),
   }));
   check((await control.confirm(connectionId, stamp, record.digest)) === true);
-  return { snapshot, versions, more: page.more };
+  const fitting = fit(versions);
+  return { snapshot, versions: fitting, more: page.more || fitting.length < versions.length };
 }

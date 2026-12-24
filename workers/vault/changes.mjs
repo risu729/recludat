@@ -6,7 +6,7 @@ import { encryptChange } from "../provider.mjs";
 import { connectionId, generation } from "../ticket.mjs";
 import { slotNames } from "../values.mjs";
 import { check, exact, fingerprint, stampOf } from "../wire.mjs";
-import { freshAccount } from "./account.mjs";
+import { freshAccount, renewSnapshot } from "./account.mjs";
 import { snapshotOf } from "./management.mjs";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
@@ -124,6 +124,22 @@ const fields = {
 // These keep a copy of the whole item in Sync before they replace anything.
 const kept = ["set-values", "edit-uris", "restore-values", "restore-uris"];
 
+// The hosted provider's limits for encrypted text. It would reject a longer
+// value after the request was sent.
+const limits = {
+  ...Object.fromEntries(slotNames.map((name) => [name, 1000])),
+  notes: 10_000,
+  uri: 10_000,
+  password: 5000,
+  value: 5000,
+};
+
+function tooLong(value, name) {
+  if (typeof value === "string") return value.length > (limits[name] ?? 500_000);
+  if (value === null || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, entry]) => tooLong(entry, key));
+}
+
 function validate(request) {
   const { op, snapshot, args } = request;
   exact(request, ["op", "snapshot", "args"]);
@@ -160,15 +176,6 @@ function byId(data, id) {
   return data.ciphers.find((entry) => entry.id.toLowerCase() === id);
 }
 
-function strings(value) {
-  if (typeof value === "string") return [value];
-  return value && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
-}
-
-function marksOf(value) {
-  return Promise.all(strings(value).map(digestOf));
-}
-
 async function trace(entry, data) {
   if (entry.op === "create-folder") {
     for (const { id, name } of data.encryptedMetadata.folders)
@@ -181,17 +188,14 @@ async function trace(entry, data) {
     return null;
   }
   const found = byId(data, entry.id);
-  if (!found) return null;
   if (kept.includes(entry.op)) {
-    const now = await rest(found, []);
-    if (now === entry.after) return { id: entry.id, same: true };
-    if (now === entry.before) return null;
-    // Another client changed the item too. Its values show whether this
-    // change arrived. Clearing a value leaves no such trace, so report the
-    // conflict in that case as well.
-    const landed = entry.mark === null || (await marksOf(found)).includes(entry.mark);
-    return landed ? { id: entry.id, same: false } : null;
+    // Only the provider's refusal or the old content proves that nothing was
+    // replaced. Every other state keeps the copy in Sync for the owner.
+    if (entry.answer === "rejected") return null;
+    const now = found && (await rest(found, []));
+    return now === entry.before ? null : { id: entry.id, same: now === entry.after };
   }
+  if (!found) return null;
   if (entry.op === "add-field") {
     // The provider stores the prepared content as it was sent.
     const marks = await Promise.all([found.data ?? null, ...(found.fields ?? [])].map(digestOf));
@@ -278,13 +282,11 @@ async function prepareOverwrite(input, found, base, encrypt, copies) {
   const result = await encrypt(request, found);
   if (result.refused) return result;
   if (result.unchanged) return { unchanged: args.id };
-  const next = result.sealed ?? patch(found, result.parts);
+  const next = result.parts ? patch(found, result.parts) : { data: result.sealed };
+  if (tooLong(next)) return refuse("too-long");
   const versionId = crypto.randomUUID();
   const source = args.version ?? null;
   const note = await copies.seal({ versionId, itemId: args.id, op, base, written, source });
-  // New ciphertext alone. Text that was there before proves nothing.
-  const before = new Set(strings(found));
-  const fresh = result.sealed?.data ?? strings(result.parts).find((text) => /^\d+\./u.test(text));
   return {
     change: {
       op: "update",
@@ -298,7 +300,6 @@ async function prepareOverwrite(input, found, base, encrypt, copies) {
       version: versionId,
       before: await rest(found, []),
       after: await rest({ ...found, ...next }, []),
-      mark: fresh && !before.has(fresh) ? await digestOf(fresh) : null,
     },
   };
 }
@@ -322,7 +323,10 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
   const { name, type, value } = args;
   const result = await encrypt({ op, name, type, value }, found);
   if (result.refused) return result;
-  const next = result.sealed ?? { fields: [...(found.fields ?? []), result.field] };
+  if (tooLong(result.field ?? { data: result.sealed })) return refuse("too-long");
+  const next = result.field
+    ? { fields: [...(found.fields ?? []), result.field] }
+    : { data: result.sealed };
   const body = { ...updateOf(found, next), encryptedByKeyId: result.encryptedByKeyId };
   return {
     change: { op: "update", id: args.id, base, body },
@@ -344,6 +348,7 @@ async function prepare(request, data, encrypt, copies) {
     if (args.folderId && !hasFolder(data, args.folderId)) return refuse("folder-not-found");
     const now = new Date().toISOString();
     const { request: body } = await encrypt({ op, ...args, now });
+    if (tooLong(body)) return refuse("too-long");
     return { change: { op, body }, entry: { id: null, mark: await markOf(body) } };
   }
   if (op === "create-folder") {
@@ -351,6 +356,7 @@ async function prepare(request, data, encrypt, copies) {
     const result = await encrypt({ op, name: args.name, folders });
     if (result.refused) return result;
     const { request: body } = result;
+    if (tooLong(body)) return refuse("too-long");
     return { change: { op, body }, entry: { id: null, mark: await digestOf(body.name) } };
   }
   return await prepareItem(request, data, encrypt, copies);
@@ -359,63 +365,62 @@ async function prepare(request, data, encrypt, copies) {
 // Sync answers "refused" and these reasons before it sends anything.
 const unsent = { refused: "not-sent", changed: "changed", incomplete: "unsupported-item" };
 
-export async function changeAccount(deps, input, clock = Date.now) {
-  const { store, journal, notes, source, openSnapshot, prepareChange } = deps;
-  const request = structuredClone(input);
-  validate(request);
+function outcome(status, id, snapshot = null, reason = null) {
+  return { status, reason, id, snapshot };
+}
+
+async function drop(source, id, { id: itemId, version }) {
+  if (!version) return;
+  try {
+    await source.discard(id, itemId, version);
+  } catch {
+    // The copy stays until it expires.
+  }
+}
+
+// Read the account again and settle earlier changes with it.
+async function look({ store, journal, source, openSnapshot }, clock) {
+  const { control, sourceId } = await freshAccount(store, source, openSnapshot);
+  const record = control.current(connectionId);
+  let stamp = stampOf(record);
+  // A change needs the source generation of an up-to-date Sync.
+  check(sourceId && (await control.confirm(connectionId, stamp, record.digest)));
+  const data = JSON.parse(record.ciphertext);
+  const id = record.keyGeneration;
+  const prior = await journal.load(id);
+  const now = clock();
+  const entries = await Promise.all(prior.map((entry) => settle(entry, data, now)));
+  // A copy for a change that never happened would only mislead a reader.
+  for (const [index, entry] of entries.entries())
+    if (entry !== prior[index] && entry.status === "not-applied") await drop(source, id, entry);
+  if (entries.some((entry, index) => entry !== prior[index])) {
+    // A change that was never applied can leave the account as it was. Its
+    // retry needs another snapshot, because the old one names its result.
+    if (entries.some((entry, index) => entry !== prior[index] && entry.status === "not-applied"))
+      stamp = await renewSnapshot(store, id);
+    await journal.save(store, id, entries, now);
+  }
+  return { record, sourceId, data, entries, id, snapshot: await snapshotOf(stamp) };
+}
+
+async function attempt(deps, request, intent, progress, clock) {
+  const { store, journal, notes, source, prepareChange } = deps;
   const { op, args, snapshot: expected } = request;
-
-  async function drop(id, { id: itemId, version }) {
-    if (!version) return;
-    try {
-      await source.discard(id, itemId, version);
-    } catch {
-      // The copy stays until it expires.
-    }
-  }
-
-  async function look() {
-    const { control, sourceId } = await freshAccount(store, source, openSnapshot);
-    const record = control.current(connectionId);
-    const stamp = stampOf(record);
-    // A change needs the source generation of an up-to-date Sync.
-    check(sourceId && (await control.confirm(connectionId, stamp, record.digest)));
-    const data = JSON.parse(record.ciphertext);
-    const id = record.keyGeneration;
-    const prior = await journal.load(id);
-    const now = clock();
-    const entries = await Promise.all(prior.map((entry) => settle(entry, data, now)));
-    // A copy for a change that never happened would only mislead a reader.
-    for (const [index, entry] of entries.entries())
-      if (entry !== prior[index] && entry.status === "not-applied") await drop(id, entry);
-    if (entries.some((entry, index) => entry !== prior[index]))
-      await journal.save(store, id, entries, now);
-    return { record, sourceId, data, entries, id, snapshot: await snapshotOf(stamp) };
-  }
-
-  const intent = await fingerprint(JSON.stringify(canonicalArgs(op, args)));
-  const before = await look();
+  const target = args.id ?? null;
+  const before = await look(deps, clock);
   const { record, data, entries, id, snapshot } = before;
-  const reply = (status, reason = null, target = args.id ?? null) => ({
-    status,
-    reason,
-    id: target,
-    snapshot,
-  });
 
   // The same arguments always mean the same change. Report its result, and
   // never send it a second time.
   const repeated = entries.find((entry) => entry.intent === intent && entry.expected === expected);
-  if (repeated) return reply(repeated.status, null, repeated.id);
-  const open = entries.find(
-    (entry) =>
-      entry.status === "unknown" && (entry.intent === intent || (args.id && entry.id === args.id)),
-  );
-  if (open)
-    return open.intent === intent
-      ? reply("unknown", null, open.id)
-      : reply("refused", "change-pending");
-  if (snapshot !== expected) return reply("refused", "stale-snapshot");
+  if (repeated) return outcome(repeated.status, repeated.id);
+  const open = entries.filter((entry) => entry.status === "unknown");
+  const same = open.find((entry) => entry.intent === intent);
+  if (same) return outcome("unknown", same.id);
+  if (target && open.some((entry) => entry.id === target))
+    return outcome("refused", target, null, "change-pending");
+  // Do not return the current snapshot. The client has to read what it names.
+  if (snapshot !== expected) return outcome("refused", target, null, "stale-snapshot");
 
   const encrypt = (change, found) =>
     encryptChange(prepareChange, data, record.enrollment, change, found);
@@ -428,8 +433,8 @@ export async function changeAccount(deps, input, clock = Date.now) {
     },
   };
   const plan = await prepare(request, data, encrypt, copies);
-  if (plan.refused) return reply("refused", plan.refused);
-  if (plan.unchanged) return reply("unchanged");
+  if (plan.refused) return outcome("refused", target, snapshot, plan.refused);
+  if (plan.unchanged) return outcome("unchanged", target, snapshot);
 
   const sentAt = clock();
   const entry = {
@@ -443,6 +448,7 @@ export async function changeAccount(deps, input, clock = Date.now) {
   };
   await journal.save(store, id, [entry, ...entries], sentAt);
   let answer = "unknown";
+  progress.sent = true;
   try {
     answer = plan.version
       ? await source.replace(id, record.digest, before.sourceId, plan.change, plan.version)
@@ -451,21 +457,41 @@ export async function changeAccount(deps, input, clock = Date.now) {
     // The request may have left. Only a fresh read can tell.
   }
   if (Object.hasOwn(unsent, answer)) {
-    await drop(id, entry);
+    await drop(source, id, entry);
     await journal.save(store, id, entries, clock());
-    return reply("refused", unsent[answer]);
+    return outcome("refused", target, null, unsent[answer]);
   }
   if (answer !== "accepted" && answer !== "rejected") answer = "unknown";
   await journal.save(store, id, [{ ...entry, answer }, ...entries], clock());
+  const after = await look(deps, clock);
+  const settled = after.entries.find(
+    (item) => item.intent === intent && item.expected === expected,
+  );
+  const { status, id: changed } = settled;
+  return outcome(status, changed, status === "done" ? after.snapshot : null);
+}
+
+export async function changeAccount(deps, input, clock = Date.now) {
+  const { store, journal } = deps;
+  const request = structuredClone(input);
   try {
-    const after = await look();
-    const settled = after.entries.find(
-      (item) => item.intent === intent && item.expected === expected,
-    );
-    return { status: settled.status, reason: null, id: settled.id, snapshot: after.snapshot };
+    validate(request);
   } catch {
-    // The change left, and the account cannot be read now.
-    return { status: "unknown", reason: null, id: entry.id, snapshot: null };
+    return outcome("refused", null, null, "invalid-request");
+  }
+  const { op, args, snapshot } = request;
+  const intent = await fingerprint(JSON.stringify(canonicalArgs(op, args)));
+  const progress = { sent: false };
+  try {
+    return await attempt(deps, request, intent, progress, clock);
+  } catch {
+    if (progress.sent) return outcome("unknown", args.id ?? null);
+    // An earlier call with these arguments may have sent the change. Then the
+    // journal still has it. Without an entry nothing has left.
+    const entries = await journal.load(store.status().id);
+    const entry = entries.find((item) => item.intent === intent && item.expected === snapshot);
+    if (entry) return outcome("unknown", entry.id);
+    return outcome("refused", args.id ?? null, null, "unavailable");
   }
 }
 

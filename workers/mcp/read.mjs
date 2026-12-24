@@ -39,6 +39,11 @@ export const inputs = {
 // property cannot silently become an MCP result or influence search.
 const text = v.pipe(v.string(), v.maxLength(100000));
 const optionalText = v.nullable(text);
+// Fixed lengths keep a longer part of the number from passing through.
+const cardNumber = v.strictObject({
+  first6: v.nullable(v.pipe(v.string(), v.regex(/^[0-9]{6}$/))),
+  last4: v.pipe(v.string(), v.regex(/^[0-9]{4}$/)),
+});
 const common = {
   id: uuid,
   name: text,
@@ -53,6 +58,7 @@ const common = {
   username: optionalText,
   uris: v.array(text),
   hasTotp: v.boolean(),
+  cardNumber: v.nullable(cardNumber),
 };
 const row = v.strictObject(common);
 const folder = v.strictObject({ id: uuid, name: text, revisionDate: text });
@@ -173,7 +179,7 @@ function domains(uris) {
 }
 
 function summarize(item) {
-  const { id, name, folderId, favorite, revisionDate, username, hasTotp } = item;
+  const { id, name, folderId, favorite, revisionDate, username, hasTotp, cardNumber } = item;
   return {
     id,
     name,
@@ -182,6 +188,7 @@ function summarize(item) {
     revisionDate,
     username,
     hasTotp,
+    cardNumber,
     kind: kinds[item.type - 1],
     state: item.deleted ? "trash" : item.archived ? "archived" : "active",
     hosts: domains(item.uris),
@@ -213,7 +220,7 @@ function matches(item, input, terms) {
 }
 function assertDetails(item, input, now) {
   check(item.id === input.id);
-  if (item.type !== 3) check(item.card === null);
+  if (item.type !== 3) check(item.card === null && item.cardNumber === null);
   if (item.type !== 4) check(item.identity === null);
   if (item.type !== 1)
     check(!item.hasTotp && item.username === null && !item.uris.length && !item.passkeys.length);
@@ -244,7 +251,7 @@ function otpUri(text, url) {
   );
 }
 
-function visibleField(field) {
+export function visibleField(field) {
   const { value } = field;
   if (typeof value !== "string") return true;
   const normalized = value.replace(/^[\s\p{Cc}]+/u, "");
@@ -349,6 +356,7 @@ export async function readTool(name, args, source, now = Date.now) {
   check((p.total === 0 && offset === 0) || offset < p.total);
   check(p.items.length === Math.min(64, p.total - offset));
   check(new Set(p.items.map((x) => x.id)).size === p.items.length);
+  check(folders || p.items.every((x) => x.type === 3 || x.cardNumber === null));
   const rows = folders
     ? p.items
     : p.items.map(summarize).filter((item) => matches(item, input, terms));

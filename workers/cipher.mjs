@@ -121,7 +121,6 @@ const contents = ["name", "notes", "login", "card", "identity", "secureNote", "f
 // change does not name keeps its exact stored text.
 export function updateOf(item, change) {
   check(!item.organizationId && kinds[item.type - 1]);
-  const { attachments, ...changed } = change;
   const request = {
     type: item.type,
     folderId: item.folderId ?? null,
@@ -133,14 +132,12 @@ export function updateOf(item, change) {
   };
   for (const name of [...contents, "passwordHistory", "data"])
     if (!empty(item[name])) request[name] = item[name];
-  const files = attachments ?? item.attachments ?? [];
+  // Providers leave files alone that the request does not name. Old files
+  // have no key of their own, and naming one would need a key.
+  const files = (item.attachments ?? []).filter(({ id, fileName, key }) => id && fileName && key);
   if (files.length > 0)
     request.attachments2 = Object.fromEntries(
-      files.map(({ id, fileName, key }) => {
-        // The provider would discard the name or the key of such a file.
-        check(typeof id === "string" && fileName && key);
-        return [id, { fileName, key }];
-      }),
+      files.map(({ id, fileName, key }) => [id, { fileName, key }]),
     );
-  return { ...request, ...changed };
+  return { ...request, ...change };
 }

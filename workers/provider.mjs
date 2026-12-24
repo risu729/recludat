@@ -90,7 +90,7 @@ export async function openCopies(openSnapshot, envelope, enrollment, copies) {
   const shared = {
     ...unlockInput(data, enrollment),
     organizations: { organizationKeys: {} },
-    management: { op: "item", collections: {}, totp: false, nowMs: 0 },
+    management: { op: "item", collections: {}, totp: false, nowMs: 0, repeated: true },
   };
   const views = [];
   for (const copy of copies) {

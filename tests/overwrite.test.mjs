@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { openSnapshot } from "../.build/bw_client.js";
@@ -15,14 +16,31 @@ const oldPassword = "Synthetic-old-password"; // betterleaks:allow synthetic tes
 const oldPin = "Synthetic-old-pin";
 const types = { text: 0, hidden: 1, boolean: 2 };
 
+// Give the item a key of its own, as current clients do.
+function rekey(item, user) {
+  const own = nodeSdk.PureCrypto.make_user_key_aes256_cbc_hmac();
+  function walk(value) {
+    if (typeof value === "string" && /^2\.[^|]+\|/u.test(value))
+      return nodeSdk.PureCrypto.symmetric_encrypt_string(
+        nodeSdk.PureCrypto.symmetric_decrypt_string(value, user),
+        own,
+      );
+    if (Array.isArray(value)) return value.map(walk);
+    if (value === null || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, walk(entry)]));
+  }
+  Object.assign(item, walk(item), { key: nodeSdk.PureCrypto.wrap_symmetric_key(own, user) });
+}
+
 // Every call goes through the MCP tool, its closed schemas and Vault. A null
 // `change` leaves the fixture as it is.
-async function edit(t, name, enrollment, change) {
+async function edit(t, name, enrollment, change, keyed = false) {
   let encrypt;
   const account = await open(t, name, enrollment, (sync) => {
     if (change === null) return;
     const [item] = sync.ciphers;
     const user = Uint8Array.fromBase64(enrollment.userKey);
+    if (keyed) rekey(item, user);
     const key = item.key ? nodeSdk.PureCrypto.unwrap_symmetric_key(item.key, user) : user;
     encrypt = (text) => nodeSdk.PureCrypto.symmetric_encrypt_string(text, key);
     item.data = null;
@@ -277,9 +295,46 @@ test("A lost answer and another edit are told apart by the fresh item", (t) =>
     const now = Date.now();
     t.mock.method(Date, "now", () => now + 61_000);
     upstream.before = null;
+    // The read that judges the lost change also renews the snapshot.
+    assert.deepEqual(outcome(await call(...set(next, true))), ["refused", "stale-snapshot"]);
+    assert.equal(versions.count(), 2);
     assert.equal((await call(...set(next, true))).status, "done");
-    // The copy of the lost change went away when it was judged.
     assert.equal(versions.count(), 3);
+  }));
+
+test("A copy stays unless the provider still has the old item or refused", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const account = await edit(t, "uri-totp", enrollment);
+    const { call, encrypt, item, raw, upstream, versions } = account;
+    const next = [{ field: "password", value: "Synthetic-next" }]; // betterleaks:allow synthetic test vector
+    // The change arrives, and another client then encrypts the item again.
+    upstream.answer = () => {
+      item().login.password = encrypt("Synthetic-next");
+      item().passwordHistory = null;
+      throw new Error("Connection lost");
+    };
+    const again = await call(...set(next, true));
+    assert.deepEqual([again.status, again.snapshot], ["conflict", null]);
+    assert.equal(versions.count(), 1);
+    // The change arrives, and the item is then deleted for good.
+    upstream.answer = () => {
+      raw.ciphers.splice(0, 1);
+      throw new Error("Connection lost");
+    };
+    assert.equal((await call(...set(next, true))).status, "conflict");
+    assert.equal(versions.count(), 2);
+  }));
+
+test("Text that the provider would reject is refused before anything is stored", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const { call, upstream, versions } = await edit(t, "uri-totp", enrollment);
+    for (const values of [
+      [{ field: "username", value: "a".repeat(1000) }],
+      [{ field: "custom", name: "Pin", value: "a".repeat(4000) }],
+    ])
+      assert.deepEqual(outcome(await call(...set(values, true))), ["refused", "too-long"]);
+    assert.deepEqual(upstream.requests, []);
+    assert.equal(versions.count(), 0);
   }));
 
 test("History shows an old value only where the item shows that field", (t) =>
@@ -327,6 +382,21 @@ test("History shows an old value only where the item shows that field", (t) =>
     const refused = await call("restore_item_values", back);
     assert.deepEqual(outcome(refused), ["refused", "field-type-changed"]);
     assert.equal(reveal(item().fields[0].value), "Osaka");
+  }));
+
+test("A name that a hidden field shares never shows an old value", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const { call, history, item, encrypt } = await edit(t, "uri-totp", enrollment);
+    const values = [{ field: "custom", name: "Region", value: "Osaka" }];
+    assert.equal((await call(...set(values, true))).status, "done");
+    const visible = { field: "custom", name: "Region", withheld: false, oldValue: "Tokyo" };
+    assert.deepEqual((await history()).versions[0].written, [visible]);
+    // The owner hides the field and adds a visible one with the same name.
+    item().fields[0].type = types.hidden;
+    const other = { type: types.text, name: encrypt("Region"), value: encrypt("Kyoto") };
+    item().fields.push({ ...other, linkedId: null });
+    const withheld = { field: "custom", name: "Region", withheld: true };
+    assert.deepEqual((await history()).versions[0].written, [withheld]);
   }));
 
 test("Restoring returns values without showing them and can itself be undone", (t) =>
@@ -399,6 +469,75 @@ test("URIs change one by one, and the others keep their match rule", (t) =>
     assert.equal(item().login.uris[0].match, 3);
   }));
 
+test("A URI that clients leave out keeps its place and its text", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const address = (name) => "https://" + name + ".example.test/";
+    const sum = async (text) =>
+      new Uint8Array(
+        await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+      ).toBase64();
+    const sums = { one: await sum(address("one")), three: await sum(address("three")) };
+    const { call, history, item, detail, id } = await edit(
+      t,
+      "uri-totp",
+      enrollment,
+      (cipher, encrypt) => {
+        const uri = (name, uriChecksum) => ({
+          uri: encrypt(address(name)),
+          uriChecksum,
+          match: null,
+        });
+        cipher.login.uris = [
+          uri("unchecked", null),
+          uri("one", encrypt(sums.one)),
+          uri("wrong", encrypt(sums.one)),
+          uri("three", encrypt(sums.three)),
+        ];
+      },
+      true,
+    );
+    const before = structuredClone(item().login.uris);
+    assert.deepEqual((await detail(id)).uris, [address("one"), address("three")]);
+    const removal = { remove: [address("one")] };
+    assert.deepEqual(outcome(await call("edit_item_uris", removal)), ["done", null]);
+    assert.deepEqual(item().login.uris, [before[0], before[2], before[3]]);
+    // Adding one that no client shows writes it with a correct checksum.
+    const added = { add: [address("wrong")] };
+    assert.equal((await call("edit_item_uris", added)).status, "done");
+    assert.deepEqual((await detail(id)).uris, [address("three"), address("wrong")]);
+    // The first version comes back whole, and its bad checksums stay bad.
+    const { version } = (await history()).versions.at(-1);
+    assert.equal((await call("restore_item_uris", { version })).status, "done");
+    assert.equal(item().login.uris.length, 4);
+    assert.deepEqual((await detail(id)).uris, [address("one"), address("three")]);
+  }));
+
+test("A history page ends before it exceeds the response limit", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const { call, history } = await edit(t, "uri-totp", enrollment, (item, encrypt) => {
+      item.fields = Array.from({ length: 20 }, (_, index) => ({
+        type: types.text,
+        name: encrypt("Field " + index),
+        value: encrypt("a".repeat(3500)),
+        linkedId: null,
+      }));
+    });
+    const values = Array.from({ length: 20 }, (_, index) => ({
+      field: "custom",
+      name: "Field " + index,
+      value: "b".repeat(3500),
+    }));
+    for (let index = 0; index < 4; index += 1)
+      assert.equal((await call(...set(values, true))).status, "done");
+    const first = await history();
+    assert.equal(first.versions.length, 2);
+    assert.ok(JSON.stringify(first).length < 200 * 1024);
+    const last = await history({ before: first.nextBefore });
+    assert.equal(last.versions.length, 2);
+    assert.equal(last.nextBefore, null);
+    assert.equal(last.versions[1].written[0].oldValue, "a".repeat(3500));
+  }));
+
 test("History pages, follows the snapshot and needs a personal item", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
     const { call, history, item, snapshot } = await edit(t, "uri-totp", enrollment);
@@ -465,4 +604,31 @@ test("An item with a single ciphertext changes only in the chosen values", (t) =
     assert.deepEqual((await detail()).uris, before.uris);
     // The provider only ever sees the one ciphertext.
     for (const { body } of upstream.requests) assert.ok(!body.login?.password && !body.fields);
+  }));
+
+test("Unknown content of a sealed item survives every replacement", (t) =>
+  compare("v2", async ({ enrollment }) => {
+    const { call, item, raw, detail, history, id } = await edit(t, "v2", enrollment, null);
+    // The same synthetic item with 2048 characters that no client reads.
+    const { data } = JSON.parse(readFileSync("tests/sealed-item.json", "utf8"));
+    const size = () => Uint8Array.fromBase64(JSON.parse(item().data).envelope).length;
+    raw.ciphers[0].data = data;
+    const before = await detail(id);
+    const [{ key, attachments }] = structuredClone(raw.ciphers);
+    const values = [
+      { field: "notes", value: "Next" },
+      { field: "name", value: "Renamed" },
+    ];
+    assert.deepEqual(outcome(await call(...set(values, true))), ["done", null]);
+    assert.equal((await detail(id)).name, "Renamed");
+    assert.ok(size() > 2048);
+    const { version } = (await history()).versions[0];
+    const back = { version, fields: [{ field: "notes" }, { field: "name" }] };
+    assert.deepEqual(outcome(await call("restore_item_values", back)), ["done", null]);
+    assert.ok(size() > 2048);
+    const { revisionDate: _after, ...after } = await detail(id);
+    const { revisionDate: _before, ...same } = before;
+    assert.deepEqual(after, same);
+    assert.deepEqual(item().key, key);
+    assert.deepEqual(item().attachments, attachments);
   }));

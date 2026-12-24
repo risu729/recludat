@@ -713,6 +713,7 @@ dependencies = [
  "bitwarden-random",
  "bitwarden-vault",
  "chrono",
+ "ciborium",
  "js-sys",
  "p256",
  "rand",

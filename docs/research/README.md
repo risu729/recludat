@@ -249,6 +249,10 @@ of completeness. The client could see the secure note, cardholder and
 expiry, document numbers and public passkey labels. Sensitive values
 placed in visible fields can still be returned.
 
+Since 2026-12-24 the card record holds an ordinary synthetic number instead
+of a marker. The test expects its first six and last four digits in the
+results and rejects the middle ones.
+
 Follow the [build and test instructions](../../README.md#build-and-test) with a
 local Docker daemon. Initial setup may need network access to fetch packages,
 the pinned Pateat reference and the Docker image. The Vaultwarden container
@@ -325,10 +329,12 @@ answer was replaced by an error was found again and not repeated.
 
 The [change tests](../../tests/changes.test.mjs) use both production stores,
 Sync, Vault and the WASM module with a simulated provider that fails on any
-other route. They cover rejection, lost requests and answers, repeated and
-stale calls, revocation during a change, an edit by another client just before
-and during a change, unknown properties, organization items, the password
-policy and an account with sealed items.
+other route. They cover rejection, lost requests and answers, repeated and stale
+calls, revocation during a change, an edit by another client just before and
+during a change, unknown properties, organization items, the password policy,
+files with and without their own key and an account with sealed items. A sealed
+test item has a property that no released client knows. Its content kept its
+size after a field was added.
 
 - No change has reached hosted Bitwarden. Its routes and rules come from the
   [reviewed server source](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/CiphersController.cs).

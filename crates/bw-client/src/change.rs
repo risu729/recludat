@@ -5,20 +5,26 @@ use bitwarden_core::{
     Client,
     key_management::{KeySlotIds, SymmetricKeySlotId},
 };
-use bitwarden_crypto::{CompositeEncryptable, KeyStoreContext, PrimitiveEncryptable};
+use bitwarden_crypto::{
+    CompositeEncryptable, EncString, KeyStoreContext, PrimitiveEncryptable,
+    generate_versioned_sealable,
+    safe::{DataEnvelope, DataEnvelopeNamespace, SealableData, SealableVersionedData},
+};
 use bitwarden_vault::{
     Cipher, CipherRepromptType, CipherType, CipherView, FieldType, FieldView, Folder, FolderId,
     FolderView, LoginUriView, LoginView, VaultClientExt,
 };
 use chrono::{DateTime, Utc};
+use ciborium::Value as Cbor;
 use js_sys::Function;
 use rand::seq::{IndexedRandom, SliceRandom};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_bindgen::JsValue;
 
 use super::{
     denied,
+    management::otp_uri,
     overwrite::{self, Assignment, Target},
     seed, verify,
 };
@@ -121,6 +127,43 @@ pub(super) fn generate(policy: &Policy) -> Result<String, JsValue> {
         .collect();
     password.shuffle(&mut rng);
     String::from_utf8(password).map_err(|_| denied())
+}
+
+/// The content of a sealed item as it was written. The SDK's own types would
+/// silently drop every property that they do not know.
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(transparent)]
+struct Content(Cbor);
+impl SealableData for Content {}
+generate_versioned_sealable!(Sealed, DataEnvelopeNamespace::VaultItem, [Content => "1"]);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Container {
+    format_version: u8,
+    wrapped_cek: EncString,
+    envelope: DataEnvelope,
+}
+
+/// The value of a property, which is null at first if the item had none.
+pub(super) fn property<'a>(content: &'a mut Cbor, name: &str) -> Option<&'a mut Cbor> {
+    let entries = content.as_map_mut()?;
+    let known = entries
+        .iter()
+        .position(|(key, _)| key.as_text() == Some(name));
+    let index = known.unwrap_or(entries.len());
+    if known.is_none() {
+        entries.push((name.into(), Cbor::Null));
+    }
+    entries.get_mut(index).map(|(_, value)| value)
+}
+
+pub(super) fn list<'a>(content: &'a mut Cbor, name: &str) -> Option<&'a mut Vec<Cbor>> {
+    let value = property(content, name)?;
+    if value.is_null() {
+        *value = Cbor::Array(Vec::new());
+    }
+    value.as_array_mut()
 }
 
 /// Encrypt with the format that the SDK selects for this account and prove
@@ -313,17 +356,60 @@ pub(super) fn item_key(
     }
 }
 
-/// A sealed item has a single ciphertext, so the SDK must encrypt all of it
-/// again. Accept that only if everything else survives unchanged.
-pub(super) async fn reseal(client: &Client, changed: &CipherView) -> Result<Value, JsValue> {
-    let (sealed, key_id) = seal(client, changed.clone()).await?;
-    if sealed.data.is_none() || comparable(&verify(client, &sealed).await?) != comparable(changed) {
-        return Ok(refused("unsupported-item"));
+/// The user key that the provider has to know for the new ciphertext.
+pub(super) fn key_id(context: &KeyStoreContext<KeySlotIds>) -> Option<String> {
+    context
+        .get_symmetric_key_id(SymmetricKeySlotId::User)
+        .map(|id| id.to_string())
+}
+
+/// A sealed item has one ciphertext for its whole content. Edit that content
+/// as it is, with all properties that a newer client may have stored there.
+/// Other clients must then read exactly the item in `changed`.
+pub(super) async fn edit_sealed(
+    client: &Client,
+    cipher: Cipher,
+    changed: &CipherView,
+    edit: impl FnOnce(&mut Cbor) -> Option<()>,
+) -> Result<Value, JsValue> {
+    let unsupported = || Ok(refused("unsupported-item"));
+    let (sealed, output) = {
+        let mut context = client.internal.get_key_store().context();
+        let key = item_key(&mut context, &cipher)?;
+        let data = cipher.data.as_deref().ok_or_else(denied)?;
+        let Ok(container) = serde_json::from_str::<Container>(data) else {
+            return unsupported();
+        };
+        let Ok(Sealed::Content(mut content)) =
+            container
+                .envelope
+                .unseal_with_wrapping_key(&key, &container.wrapped_cek, &mut context)
+        else {
+            return unsupported();
+        };
+        if edit(&mut content.0).is_none() {
+            return unsupported();
+        }
+        let (envelope, wrapped_cek) =
+            DataEnvelope::seal_with_wrapping_key(Sealed::from(content), &key, &mut context)
+                .map_err(|_| denied())?;
+        let data = serde_json::to_string(&Container {
+            format_version: container.format_version,
+            wrapped_cek,
+            envelope,
+        })
+        .map_err(|_| denied())?;
+        let output = json!({ "sealed": data, "encryptedByKeyId": key_id(&context) });
+        let sealed = Cipher {
+            data: Some(data),
+            ..cipher
+        };
+        (sealed, output)
+    };
+    if comparable(&verify(client, &sealed).await?) != comparable(changed) {
+        return unsupported();
     }
-    Ok(json!({
-        "sealed": { "data": sealed.data, "key": sealed.key, "attachments": sealed.attachments },
-        "encryptedByKeyId": key_id,
-    }))
+    Ok(output)
 }
 
 async fn add_field(
@@ -335,7 +421,7 @@ async fn add_field(
     let value = field.value.as_deref().unwrap_or_default();
     // Reading back would hide such a value. It belongs in the login's own
     // authenticator key and never in visible text.
-    if matches!(field.r#type, FieldType::Text) && seed(check, value)? {
+    if matches!(field.r#type, FieldType::Text) && (otp_uri(value) || seed(check, value)?) {
         return Ok(refused("unsupported-value"));
     }
     let view = verify(client, &cipher).await?;
@@ -357,12 +443,17 @@ async fn add_field(
         let sealed = field
             .encrypt_composite(&mut context, key)
             .map_err(|_| denied())?;
-        let key_id = context
-            .get_symmetric_key_id(SymmetricKeySlotId::User)
-            .map(|id| id.to_string());
-        return Ok(json!({ "field": sealed, "encryptedByKeyId": key_id }));
+        return Ok(json!({ "field": sealed, "encryptedByKeyId": key_id(&context) }));
     }
-    let mut changed = view.clone();
+    let entry = Cbor::serialized(&json!({
+        "name": field.name, "value": field.value, "type": field.r#type, "linkedId": null,
+    }))
+    .map_err(|_| denied())?;
+    let mut changed = view;
     changed.fields.get_or_insert_default().push(field);
-    reseal(client, &changed).await
+    edit_sealed(client, cipher, &changed, |content| {
+        list(content, "fields")?.push(entry);
+        Some(())
+    })
+    .await
 }
