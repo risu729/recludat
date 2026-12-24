@@ -607,6 +607,80 @@ for (const name of ["v1", "v2"])
       if (name === "v1") assert.deepEqual([long.status, long.reason], ["refused", "too-long"]);
     }));
 
+for (const name of ["v1", "v2"])
+  test(`A new card or identity holds the given properties: ${name}`, (t) =>
+    compare(name, async ({ enrollment }) => {
+      const { raw, change, detail, upstream } = await open(t, name, enrollment);
+      const args = { name: "Synthetic item", notes: null, folderId: null };
+      const card = {
+        cardholderName: "Synthetic Person",
+        brand: "Visa",
+        number: "4111111111111111",
+        expMonth: "4",
+        expYear: "2031",
+        code: "987",
+      };
+      const identity = { firstName: "Synthetic", city: "Tokyo", passportNumber: "TK0000000" };
+      for (const [type, kind, values] of [
+        [3, "card", card],
+        [4, "identity", identity],
+      ]) {
+        const result = await change("create-item", { ...args, content: { [kind]: values } });
+        assert.equal(result.status, "done");
+        const created = raw.ciphers.at(-1);
+        assert.deepEqual([created.id, created.type, created.login], [result.id, type, null]);
+        assert.equal(Boolean(created.data), name === "v2");
+        if (name === "v1")
+          for (const [key, value] of Object.entries(values))
+            assert.equal(decrypt(enrollment, created.key, created[kind][key]), value, key);
+        const item = await detail(result.id);
+        assert.deepEqual([item.type, item.name], [type, args.name]);
+        const { number: _number, code: _code, ...shown } = values;
+        for (const [key, value] of Object.entries(shown)) assert.equal(item[kind][key], value, key);
+        const sent = JSON.stringify([upstream.requests, result]);
+        for (const value of Object.values(values).filter((text) => text.length > 4))
+          assert.ok(!sent.includes(value));
+        if (type === 3) {
+          assert.deepEqual(item.cardNumber, { first6: "411111", last4: "1111" });
+          assert.ok(!JSON.stringify(item).includes(card.number));
+        }
+      }
+      const count = upstream.requests.length;
+      for (const wrong of [{ expMonth: "04" }, { expMonth: "13" }, { expYear: "31" }]) {
+        const result = await change("create-item", { ...args, content: { card: wrong } });
+        assert.deepEqual([result.status, result.reason], ["refused", "unsupported-value"]);
+      }
+      const lost = { ...args, folderId: absent, content: { card } };
+      assert.equal((await change("create-item", lost)).reason, "folder-not-found");
+      assert.equal(upstream.requests.length, count);
+    }));
+
+for (const name of ["uri-totp", "v2"])
+  test(`A new hidden field shows its value to nobody: ${name}`, (t) =>
+    compare(name, async ({ enrollment }) => {
+      const { raw, change, detail, upstream, id } = await open(t, name, enrollment);
+      const before = (await detail(id)).fields;
+      const value = "otpauth://totp/demo?secret=JBSWY3DPEHPK3PXP";
+      const field = { id, name: "Recovery", type: "hidden", value };
+      const result = await change("add-field", field);
+      assert.equal(result.status, "done");
+      if (name !== "v2") {
+        const [{ key, fields }] = raw.ciphers;
+        assert.equal(fields.at(-1).type, 1);
+        assert.equal(decrypt(enrollment, key, fields.at(-1).value), value);
+      }
+      const { fields } = await detail(id);
+      assert.ok(fields.filter(({ type }) => type !== "hidden").length === before.length);
+      assert.ok(!JSON.stringify([fields, result, upstream.requests]).includes("JBSWY3DPEHPK3PXP"));
+      const again = await change("add-field", { ...field, type: "text", value: "Open" });
+      assert.deepEqual([again.status, again.reason], ["refused", "name-in-use"]);
+      // It is an ordinary hidden field, which can be replaced later.
+      const values = [{ field: "custom", name: "Recovery", value: "Next", generate: null }];
+      const replace = (overwrite) => change("set-values", { id, values, overwrite });
+      assert.equal((await replace(false)).reason, "not-empty");
+      assert.equal((await replace(true)).status, "done");
+    }));
+
 for (const name of ["uri-totp", "uri-passkey"])
   test(`Adding a field keeps all other ciphertext: ${name}`, (t) =>
     compare(name, async ({ enrollment }) => {
@@ -788,7 +862,16 @@ test("Vault rejects requests outside the typed operations", (t) =>
       ["create-login", { ...login, uris: ["https://user@example.test/"] }],
       ["create-login", { ...login, uris: ["otpauth://totp/demo?secret=ignored"] }],
       ["create-login", { ...login, password: login.name }],
-      ["add-field", { id, name: "Region", type: "hidden", value: "Tokyo" }],
+      ...[
+        {},
+        { card: {} },
+        { card: { number: "" } },
+        { card: { number: null } },
+        { card: { city: "Tokyo" } },
+        { card: { number: "1" }, identity: { city: "Tokyo" } },
+        { login: { username: "chosen" } },
+      ].map((content) => ["create-item", { name: "A", notes: null, folderId: null, content }]),
+      ["add-field", { id, name: "Region", type: "linked", value: "Tokyo" }],
       ["add-field", { id, name: "Region", type: "boolean", value: "yes" }],
     ])
       assert.equal((await change(op, args)).reason, "invalid-request", op);
@@ -831,6 +914,10 @@ test("Sync sends only its fixed routes for the state that Vault has read", (t) =
       { op: "create-login", body: { type: 2 } },
       { op: "create-note", body: { type: 1 } },
       { op: "create-note", body: { type: 2, login: {} } },
+      { op: "create-item", body: { type: 1, login: {} } },
+      { op: "create-item", body: { type: 3, identity: {} } },
+      { op: "create-item", body: { type: "3", card: {} } },
+      { op: "create-item", body: { type: 4, identity: {}, organizationId: id } },
       { op: "favorite", id, base, favorite: true },
       { op: "favorite", id, base, favorite: true, folderId: "x" },
       { op: "update", id, base, body: { type: 1, organizationId: id } },

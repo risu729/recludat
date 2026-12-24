@@ -1,12 +1,9 @@
 // The values that can be replaced, by the item type that has them. Both the
 // MCP Worker and Vault use these names. "custom" needs the field's name.
 const shared = ["name", "notes", "custom"];
-export const slots = {
-  1: [...shared, "username", "password", "totp"],
-  2: shared,
-  3: [...shared, "cardholderName", "brand", "number", "expMonth", "expYear", "code"],
-  4: [
-    ...shared,
+export const contents = {
+  card: ["cardholderName", "brand", "number", "expMonth", "expYear", "code"],
+  identity: [
     "title",
     "firstName",
     "middleName",
@@ -27,6 +24,12 @@ export const slots = {
     "licenseNumber",
   ],
 };
+export const slots = {
+  1: [...shared, "username", "password", "totp"],
+  2: shared,
+  3: [...shared, ...contents.card],
+  4: [...shared, ...contents.identity],
+};
 export const slotNames = [...new Set(Object.values(slots).flat())];
 
 // Every change that Recludat can make, as its records name them.
@@ -34,6 +37,7 @@ export const operations = [
   "create-login",
   "add-field",
   "create-note",
+  "create-item",
   "create-folder",
   "rename-folder",
   "delete-folder",

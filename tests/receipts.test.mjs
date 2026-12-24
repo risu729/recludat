@@ -46,6 +46,15 @@ test("Every kind of change leaves one record without names or values", (t) =>
       ["create-folder", () => ({ name: "private-folder" })],
       ["delete-folder", () => ({ id: expected[0][1] })],
       ["create-note", () => ({ name: "private-note", notes: "private-text", folderId: null })],
+      [
+        "create-item",
+        () => ({
+          name: "private-card",
+          notes: null,
+          folderId: null,
+          content: { card: { code: "private-code" } },
+        }),
+      ],
       ["rename-folder", () => ({ id: folder, name: "private-name" })],
       ["favorite", () => ({ id, favorite: true })],
       ["add-field", () => ({ id, name: "private-field", type: "text", value: "private-value" })],
