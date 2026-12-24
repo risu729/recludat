@@ -176,10 +176,15 @@ provider objects away from the management service binding.
    and enrollment entrypoints exist. Bind `MCP_HOST`, `ACCESS_ISSUER`,
    `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` and `OWNER_SUBJECT` as retained Worker
    secrets. The issuer is the HTTPS team origin without a trailing slash. The
-   host has no scheme or path. Keep development and preview URLs off. Attach
-   only the exact protected custom domain. Limit the production token to
-   Individual Workers Editor on these three existing Workers. Manage the domain
-   separately. An empty Worker has no secrets to inherit, so the
+   host has no scheme or path. Keep development and preview URLs off. The
+   production build declares only the protected host from `MCP_HOST`, and the
+   MCP release attaches it as a custom domain. Give Sync and Vault no host.
+   Changing the host needs separate maintenance: the deploy action refuses to
+   remove the old domain, and the Worker inherits its old `MCP_HOST`. A first
+   release into a recreated Worker attaches the host through `cf deploy`,
+   without the action's conflict check. Limit the production token to Individual
+   Workers Editor on these three existing Workers and Workers Routes Write on
+   the host's zone. An empty Worker has no secrets to inherit, so the
    [first release](../scripts/first-release.mjs) passes the five settings to
    `cf deploy` in a temporary file. It reads them from secrets of the GitHub
    `production` environment with the same names. The check before the first

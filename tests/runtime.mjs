@@ -22,7 +22,9 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
   assert.equal(config.previewUrls, false);
   assert.equal(config.compatibilityDate, compatibilityDate);
   assert.equal(config.routes, undefined);
-  assert.equal(config.domains, undefined);
+  // Only the MCP Worker has a host, and only in a build that names it.
+  const { MCP_HOST: host } = process.env;
+  assert.deepEqual(config.domains, worker === "mcp" && host ? [host] : undefined);
   // Check the release contract before substituting synthetic local bindings.
   // The private protocol fixtures run without any connected owner account.
   const env = { ...config.env };

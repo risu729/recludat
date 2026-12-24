@@ -99,8 +99,13 @@ jobs:
       - name: Install locked dependencies
         run: mise deps
       # The deploy action uploads the Build Output; it does not build.
+      # The MCP build declares the host. A build without it would skip it.
       - name: Build and validate the production Workers
-        run: mise run check:output
+        env:
+          MCP_HOST: ${{ secrets.MCP_HOST }}
+        run: |-
+          : "${MCP_HOST:?Missing the protected host}"
+          mise run check:output
       - name: Release only the current main head
         id: current
         env:
@@ -188,6 +193,7 @@ jobs:
           worker: recludat-mcp
           build-mode: production
           production-strategy: versions
+          deploy-triggers: 'true'
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       - name: Verify subdomains, bindings and active versions after release

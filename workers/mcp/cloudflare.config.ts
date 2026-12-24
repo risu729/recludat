@@ -1,6 +1,9 @@
 import { bindings, defineConfig } from "cf/config";
 import * as entrypoint from "../../.build/mcp.mjs" with { type: "cf-worker" };
 
+// The production release supplies the protected host. Other builds declare none.
+const { MCP_HOST: host } = process.env;
+
 export default defineConfig({
   worker: {
     name: "recludat-mcp",
@@ -8,6 +11,7 @@ export default defineConfig({
     compatibilityDate: "2026-12-17",
     workersDev: false,
     previewUrls: false,
+    ...(host ? { domains: [host] } : {}),
     assets: { runWorkerFirst: true, htmlHandling: "none" },
     env: {
       MCP_HOST: bindings.secret(),
