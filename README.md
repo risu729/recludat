@@ -9,10 +9,11 @@ behind separate Cloudflare Access applications. The local
 [Pateat](https://github.com/risu729/pateat) backend remains independent.
 
 Use the tools only with an authorized connection. `search_items`, `get_item` and
-`list_folders` read. Eight more tools each make one change: they create a login
-with a generated password or a folder, append a visible field, and move, archive
-or trash one item or undo that. Four others set or restore the values and URIs
-of one item. Recludat keeps each replaced item, encrypted, for one year, and
+`list_folders` read. Other tools each make one change. They create a login with
+a generated password, a secure note or a folder, rename a folder, append a
+visible field, and mark one item as a favorite, move, archive or trash it, or
+undo that. Four others set or restore the values and URIs of one item. Recludat
+keeps each replaced item and folder name, encrypted, for one year, and
 `list_item_history` lists them. For the same time it keeps a record of each
 change without names or values, which `list_changes` lists. No tool retrieves a
 password or deletes permanently. Current numeric TOTP codes are opt-in. Visible

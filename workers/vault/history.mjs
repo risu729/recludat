@@ -1,8 +1,8 @@
-// Earlier states of one personal item, from the copies that Sync keeps. A
+// Earlier states of one personal item or folder, from the copies in Sync. A
 // written value is shown only if the ordinary item read shows the same field
 // both in the copy and in the item as it is now. Everything else is named
 // only. That a value was written never says whether it differed.
-import { openCopies } from "../provider.mjs";
+import { openCopies, openNames } from "../provider.mjs";
 import { connectionId, generation } from "../ticket.mjs";
 import { slots } from "../values.mjs";
 import { check, exact, stampOf } from "../wire.mjs";
@@ -16,6 +16,7 @@ const operations = {
   "edit-uris": "set",
   "restore-values": "restore",
   "restore-uris": "restore",
+  "rename-folder": "set",
 };
 const encoder = new TextEncoder();
 const groups = { 1: "login", 3: "card", 4: "identity" };
@@ -74,6 +75,26 @@ function fit(versions) {
   return page;
 }
 
+// A folder has only a name, which every folder list shows.
+async function describeFolder(copies, found, open) {
+  const [current, ...names] = await open(openNames, found, copies);
+  check(current !== null);
+  return (index) => {
+    const oldValue = names[index];
+    const withheld = oldValue === null;
+    return { readable: !withheld, written: [{ field: "name", name: null, withheld, oldValue }] };
+  };
+}
+
+async function describeItem(copies, found, open) {
+  const [current, ...views] = await open(openCopies, found, copies);
+  check(current);
+  return (index) => ({
+    readable: views[index] !== null,
+    written: copies[index].written.map((target) => describe(target, views[index], current)),
+  });
+}
+
 export async function readHistory({ store, notes, source, openSnapshot }, input) {
   const request = structuredClone(input);
   validate(request);
@@ -83,25 +104,24 @@ export async function readHistory({ store, notes, source, openSnapshot }, input)
   const snapshot = await snapshotOf(stamp);
   check(request.snapshot === null || request.snapshot === snapshot);
   const data = JSON.parse(record.ciphertext);
-  const found = data.ciphers.find((entry) => entry.id.toLowerCase() === request.id);
+  const named = (entry) => entry.id.toLowerCase() === request.id;
+  const folder = data.encryptedMetadata.folders.find(named);
+  const found = folder ?? data.ciphers.find(named);
   check(found && !found.organizationId);
   const { userId } = record.enrollment.metadata;
   const page = await source.versions(record.keyGeneration, request.id, request.before);
   check(page && page.versions.length <= 10 && typeof page.more === "boolean");
   const copies = [];
   for (const version of page.versions) copies.push(await notes.open(version, userId, request.id));
-  const [current, ...views] = await openCopies(openSnapshot, data, record.enrollment, [
-    found,
-    ...copies.map(({ item }) => item),
-  ]);
-  check(current);
-  const versions = copies.map(({ id, savedAt, op, source: from, written }, index) => ({
+  const open = (opener, first, rest) =>
+    opener(openSnapshot, data, record.enrollment, [first, ...rest.map(({ item }) => item)]);
+  const contents = await (folder ? describeFolder : describeItem)(copies, found, open);
+  const versions = copies.map(({ id, savedAt, op, source: from }, index) => ({
     id,
     savedAt,
     operation: operations[op],
     restoredFrom: from,
-    readable: views[index] !== null,
-    written: written.map((target) => describe(target, views[index], current)),
+    ...contents(index),
   }));
   check((await control.confirm(connectionId, stamp, record.digest)) === true);
   const fitting = fit(versions);

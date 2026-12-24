@@ -384,6 +384,13 @@ const subtypeFields: Record<string, readonly string[]> = {
     "licenseNumber",
   ],
 };
+export function folderDto(input: RecordValue) {
+  return {
+    id: identifier(read(input, "id")),
+    name: encrypted(read(input, "name")),
+    revisionDate: requiredText(read(input, "revisionDate")),
+  };
+}
 export function cipherDto(input: RecordValue, type: number, itemId: string): Sdk.Cipher {
   if (read(input, "partialData") != null) reject("unsupported-crypto");
   const kind = kinds[type - 1]!;

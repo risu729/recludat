@@ -12,7 +12,7 @@ use bitwarden_crypto::{
 };
 use bitwarden_vault::{
     Cipher, CipherRepromptType, CipherType, CipherView, FieldType, FieldView, Folder, FolderId,
-    FolderView, LoginUriView, LoginView, VaultClientExt,
+    FolderView, LoginUriView, LoginView, SecureNoteType, SecureNoteView, VaultClientExt,
 };
 use chrono::{DateTime, Utc};
 use ciborium::Value as Cbor;
@@ -65,7 +65,18 @@ pub(super) enum Change {
         password: Policy,
         now: DateTime<Utc>,
     },
+    CreateNote {
+        name: String,
+        notes: String,
+        folder_id: Option<FolderId>,
+        now: DateTime<Utc>,
+    },
     CreateFolder {
+        name: String,
+        folders: Vec<Folder>,
+    },
+    RenameFolder {
+        id: FolderId,
         name: String,
         folders: Vec<Folder>,
     },
@@ -201,6 +212,113 @@ fn comparable(view: &CipherView) -> CipherView {
     view
 }
 
+/// A personal item without any content of its type.
+fn new_item(
+    name: String,
+    notes: Option<String>,
+    folder_id: Option<FolderId>,
+    now: DateTime<Utc>,
+) -> CipherView {
+    CipherView {
+        id: None,
+        organization_id: None,
+        folder_id,
+        collection_ids: Vec::new(),
+        key: None,
+        name,
+        notes,
+        r#type: CipherType::SecureNote,
+        login: None,
+        identity: None,
+        card: None,
+        secure_note: None,
+        ssh_key: None,
+        bank_account: None,
+        drivers_license: None,
+        passport: None,
+        favorite: false,
+        reprompt: CipherRepromptType::None,
+        organization_use_totp: false,
+        edit: true,
+        permissions: None,
+        view_password: true,
+        local_data: None,
+        attachments: None,
+        attachment_decryption_failures: None,
+        fields: None,
+        password_history: None,
+        creation_date: now,
+        deleted_date: None,
+        revision_date: now,
+        archived_date: None,
+        partial: false,
+    }
+}
+
+async fn create(client: &Client, view: CipherView) -> Result<Value, JsValue> {
+    let (cipher, key_id) = seal(client, view.clone()).await?;
+    if comparable(&verify(client, &cipher).await?) != comparable(&view) {
+        return Err(denied());
+    }
+    // Only ciphertext and the public shape of a new item.
+    let mut request = json!({
+        "type": cipher.r#type,
+        "folderId": cipher.folder_id,
+        "favorite": false,
+        "reprompt": cipher.reprompt,
+        "key": cipher.key,
+        "name": cipher.name,
+        "notes": cipher.notes,
+        "data": cipher.data,
+        "encryptedByKeyId": key_id,
+    });
+    let (kind, content) = match cipher.r#type {
+        CipherType::Login => ("login", json!(cipher.login)),
+        CipherType::SecureNote => ("secureNote", json!(cipher.secure_note)),
+        _ => return Err(denied()),
+    };
+    if let Some(entries) = request.as_object_mut() {
+        entries.insert(kind.into(), content);
+    }
+    Ok(json!({ "request": request }))
+}
+
+/// Encrypt a name that no other folder has. `own` is the folder to rename.
+fn name_folder(
+    client: &Client,
+    name: String,
+    own: Option<FolderId>,
+    folders: &[Folder],
+) -> Result<Value, JsValue> {
+    let store = client.internal.get_key_store();
+    let mut unchanged = false;
+    let mut used = false;
+    for folder in folders {
+        let view: FolderView = store.decrypt(folder).map_err(|_| denied())?;
+        // An unreadable name could hide a duplicate.
+        if view.name.is_empty() {
+            return Err(denied());
+        }
+        if view.name == name {
+            if own.is_some() && view.id == own {
+                unchanged = true;
+            } else {
+                used = true;
+            }
+        }
+    }
+    if unchanged {
+        return Ok(json!({ "unchanged": true }));
+    }
+    if used {
+        return Ok(refused("name-in-use"));
+    }
+    let name = name
+        .encrypt(&mut store.context(), SymmetricKeySlotId::User)
+        .map_err(|_| denied())?;
+    Ok(json!({ "request": { "name": name } }))
+}
+
 impl Change {
     pub(super) async fn prepare(
         self,
@@ -218,93 +336,52 @@ impl Change {
                 password,
                 now,
             } if ciphers.is_empty() => {
-                let password = generate(&password)?;
-                let view = CipherView {
-                    id: None,
-                    organization_id: None,
-                    folder_id,
-                    collection_ids: Vec::new(),
-                    key: None,
-                    name,
-                    notes,
-                    r#type: CipherType::Login,
-                    login: Some(LoginView {
-                        username,
-                        password: Some(password),
-                        password_revision_date: None,
-                        uris: Some(
-                            uris.into_iter()
-                                .map(|uri| LoginUriView {
-                                    uri: Some(uri),
-                                    r#match: None,
-                                    uri_checksum: None,
-                                })
-                                .collect(),
-                        ),
-                        totp: None,
-                        autofill_on_page_load: None,
-                        http_authentication_enabled: None,
-                        fido2_credentials: None,
-                    }),
-                    identity: None,
-                    card: None,
-                    secure_note: None,
-                    ssh_key: None,
-                    bank_account: None,
-                    drivers_license: None,
-                    passport: None,
-                    favorite: false,
-                    reprompt: CipherRepromptType::None,
-                    organization_use_totp: false,
-                    edit: true,
-                    permissions: None,
-                    view_password: true,
-                    local_data: None,
-                    attachments: None,
-                    attachment_decryption_failures: None,
-                    fields: None,
-                    password_history: None,
-                    creation_date: now,
-                    deleted_date: None,
-                    revision_date: now,
-                    archived_date: None,
-                    partial: false,
+                let login = LoginView {
+                    username,
+                    password: Some(generate(&password)?),
+                    password_revision_date: None,
+                    uris: Some(
+                        uris.into_iter()
+                            .map(|uri| LoginUriView {
+                                uri: Some(uri),
+                                r#match: None,
+                                uri_checksum: None,
+                            })
+                            .collect(),
+                    ),
+                    totp: None,
+                    autofill_on_page_load: None,
+                    http_authentication_enabled: None,
+                    fido2_credentials: None,
                 };
-                let (cipher, key_id) = seal(client, view.clone()).await?;
-                if comparable(&verify(client, &cipher).await?) != comparable(&view) {
-                    return Err(denied());
-                }
-                let login = cipher.login.as_ref();
-                // Only ciphertext and the public shape of a new login.
-                Ok(json!({ "request": {
-                    "type": cipher.r#type,
-                    "folderId": cipher.folder_id,
-                    "favorite": false,
-                    "reprompt": cipher.reprompt,
-                    "key": cipher.key,
-                    "name": cipher.name,
-                    "notes": cipher.notes,
-                    "login": login,
-                    "data": cipher.data,
-                    "encryptedByKeyId": key_id,
-                }}))
+                let view = CipherView {
+                    r#type: CipherType::Login,
+                    login: Some(login),
+                    ..new_item(name, notes, folder_id, now)
+                };
+                create(client, view).await
+            }
+            Self::CreateNote {
+                name,
+                notes,
+                folder_id,
+                now,
+            } if ciphers.is_empty() => {
+                let secure_note = Some(SecureNoteView {
+                    r#type: SecureNoteType::Generic,
+                });
+                let view = CipherView {
+                    r#type: CipherType::SecureNote,
+                    secure_note,
+                    ..new_item(name, Some(notes), folder_id, now)
+                };
+                create(client, view).await
             }
             Self::CreateFolder { name, folders } if ciphers.is_empty() => {
-                let store = client.internal.get_key_store();
-                for folder in &folders {
-                    let view: FolderView = store.decrypt(folder).map_err(|_| denied())?;
-                    // An unreadable name could hide a duplicate.
-                    if view.name.is_empty() {
-                        return Err(denied());
-                    }
-                    if view.name == name {
-                        return Ok(refused("name-in-use"));
-                    }
-                }
-                let name = name
-                    .encrypt(&mut store.context(), SymmetricKeySlotId::User)
-                    .map_err(|_| denied())?;
-                Ok(json!({ "request": { "name": name } }))
+                name_folder(client, name, None, &folders)
+            }
+            Self::RenameFolder { id, name, folders } if ciphers.is_empty() => {
+                name_folder(client, name, Some(id), &folders)
             }
             Self::AddField {
                 name,

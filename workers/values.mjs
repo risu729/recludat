@@ -33,8 +33,11 @@ export const slotNames = [...new Set(Object.values(slots).flat())];
 export const operations = [
   "create-login",
   "add-field",
+  "create-note",
   "create-folder",
+  "rename-folder",
   "move",
+  "favorite",
   "archive",
   "unarchive",
   "trash",

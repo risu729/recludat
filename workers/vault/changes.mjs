@@ -91,7 +91,13 @@ const fields = {
     folderId: (value) => value === null || isId(value),
     password: isPolicy,
   },
+  "create-note": {
+    name: (value) => isText(value, 200, 1),
+    notes: (value) => isText(value, 5000, 1),
+    folderId: (value) => value === null || isId(value),
+  },
   "create-folder": { name: (value) => isText(value, 200, 1) },
+  "rename-folder": { ...item, name: (value) => isText(value, 200, 1) },
   "add-field": {
     ...item,
     name: (value) => isText(value, 200, 1),
@@ -99,6 +105,7 @@ const fields = {
     value: (value) => isText(value, 2000),
   },
   move: { ...item, folderId: (value) => value === null || isId(value) },
+  favorite: { ...item, favorite: (value) => typeof value === "boolean" },
   archive: item,
   unarchive: item,
   trash: item,
@@ -123,6 +130,10 @@ const fields = {
 
 // These keep a copy of the whole item in Sync before they replace anything.
 const kept = ["set-values", "edit-uris", "restore-values", "restore-uris"];
+// So does this one with the folder.
+const copied = [...kept, "rename-folder"];
+// Each of these needs a name that no other folder has.
+const naming = ["create-folder", "rename-folder"];
 
 // The hosted provider's limits for encrypted text. It would reject a longer
 // value after the request was sent.
@@ -158,6 +169,10 @@ const single = {
     ignored: ["folderId"],
     done: (found, { folderId }) => (found.folderId ?? null) === folderId,
   },
+  favorite: {
+    ignored: ["favorite"],
+    done: (found, { favorite }) => (found.favorite ?? false) === favorite,
+  },
   archive: { ignored: ["archivedDate"], done: (found) => found.archivedDate != null },
   unarchive: { ignored: ["archivedDate"], done: (found) => found.archivedDate == null },
   trash: { ignored: ["deletedDate"], done: (found) => found.deletedDate != null },
@@ -176,13 +191,22 @@ function byId(data, id) {
   return data.ciphers.find((entry) => entry.id.toLowerCase() === id);
 }
 
+function folderOf(data, id) {
+  return data.encryptedMetadata.folders.find((folder) => folder.id.toLowerCase() === id);
+}
+
 async function trace(entry, data) {
   if (entry.op === "create-folder") {
     for (const { id, name } of data.encryptedMetadata.folders)
       if ((await digestOf(name)) === entry.mark) return { id: id.toLowerCase(), same: true };
     return null;
   }
-  if (entry.op === "create-login") {
+  if (entry.op === "rename-folder") {
+    const found = folderOf(data, entry.id);
+    if (!found || (await digestOf(found.name)) !== entry.mark) return null;
+    return { id: entry.id, same: true };
+  }
+  if (entry.op.startsWith("create-")) {
     for (const found of data.ciphers)
       if ((await markOf(found)) === entry.mark) return { id: found.id.toLowerCase(), same: true };
     return null;
@@ -212,7 +236,7 @@ function idsOf(op, data) {
 // untouched item, or a list without any new entry, proves that nothing came.
 async function untouched(entry, data) {
   if (entry.op.startsWith("create-")) return (await idsOf(entry.op, data)) === entry.base;
-  const found = byId(data, entry.id);
+  const found = entry.op === "rename-folder" ? folderOf(data, entry.id) : byId(data, entry.id);
   return Boolean(found) && (await digestOf(contentOf(found))) === entry.base;
 }
 
@@ -329,15 +353,17 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
   const found = byId(data, args.id);
   const problem = admitItem(op, found);
   if (problem) return problem;
-  if (args.folderId && !hasFolder(data, args.folderId)) return refuse("folder-not-found");
+  if (args.folderId && !folderOf(data, args.folderId)) return refuse("folder-not-found");
   const base = await digestOf(contentOf(found));
   if (kept.includes(op)) return await prepareOverwrite({ op, args }, found, base, encrypt, copies);
   if (op !== "add-field") {
     const { ignored, done } = single[op];
     if (done(found, args)) return { unchanged: args.id };
-    const target = op === "move" ? { folderId: args.folderId } : {};
+    const { id: _id, ...target } = args;
+    // The provider stores the favorite together with the folder.
+    const both = op === "favorite" ? { folderId: found.folderId ?? null } : {};
     return {
-      change: { op, id: args.id, base, ...target },
+      change: { op, id: args.id, base, ...both, ...target },
       entry: { id: args.id, base, after: await rest(found, ignored), unique: false, ...target },
     };
   }
@@ -361,14 +387,30 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
   };
 }
 
-function hasFolder(data, id) {
-  return data.encryptedMetadata.folders.some((folder) => folder.id.toLowerCase() === id);
+async function prepareRename({ op, args: { id, name } }, data, encrypt, copies) {
+  const found = folderOf(data, id);
+  if (!found) return refuse("folder-not-found");
+  const { folders } = data.encryptedMetadata;
+  const result = await encrypt({ op, id, name, folders });
+  if (result.refused) return result;
+  if (result.unchanged) return { unchanged: id };
+  const { request: body } = result;
+  if (tooLong(body)) return refuse("too-long");
+  const base = await digestOf(found);
+  const versionId = crypto.randomUUID();
+  const written = [{ field: "name", name: null }];
+  const note = await copies.seal({ versionId, itemId: id, op, base, written });
+  return {
+    change: { op, id, base, body },
+    version: { id: versionId, note },
+    entry: { id, base, mark: await digestOf(body.name), unique: true },
+  };
 }
 
 async function prepare(request, data, encrypt, copies) {
   const { op, args } = request;
-  if (op === "create-login") {
-    if (args.folderId && !hasFolder(data, args.folderId)) return refuse("folder-not-found");
+  if (op === "create-login" || op === "create-note") {
+    if (args.folderId && !folderOf(data, args.folderId)) return refuse("folder-not-found");
     const now = new Date().toISOString();
     const { request: body } = await encrypt({ op, ...args, now });
     if (tooLong(body)) return refuse("too-long");
@@ -393,6 +435,7 @@ async function prepare(request, data, encrypt, copies) {
       },
     };
   }
+  if (op === "rename-folder") return await prepareRename(request, data, encrypt, copies);
   return await prepareItem(request, data, encrypt, copies);
 }
 
@@ -404,7 +447,7 @@ function outcome(status, id, snapshot = null, reason = null) {
 }
 
 async function drop(source, id, { op, id: itemId, operation }) {
-  if (!kept.includes(op)) return;
+  if (!copied.includes(op)) return;
   try {
     await source.discard(id, itemId, operation);
   } catch {
@@ -487,8 +530,10 @@ async function attempt(deps, request, intent, progress, clock) {
   const open = entries.filter((entry) => entry.status === "unknown");
   const same = open.find((entry) => entry.intent === intent);
   if (same) return outcome("unknown", same.id);
-  if (target && open.some((entry) => entry.id === target))
-    return outcome("refused", target, null, "change-pending");
+  // An open one can still take the name.
+  const waits = ({ id: other, op: earlier }) =>
+    (target && other === target) || (naming.includes(op) && naming.includes(earlier));
+  if (open.some(waits)) return outcome("refused", target, null, "change-pending");
   // Do not return the current snapshot. The client has to read what it names.
   if (snapshot !== expected) return outcome("refused", target, null, "stale-snapshot");
 
