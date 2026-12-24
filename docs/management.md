@@ -130,14 +130,15 @@ apart, and as many leading digits as identify only the type of card.
 
 `cardNumber` is `null` for other items, a missing number, any other length and
 text other than digits, spaces and hyphens. Six leading digits are enough to
-identify the network. Issuer prefixes can have eight, but the extra two only
-describe the issuer. The payment card industry's
-[truncation formats](https://www.pcisecuritystandards.org/faqs/1091/) also
-stop at six for numbers shorter than 16 digits.
+identify the network and often identify the issuer as well. Issuer prefixes
+can have eight, but the extra two only narrow down the issuer. The first six
+and last four are also the baseline of the payment card industry's
+[truncation formats](https://www.pcisecuritystandards.org/faqs/1091/).
 
 Vault cuts the number, so the middle digits never reach the MCP Worker. A
 query does not match these digits, and a custom field linked to the number
-stays absent.
+stays absent. Digits that a person typed after the number, such as a security
+code, can end up in `last4` while the total stays within 19 digits.
 
 ### Untrusted values
 

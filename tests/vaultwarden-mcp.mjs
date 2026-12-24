@@ -124,7 +124,9 @@ async function checkKinds(tool, create, data) {
   assert.ok(
     isDeepStrictEqual(listed.cardNumber, parts) && isDeepStrictEqual(payment.cardNumber, parts),
   );
-  assert.ok(!/112233|1122 33/u.test(JSON.stringify([active, payment])));
+  // Random IDs and dates could contain the middle digits by chance.
+  const visible = [listed, payment].map((row) => ({ ...row, id: null, revisionDate: null }));
+  assert.ok(!/112233|1122 33/u.test(JSON.stringify(visible)));
   assert.ok(
     isDeepStrictEqual(payment.card, {
       cardholderName: "Example holder",
