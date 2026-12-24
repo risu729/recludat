@@ -14,6 +14,12 @@
       "groupName": "typescript"
     },
     {
+      "description": "Update the Bitwarden crates and the npm SDK in one reviewed PR: both must come from the same revision, which LICENSING.md and scripts/packages.mjs also name.",
+      "matchDepNames": ["bitwarden-*", "@bitwarden/sdk-internal"],
+      "groupName": "bitwarden sdk",
+      "automerge": false
+    },
+    {
       "description": "Keep the SDK release the pinned Pateat comparison source was tested with.",
       "matchDepNames": ["@bitwarden/sdk-internal-reference"],
       "enabled": false
