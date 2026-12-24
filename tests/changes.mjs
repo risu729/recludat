@@ -7,6 +7,7 @@ import { owner, replace, submit } from "../workers/sync/session.mjs";
 import { VersionStore } from "../workers/sync/versions.mjs";
 import { readAccount } from "../workers/vault/account.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
+import { readHistory } from "../workers/vault/history.mjs";
 import { Journal } from "../workers/vault/journal.mjs";
 import { Notes } from "../workers/vault/notes.mjs";
 import { readReceipts, Receipts } from "../workers/vault/receipts.mjs";
@@ -53,6 +54,7 @@ function provider(sync) {
         notes: null,
         login: null,
         fields: null,
+        secureNote: null,
         ...stored,
         id: crypto.randomUUID(),
         data: stored.data ?? null,
@@ -67,6 +69,13 @@ function provider(sync) {
       return true;
     }
     if (method !== "PUT") return false;
+    const renamed = /^\/folders\/([0-9a-f-]{36})$/u.exec(path)?.[1];
+    if (renamed) {
+      assert.deepEqual(Object.keys(body), ["name"]);
+      const found = folders.find((entry) => entry.id === renamed);
+      if (found) Object.assign(found, { name: body.name, revisionDate: date() });
+      return Boolean(found);
+    }
     if (path === "/ciphers/move") {
       const found = ciphers.find(({ id }) => id === body.ids[0]);
       assert.equal(body.ids.length, 1);
@@ -77,6 +86,12 @@ function provider(sync) {
     const index = ciphers.findIndex((item) => item.id === id);
     if (index < 0) return false;
     const item = ciphers[index];
+    if (action === "partial") {
+      // Both values are set, and the item keeps its revision.
+      assert.deepEqual(Object.keys(body).toSorted(), ["favorite", "folderId"]);
+      Object.assign(item, body);
+      return true;
+    }
     if (action) {
       if (!Object.hasOwn(actions, action) || body !== undefined) return false;
       ciphers[index] = { ...actions[action](item, date()), revisionDate: date() };
@@ -97,8 +112,8 @@ function provider(sync) {
     assert.equal(init.redirect, "manual");
     const path = url.slice(api.length);
     if (init.method === "GET") {
-      const id = /^\/ciphers\/([0-9a-f-]{36})$/u.exec(path)?.[1];
-      const found = raw.sync.ciphers.find((item) => item.id === id);
+      const [, kind, id] = /^\/(ciphers|folders)\/([0-9a-f-]{36})$/u.exec(path) ?? [];
+      const found = raw.sync[kind]?.find((entry) => entry.id === id);
       return found ? Response.json(found) : new Response(null, { status: 404 });
     }
     const body = init.body === undefined ? undefined : JSON.parse(init.body);
@@ -158,7 +173,9 @@ export async function open(t, name, enrollment, edit) {
   const read = (request) =>
     request.op === "changes"
       ? readReceipts({ store: deps.store, receipts }, request)
-      : readAccount(deps.store, source, openSnapshot, request);
+      : request.op === "history"
+        ? readHistory({ store: deps.store, notes, source, openSnapshot }, request)
+        : readAccount(deps.store, source, openSnapshot, request);
   const first = { op: "search", offset: 0, snapshot: null, filter: { limit: 1 } };
   const snapshot = async () => (await read(first)).snapshot;
   const change = async (op, args, expected) =>

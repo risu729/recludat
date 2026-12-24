@@ -189,7 +189,7 @@ export async function mcpFixture(t) {
     lose: false,
     send(method, path, raw, userId) {
       const body = raw ? JSON.parse(raw) : undefined;
-      if (body && path !== "/folders" && path !== "/ciphers/move") {
+      if (body && /^\/ciphers(?:\/[0-9a-f-]{36})?$/u.test(path)) {
         assert.equal(body.encryptedFor, userId);
         body.encryptedFor = input.encryptedFor;
       }

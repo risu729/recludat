@@ -43,6 +43,9 @@ test("Every kind of change leaves one record without names or values", (t) =>
     const steps = [
       ["create-login", () => ({ ...login, name: "private-login" })],
       ["create-folder", () => ({ name: "private-folder" })],
+      ["create-note", () => ({ name: "private-note", notes: "private-text", folderId: null })],
+      ["rename-folder", () => ({ id: folder, name: "private-name" })],
+      ["favorite", () => ({ id, favorite: true })],
       ["add-field", () => ({ id, name: "private-field", type: "text", value: "private-value" })],
       ["move", () => ({ id, folderId: folder })],
       ["archive", () => ({ id })],
@@ -83,6 +86,9 @@ test("Every kind of change leaves one record without names or values", (t) =>
     const [found] = raw.ciphers.filter((item) => item.id === id);
     assert.equal(all[0].revisionAfter, found.revisionDate);
     assert.equal(all[0].revisionBefore, all[1].revisionAfter);
+    const renamed = all.find(({ operation }) => operation === "rename-folder");
+    assert.equal(renamed.revisionBefore, "2024-01-30T17:55:36.150Z");
+    assert.equal(renamed.revisionAfter, raw.folders[0].revisionDate);
     // Moving an item leaves the provider's revision as it was.
     const move = all.find(({ operation }) => operation === "move");
     assert.equal(move.revisionBefore, move.revisionAfter);

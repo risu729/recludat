@@ -135,7 +135,7 @@ async function showSaved(current) {
   const { versions, changes } = saved;
   if (current !== generation || !trusted() || versions + changes === 0) return;
   byId("saved-title").textContent =
-    "Saved for up to one year: encrypted earlier versions of items from before Recludat overwrote a value (" +
+    "Saved for up to one year: encrypted earlier versions of items and folders from before Recludat overwrote a value (" +
     versions +
     ") and records of its changes (" +
     changes +

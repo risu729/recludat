@@ -3,12 +3,15 @@ import { createDecipheriv, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
+import { cipherDto } from "../packages/provider/src/account-response.ts";
+import { contentOf, digestOf } from "../workers/cipher.mjs";
 import { submit } from "../workers/sync/session.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
 import { api, decrypt, folder, login, open } from "./changes.mjs";
 import { Journal } from "../workers/vault/journal.mjs";
 import { database } from "./registered.mjs";
 import { newTicket } from "../workers/ticket.mjs";
+import { readTool } from "../workers/mcp/read.mjs";
 import { compare } from "./setup.mjs";
 
 const absent = "60000000-0000-4000-8000-000000000009";
@@ -148,7 +151,12 @@ test("Moving, archiving and the trash change one property of one item", (t) =>
     const { revisionDate: _revision, ...original } = structuredClone(raw.ciphers[0]);
     const steps = [
       ["move", { id, folderId: folder }, { folderId: folder }],
+      // The provider sets the favorite and the folder together.
+      ["favorite", { id, favorite: true }, { folderId: folder, favorite: true }],
+      ["favorite", { id, favorite: false }, { folderId: folder }],
       ["move", { id, folderId: null }, { folderId: null }],
+      ["favorite", { id, favorite: true }, { folderId: null, favorite: true }],
+      ["favorite", { id, favorite: false }, { folderId: null }],
       ["archive", { id }, null],
       ["unarchive", { id }, { archivedDate: null }],
       ["trash", { id }, null],
@@ -168,7 +176,11 @@ test("Moving, archiving and the trash change one property of one item", (t) =>
       upstream.requests.map(({ method, path }) => method + " " + path.replace(id, "ID")),
       [
         "PUT /ciphers/move",
+        "PUT /ciphers/ID/partial",
+        "PUT /ciphers/ID/partial",
         "PUT /ciphers/move",
+        "PUT /ciphers/ID/partial",
+        "PUT /ciphers/ID/partial",
         "PUT /ciphers/ID/archive",
         "PUT /ciphers/ID/unarchive",
         "PUT /ciphers/ID/delete",
@@ -186,6 +198,7 @@ test("Items that the owner does not own alone or has moved to the trash are refu
       ["trash", { id }],
       ["add-field", field],
       ["move", { id, folderId: null }],
+      ["favorite", { id, favorite: true }],
     ]) {
       const result = await change(op, args);
       assert.deepEqual([result.status, result.reason], ["refused", "not-personal"]);
@@ -204,6 +217,9 @@ test("An item in the trash can only be restored, and a folder must exist", (t) =
     raw.ciphers[0].deletedDate = raw.ciphers[0].revisionDate;
     assert.equal(await reason("archive", { id }), "in-trash");
     assert.equal(await reason("move", { id, folderId: folder }), "in-trash");
+    assert.equal(await reason("favorite", { id, favorite: true }), "in-trash");
+    const note = { name: "Note", notes: "Text", folderId: absent };
+    assert.equal(await reason("create-note", note), "folder-not-found");
     assert.equal(
       await reason("add-field", { id, name: "Region", type: "text", value: "Tokyo" }),
       "in-trash",
@@ -223,6 +239,208 @@ test("A new folder needs an unused name", (t) =>
     assert.deepEqual([again.status, again.reason], ["refused", "name-in-use"]);
     assert.equal(raw.folders.length, 2);
   }));
+
+test("A renamed folder keeps its items and its earlier name", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, read, upstream, versions } = await open(t, "v1", enrollment);
+    const travel = await change("create-folder", { name: "Travel" });
+    const nested = await change("create-folder", { name: "Travel/Japan" });
+    const [item] = raw.ciphers;
+    assert.equal((await change("move", { id: item.id, folderId: travel.id })).status, "done");
+    const before = structuredClone(raw);
+    const rename = (id, name) => change("rename-folder", { id, name });
+    const taken = await rename(travel.id, "Travel/Japan");
+    assert.deepEqual([taken.status, taken.reason], ["refused", "name-in-use"]);
+    assert.equal((await rename(travel.id, "Travel")).status, "unchanged");
+    assert.equal((await rename(absent, "Trips")).reason, "folder-not-found");
+    assert.equal((await rename(item.id, "Trips")).reason, "folder-not-found");
+    assert.equal(versions.count(), 0);
+    const sent = upstream.requests.length;
+    const result = await rename(travel.id, "Trips");
+    assert.deepEqual([result.status, result.id], ["done", travel.id]);
+    assert.equal(upstream.requests.length, sent + 1);
+    // Only the one name changed, and it left Vault as ciphertext.
+    assert.ok(!JSON.stringify(upstream.requests).includes("Trips"));
+    assert.deepEqual(raw.ciphers, before.ciphers);
+    const others = ({ id }) => id !== travel.id;
+    assert.deepEqual(raw.folders.filter(others), before.folders.filter(others));
+    const names = async () =>
+      (await readTool("list_folders", {}, { read })).folders.map(({ name }) => name);
+    assert.ok((await names()).includes("Trips") && (await names()).includes("Travel/Japan"));
+    const history = async (id) => (await readTool("list_item_history", { id }, { read })).versions;
+    const [version] = await history(travel.id);
+    assert.deepEqual(
+      [version.operation, version.written],
+      ["set", [{ field: "name", withheld: false, oldValue: "Travel" }]],
+    );
+    assert.deepEqual(await history(nested.id), []);
+    // The earlier name brings the folder back.
+    assert.equal((await rename(travel.id, version.written[0].oldValue)).status, "done");
+    assert.ok((await names()).includes("Travel"));
+    assert.equal((await history(travel.id)).length, 2);
+    assert.deepEqual(upstream.violations, []);
+  }));
+
+test("A folder that another client has just renamed is left alone", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, sync, upstream, versions } = await open(t, "v1", enrollment);
+    const { id } = await change("create-folder", { name: "Travel" });
+    // Any other texts of the same key stand for the other client's names.
+    const [{ name, login: own }] = raw.ciphers;
+    const { fetch } = sync.store;
+    const edit = (text) => (raw.folders.at(-1).name = text);
+    sync.store.fetch = async (url, init) => {
+      if (url === api + "/folders/" + id && init.method === "GET") edit(name);
+      return fetch(url, init);
+    };
+    const result = await change("rename-folder", { id, name: "Trips" });
+    assert.deepEqual([result.status, result.reason], ["refused", "changed"]);
+    sync.store.fetch = fetch;
+    assert.equal(upstream.requests.length, 1);
+    assert.equal(versions.count(), 0);
+    // A name that arrived after Recludat's own replaces it.
+    upstream.answer = () => {
+      edit(own.username);
+      return new Response(null, { status: 200 });
+    };
+    assert.equal((await change("rename-folder", { id, name: "Trips" })).status, "conflict");
+    assert.equal(raw.folders.at(-1).name, own.username);
+    // The earlier name is still in the kept copy.
+    assert.equal(versions.count(), 1);
+  }));
+
+test("A rename that never happened keeps no earlier name", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, snapshot, upstream, versions } = await open(t, "v1", enrollment);
+    const { id } = await change("create-folder", { name: "Travel" });
+    const args = { id, name: "Trips" };
+    upstream.before = () => new Response(null, { status: 400 });
+    assert.equal((await change("rename-folder", args)).status, "not-applied");
+    assert.equal(versions.count(), 0);
+    upstream.before = () => {
+      throw new Error("Connection lost");
+    };
+    const expected = await snapshot();
+    assert.equal((await change("rename-folder", args, expected)).status, "unknown");
+    assert.equal(versions.count(), 1);
+    // It could still arrive and take the name.
+    const sent = upstream.requests.length;
+    for (const [op, other] of [
+      ["create-folder", { name: "Trips" }],
+      ["rename-folder", { id: folder, name: "Trips" }],
+    ])
+      assert.equal((await change(op, other)).reason, "change-pending");
+    assert.equal(upstream.requests.length, sent);
+    // Changes without a folder name go on.
+    upstream.before = null;
+    const item = { id: raw.ciphers[0].id };
+    assert.equal((await change("archive", item)).status, "done");
+    later(t, 61_000);
+    assert.equal((await change("rename-folder", args, expected)).status, "not-applied");
+    assert.equal(versions.count(), 0);
+    assert.equal((await change("rename-folder", args)).status, "done");
+    // A folder that may still appear blocks a rename as well.
+    upstream.before = () => {
+      throw new Error("Connection lost");
+    };
+    assert.equal((await change("create-folder", { name: "Later" })).status, "unknown");
+    assert.equal((await change("rename-folder", { id, name: "Later" })).reason, "change-pending");
+  }));
+
+test("Sync renames only the folder that Vault read, and only with a copy", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, snapshot, sync, upstream } = await open(t, "v1", enrollment);
+    const base = await digestOf(raw.folders[0]);
+    const body = { name: raw.ciphers[0].name };
+    const valid = { op: "rename-folder", id: folder, base, body };
+    const copies = [];
+    const keep = async (_user, record) => copies.push(record);
+    const send = async (change, ...rest) => {
+      await snapshot();
+      const { value } = await sync.store.load();
+      return await submit(sync.store, sync.id, value.digest, value.sourceId, change, ...rest);
+    };
+    assert.equal(await send(valid), "refused");
+    for (const change of [
+      { ...valid, id: "../ciphers" },
+      { ...valid, extra: true },
+      { ...valid, body: { ...body, id: folder } },
+    ])
+      assert.equal(await send(change, keep), "refused");
+    assert.equal(await send({ ...valid, base: "0".repeat(64) }, keep), "changed");
+    assert.deepEqual([copies, upstream.requests], [[], []]);
+    const before = structuredClone(raw.folders[0]);
+    assert.equal(await send(valid, keep), "accepted");
+    assert.deepEqual(copies, [before]);
+    assert.equal(raw.folders[0].name, body.name);
+  }));
+
+test("An earlier folder name that cannot be opened is withheld", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { read, raw, versions, all } = await open(t, "v1", enrollment);
+    const { userId } = enrollment.metadata;
+    // The name as it was before the account got another key.
+    const foreign = nodeSdk.PureCrypto.symmetric_encrypt_string("Travel", randomBytes(64));
+    const record = { ...raw.folders[0], name: foreign };
+    const versionId = crypto.randomUUID();
+    const note = await all.notes.seal({
+      versionId,
+      userId,
+      itemId: folder,
+      op: "rename-folder",
+      base: await digestOf(record),
+      written: [{ field: "name", name: null }],
+    });
+    const copy = { id: versionId, userId, itemId: folder, record: JSON.stringify(record), note };
+    await versions.save(copy);
+    const page = await readTool("list_item_history", { id: folder }, { read });
+    const [{ readable, written }] = page.versions;
+    assert.equal(readable, false);
+    assert.deepEqual(written, [{ field: "name", withheld: true }]);
+  }));
+
+test("A favorite set during another client's edit is a conflict", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, upstream, id, sync, snapshot } = await open(t, "v1", enrollment);
+    const other = raw.ciphers[0].name;
+    // The server's older second copy of the content would contradict the edit.
+    raw.ciphers[0].data = null;
+    for (const edit of [{ notes: other }, { folderId: folder }]) {
+      upstream.answer = () => {
+        Object.assign(raw.ciphers[0], edit);
+        return new Response(null, { status: 200 });
+      };
+      const favorite = !raw.ciphers[0].favorite;
+      assert.equal((await change("favorite", { id, favorite })).status, "conflict");
+    }
+    // Sync does not take another folder from Vault than the item has.
+    await snapshot();
+    const { value } = await sync.store.load();
+    const base = await digestOf(contentOf(cipherDto(raw.ciphers[0], 1, id)));
+    const send = { op: "favorite", id, base, favorite: true, folderId: null };
+    const sent = upstream.requests.length;
+    assert.equal(await submit(sync.store, sync.id, value.digest, value.sourceId, send), "refused");
+    assert.equal(upstream.requests.length, sent);
+  }));
+
+for (const name of ["v1", "v2"])
+  test(`A new note holds the given text and no login: ${name}`, (t) =>
+    compare(name, async ({ enrollment }) => {
+      const { raw, change, detail, upstream } = await open(t, name, enrollment);
+      const notes = "Printer: hold the button for\nfive seconds.";
+      const args = { name: "Printer", notes, folderId: null };
+      const result = await change("create-note", args);
+      assert.equal(result.status, "done");
+      const created = raw.ciphers.at(-1);
+      assert.deepEqual([created.id, created.type, created.login], [result.id, 2, null]);
+      assert.equal(Boolean(created.data), name === "v2");
+      const item = await detail(result.id);
+      assert.deepEqual([item.type, item.name, item.notes], [2, "Printer", notes]);
+      assert.ok(!JSON.stringify(upstream.requests).includes("Printer"));
+      // The provider's limit applies to the encrypted text.
+      const long = await change("create-note", { ...args, notes: "\u6771".repeat(5000) });
+      if (name === "v1") assert.deepEqual([long.status, long.reason], ["refused", "too-long"]);
+    }));
 
 for (const name of ["uri-totp", "uri-passkey"])
   test(`Adding a field keeps all other ciphertext: ${name}`, (t) =>
@@ -329,6 +547,7 @@ test("A lost creation is never denied after another client edited its result", (
     for (const [op, args, edit] of [
       ["create-login", login, () => (raw.ciphers.at(-1).name = raw.ciphers.at(-1).login.username)],
       ["create-folder", { name: "Travel" }, () => (raw.folders.at(-1).name = other)],
+      ["rename-folder", { id: folder, name: "Trips" }, () => (raw.folders[0].name = other)],
       ["add-field", field, () => (raw.ciphers[0].fields.at(-1).value = other)],
       [
         "archive",
@@ -394,6 +613,11 @@ test("Vault rejects requests outside the typed operations", (t) =>
       ["trash", { id: id + "/delete" }],
       ["trash", { id: [id] }],
       ["create-folder", { name: "" }],
+      ["rename-folder", { id, name: "" }],
+      ["rename-folder", { id: id + "/x", name: "Trips" }],
+      ["favorite", { id, favorite: "true" }],
+      ["favorite", { id, favorite: true, folderId: folder }],
+      ["create-note", { name: "Note", notes: "", folderId: null }],
       ["create-folder", { name: "\ud800" }],
       ["create-login", { ...login, uris: ["javascript:alert(1)"] }],
       ["create-login", { ...login, uris: ["https://user@example.test/"] }],
@@ -436,6 +660,11 @@ test("Sync sends only its fixed routes for the state that Vault has read", (t) =
       { op: "move", id, base, folderId: "../../sends" },
       { op: "create-folder", body: { name: "2.x", id } },
       { op: "create-login", body: { type: 1, organizationId: id } },
+      { op: "create-login", body: { type: 2 } },
+      { op: "create-note", body: { type: 1 } },
+      { op: "create-note", body: { type: 2, login: {} } },
+      { op: "favorite", id, base, favorite: true },
+      { op: "favorite", id, base, favorite: true, folderId: "x" },
       { op: "update", id, base, body: { type: 1, organizationId: id } },
       { op: "update", id, base, body: { type: 1, encryptedFor: id } },
       null,

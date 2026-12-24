@@ -112,6 +112,30 @@ export async function openCopies(openSnapshot, envelope, enrollment, copies) {
   return views;
 }
 
+// The names in copies of folders, each opened alone, or null like above.
+export async function openNames(openSnapshot, envelope, enrollment, copies) {
+  const data = admit(envelope, enrollment, true);
+  const shared = {
+    ...unlockInput(data, enrollment),
+    organizations: { organizationKeys: {} },
+    ciphers: [],
+  };
+  const names = [];
+  for (const copy of copies) {
+    let opened;
+    try {
+      const management = { op: "folders", folders: [copy] };
+      opened = await openSnapshot(JSON.stringify({ ...shared, management }), isTotpSeed);
+      names.push(JSON.parse(opened.describe()).items[0].name);
+    } catch {
+      names.push(null);
+    } finally {
+      opened?.free();
+    }
+  }
+  return names;
+}
+
 export async function openProvider(openSnapshot, envelope, enrollment, selection) {
   const verifyManagement = selection?.op === "verify-management";
   const managementReadOnly = ["folders", "search", "item"].includes(selection?.op);

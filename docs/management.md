@@ -246,7 +246,10 @@ These tools each make one change to the personal vault. Every call needs the
 | --- | --- |
 | `create_login` | Name and optional username, up to ten HTTP(S) URIs, notes and folder. Optional password length from 8 to 128, 20 by default, and character classes, all on by default. The result never contains the password. |
 | `add_field` | Item ID, an unused field name and a text or Boolean value |
+| `create_note` | Name, text of up to 5000 characters and optional folder. The provider limits the encrypted text, so an account in the older format can take only about 2500 Chinese or Japanese characters. Every client can read the text, so never put a secret in it. |
 | `create_folder` | An unused name. `Work/Mail` nests below `Work` in Bitwarden's apps. |
+| `rename_folder` | Folder ID and a name that no other folder has. Folders named below it keep their names. |
+| `set_favorite` | Item ID and `favorite`, true or false. The folder stays the same. |
 | `move_item` | Item ID and folder ID, or null for no folder |
 | `archive_item`, `unarchive_item` | Item ID |
 | `trash_item`, `restore_item` | Item ID. Bitwarden empties the trash after 30 days. |
@@ -263,12 +266,15 @@ and `unchanged` say that a call sent nothing.
 
 Recludat does not ask the owner before a change. A client can. Turn off the
 change tools in a client or in the Portal where they are not wanted.
-`trash_item` and the four tools that replace values are marked as destructive.
+`trash_item`, `rename_folder` and the four tools that replace values are marked
+as destructive.
 
 The read tool `list_item_history` lists the
 [kept states](design.md#replacing-values) of one item, ten per page, newest
-first. Pass `nextBefore` as `before` for the next page. A `withheld` value is
-one that the tools never show or that `get_item` does not show now.
+first. For a folder's ID it lists the earlier names. The item or
+folder must still exist. Pass `nextBefore` as
+`before` for the next page. A `withheld` value is one that the tools never show
+or that `get_item` does not show now.
 
 The read tool `list_changes` lists the
 [records of changes](design.md#change-records) that Recludat sent, 50 per page,
@@ -286,8 +292,9 @@ newest first. Pass an item or folder ID as `id`, or omit it for all. Pass
 | `revisionBefore`, `revisionAfter` | The provider's revision date that Recludat saw just before and just after the change. Null if there was none. `revisionAfter` is also null if the change is not `done` or if only a later call could settle it. |
 
 Never infer an item's editor from its revision date. On Vaultwarden, moving or
-archiving an item does not advance the date. An item can therefore keep the
-date of another app's edit after Recludat changed it, and the reverse.
+archiving an item or marking it as a favorite does not advance the date. An item
+can therefore keep the date of another app's edit after Recludat changed it, and
+the reverse.
 
 Recludat does not log arguments. A value given to `set_item_values` still
 passes through the MCP client, its model provider and the Portal. The
@@ -361,7 +368,7 @@ possible.
 4. Verify unauthenticated denial, owner access and rejection of each audience on
    the other path. Check both cookies together, direct asset requests and
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth
-   grant, the five read tools and twelve change tools, downstream tool refresh
+   grant, the five read tools and fifteen change tools, downstream tool refresh
    and synthetic calls before any owner registration. With no account connected,
    expect a valid read to return a generic error and a valid change to be
    refused as `unavailable`. Check the empty state separately on the owner page.

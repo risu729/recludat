@@ -406,6 +406,9 @@ with a V1 account. A field was appended to a login, a note, a card, an identity
 and a login with a passkey. The server's records were identical apart from that
 field. Archiving, the trash and moving left the rest of each record unchanged. A
 creation whose answer was replaced by an error was found again and not repeated.
+On 1.38.0 the same test later marked an item as a favorite, renamed its folder
+and created a secure note. The item kept its folder, and the earlier folder name
+was listed.
 
 The [change tests](../../tests/changes.test.mjs) use both production stores,
 Sync, Vault and the WASM module with a simulated provider that fails on any

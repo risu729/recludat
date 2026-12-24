@@ -1,7 +1,7 @@
 # Recludat design
 
 A managed browser needs to sign in without receiving the owner's Bitwarden
-master password. The management Worker offers five read tools, twelve tools
+master password. The management Worker offers five read tools, fifteen tools
 that each make one typed change and a separate
 [owner registration page](management.md). Register only in a trusted
 browser outside AI control. A browser MCP operates the managed browser.
@@ -273,7 +273,7 @@ publishes both packages at one semantic version through GitHub OIDC.
 ## Recludat MCP and changes
 
 The [management contract](management.md#tool-contract) implements five read
-tools and twelve changes. The MCP Worker owns policy. Each binding serves one
+tools and fifteen changes. The MCP Worker owns policy. Each binding serves one
 purpose, and the read binding cannot change anything. No client can select raw
 passwords, hidden values, secret links, history, TOTP seeds, full card numbers,
 security codes or private keys. Cards show only the
@@ -300,7 +300,10 @@ takes a password or another secret. Changes apply to personal items only.
 | --- | --- | --- |
 | Create a login with a generated password | `POST /ciphers` | The folder does not exist |
 | Append a visible text or Boolean field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, reads would hide the value, such as an authenticator seed, or the update would lose data |
+| Create a secure note | `POST /ciphers` | The folder does not exist |
 | Create a folder | `POST /folders` | The exact name exists |
+| Rename a folder | `PUT /folders/{id}` with the name | The folder does not exist, or another folder has the exact name |
+| Set or clear the favorite mark | `PUT /ciphers/{id}/partial` with the mark and the current folder | The item is in the trash |
 | Move one item to a folder or out of its folder | `PUT /ciphers/move` with one ID | The folder does not exist |
 | Archive, unarchive | `PUT /ciphers/{id}/archive` or `/unarchive` | The item is in the trash |
 | Move to the trash, restore | `PUT /ciphers/{id}/delete` or `/restore` | |
@@ -357,7 +360,7 @@ takes a password or another secret. Changes apply to personal items only.
 | `refused` | This call sent nothing. The reason comes from a fixed list. `name-in-use` can reveal the name of a hidden field, never its value. |
 | `not-applied` | The change did not happen. The provider rejected it, or everything it could have changed was untouched after 60 seconds. |
 | `conflict` | Another edit came in between, or an accepted change is missing. The change may or may not be there. Read before trying again. |
-| `unknown` | No fresh read could settle it yet. Another change of the same item waits. |
+| `unknown` | No fresh read could settle it yet. Another change of the same item or folder is refused as `change-pending`. So is creating or renaming any folder while another folder's new name is open. A change call at least 60 seconds later settles it. |
 
 Repeating a call with the same arguments, including the old snapshot, reports
 the recorded result and never sends again while the journal has it. A result
@@ -365,8 +368,9 @@ without a snapshot means that the client must read before another change. The
 same arguments with a new snapshot are a new request.
 
 The provider has no atomic conditional update. Between Sync's last comparison
-and the write, another client's edit can still be lost when a field is appended
-or a value is replaced. The kept version is from before that edit.
+and the write, another client's edit can still be lost when a field is appended,
+a value is replaced or a folder is renamed. The kept version is from before that
+edit. Setting a favorite can undo another client's move in the same way.
 The [provider's limits](research/README.md#limits-imposed-by-the-provider) allow
 no complete protection. The other changes touch one property only.
 
@@ -430,6 +434,25 @@ in the vault, which the owner can use or move to the trash. It cannot leave
 a site account with a lost password. Filling a new-password field waits for
 the managed browser. Until then the owner uses an ordinary Bitwarden client.
 
+### Favorites, folder names and notes
+
+The owner approved these three changes on 2026-12-24, also for the MCP Portal.
+
+- **Favorite.** The provider's only small request for it sets the favorite and
+  the folder together. Vault sends the folder that it has just read. Sync
+  compares the item again and refuses if the folder differs. Another client's
+  move between that comparison and the write is lost.
+- **Folder rename.** Items refer to the folder's ID and stay in it. Bitwarden's
+  apps nest `Work/Mail` below `Work` by name alone. A rename changes one folder,
+  so folders named below it keep their names and may show elsewhere until
+  they are renamed too. The earlier name is kept like a replaced value.
+  Sync stores the encrypted folder before it sends, and `list_item_history`
+  lists the earlier names for the folder's ID. Renaming back restores one.
+- **Secure note.** The text comes from the client and stays readable for every
+  client. The tool is for ordinary text and says so. Recludat cannot detect a
+  secret in free text. The new item is encrypted and found again in the same
+  way as a new login.
+
 ### Change records
 
 Bitwarden's password history has a value and a time, but no author. Recludat
@@ -452,12 +475,12 @@ to offer the read tool `list_changes`, also through the MCP Portal.
   revokes the account stays `unknown`, because its journal entry is gone.
 - **Attribution.** `changedBy` is `recludat` only for a `done` change if the
   provider accepted the request, or if the fresh read found new ciphertext that
-  Vault had produced. Archiving and moving produce none. In an item without
-  the sealed format neither does removing a URI or clearing a value that has no
-  history. Another client can cause the same state. If the provider's answer
-  to such a change was lost, `changedBy` is `unknown` although the result is
-  `done`. An accepted request does not exclude that another client set the
-  same state a moment earlier, between Sync's comparison and the write.
+  Vault had produced. Archiving, moving and the favorite mark produce none. In
+  an item without the sealed format neither does removing a URI or clearing a
+  value that has no history. Another client can cause the same state. If the
+  provider's answer to such a change was lost, `changedBy` is `unknown` although
+  the result is `done`. An accepted request does not exclude that another client
+  set the same state a moment earlier, between Sync's comparison and the write.
 - **No conclusion about others.** The tool never names another editor, and a
   revision date does not identify one. Not every change advances the date. A
   record may have been deleted or have expired. `client` is always `unknown`,
@@ -486,4 +509,4 @@ These decisions cover the remaining
 | Reading passwords, hidden values, Bitwarden's history, TOTP seeds and private keys | Excluded |
 | Hidden field creation, SSH keys, passkey creation | Not offered. An MCP argument would show the secret to the model. |
 | Attachments and Send | Deferred. Files and shared links need their own disclosure rules. |
-| Favorites, folder rename, creating notes, cards and identities, cloning | Deferred until there is a use for them. They can follow the same path. |
+| Creating cards and identities, cloning | Not offered. The owner decided on 2026-12-24 to add only favorites, folder rename and secure notes. |

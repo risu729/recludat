@@ -87,6 +87,19 @@ export const changes = {
       password: classes(password),
     }),
   },
+  create_note: {
+    op: "create-note",
+    description:
+      "Save a new personal secure note with the given text. You and every later reader see this text, because get_item shows notes. Never put a password, code, recovery code or other secret in it. An account in the older format takes fewer than 5000 characters if they are not Latin letters, and refuses a longer text as too-long. Search for an existing note first.",
+    schema: v.strictObject({
+      name: text(200),
+      notes: text(5000),
+      folderId: v.optional(uuid),
+      snapshot,
+    }),
+    hints: { destructiveHint: false, idempotentHint: false },
+    args: ({ name, notes, folderId = null }) => ({ name, notes, folderId }),
+  },
   add_field: {
     op: "add-field",
     description:
@@ -108,10 +121,26 @@ export const changes = {
   create_folder: {
     op: "create-folder",
     description:
-      "Create a personal folder. Refused if a folder with exactly this name exists. A slash in the name nests it below another folder in Bitwarden's apps.",
+      "Create a personal folder. Refused if a folder with exactly this name exists. A slash in the name nests it below another folder in Bitwarden's apps. While the result of creating or renaming another folder is unknown, this is refused as change-pending. Try again after a minute.",
     schema: v.strictObject({ name: text(200), snapshot }),
     hints: { destructiveHint: false, idempotentHint: false },
     args: ({ name }) => ({ name }),
+  },
+  rename_folder: {
+    op: "rename-folder",
+    description:
+      "Rename one personal folder. Its items stay in it. Only this folder's name changes: Bitwarden's apps show a folder named Work/Mail below one named Work, so after renaming Work, rename each such folder too if it should stay below. Refused if another folder has exactly the new name. While the result of creating or renaming another folder is unknown, this is refused as change-pending. Try again after a minute. The earlier name is kept for one year. While the folder exists, list_item_history shows it for the folder's ID.",
+    schema: v.strictObject({ id: uuid, name: text(200), snapshot }),
+    hints: { destructiveHint: true, idempotentHint: true },
+    args: ({ id, name }) => ({ id, name }),
+  },
+  set_favorite: {
+    op: "favorite",
+    description:
+      "Mark one personal item as a favorite, or with favorite false remove that mark. Its folder stays the same.",
+    schema: v.strictObject({ id: uuid, favorite: v.boolean(), snapshot }),
+    hints: reversible,
+    args: ({ id, favorite }) => ({ id, favorite }),
   },
   move_item: {
     op: "move",

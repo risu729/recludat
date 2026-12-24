@@ -34,6 +34,7 @@ import {
   accountFromProfile,
   tokenClaims,
   cipherDto,
+  folderDto,
   type OrganizationPolicyContext,
   uriMatchDefault,
   uuid,
@@ -273,14 +274,7 @@ export function createBitwardenAccountMapper(
             }
           }
           const encryptedMetadata = v.safeParse(encryptedCatalogContextSchema, {
-            folders: list(sync.folders).map((folderInput) => {
-              const folder = record(folderInput);
-              return {
-                id: identifier(read(folder, "id")),
-                name: encrypted(read(folder, "name")),
-                revisionDate: requiredText(read(folder, "revisionDate")),
-              };
-            }),
+            folders: list(sync.folders).map((folder) => folderDto(record(folder))),
             collections: list(sync.collections).map((collectionInput) => {
               const collection = record(collectionInput);
               const organizationId = identifier(read(collection, "organizationId"));
