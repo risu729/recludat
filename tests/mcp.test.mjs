@@ -76,6 +76,36 @@ test("The owner Access application is mandatory before the MCP transport", async
   }
 });
 
+test("An older protocol version can neither start nor call a tool", async () => {
+  const env = { ...conf, MANAGEMENT: { read: () => assert.fail("The vault was read") } };
+  const headers = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+  };
+  const call = { name: "list_folders", arguments: {} };
+  const initialize = {
+    protocolVersion: "2025-11-25",
+    capabilities: {},
+    clientInfo: { name: "old", version: "1" },
+  };
+  for (const [version, method, params] of [
+    [undefined, "initialize", initialize],
+    ["2025-11-25", "tools/list", {}],
+    ["2025-11-25", "tools/call", call],
+    [undefined, "tools/call", call],
+    // The new version also needs its method and name headers and its metadata.
+    ["2026-07-28", "tools/call", call],
+  ]) {
+    const sent = request(await token(), endpoint, {
+      headers: { ...headers, ...(version ? { "mcp-protocol-version": version } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    const response = await serve(sent, env, resolve);
+    assert.equal(response.status, 400);
+    assert.ok((await response.json()).error);
+  }
+});
+
 const id = "90000000-0000-4000-8000-000000000001";
 const snap = "a".repeat(64);
 // Exercise URL serialization, including a delimiter in synthetic userinfo.
@@ -415,7 +445,10 @@ async function instance(record, ciphertext) {
       }),
     ],
   });
-  const client = new Client({ name: "synthetic", version: "1.0.0" });
+  const client = new Client(
+    { name: "synthetic", version: "1.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
   const transport = new StreamableHTTPClientTransport(endpoint, {
     fetch: async (input, options) => {
       const req = new Request(input, options);

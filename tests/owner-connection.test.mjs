@@ -321,7 +321,10 @@ function cloud(base, records, vaultwarden) {
       }),
     ],
   });
-  const client = new Client({ name: "fixture", version: "1.0.0" });
+  const client = new Client(
+    { name: "fixture", version: "1.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
   const connect = () =>
     client.connect(
       new StreamableHTTPClientTransport(new URL("/mcp", base), {
@@ -362,7 +365,7 @@ async function scanThrough(binding, session) {
   return { catalog, revision };
 }
 
-async function withOwner(check, { records, revision, vaultwarden } = {}) {
+async function withOwner(check, { records, vaultwarden } = {}) {
   // Real HTTPS exercises browser-generated Origin and Fetch Metadata.
   // The one-use test certificate never touches disk or the system trust store.
   const pem = execFileSync(
@@ -475,9 +478,7 @@ async function withOwner(check, { records, revision, vaultwarden } = {}) {
       });
       assert.equal(response.status, 401);
     }
-    if (revision === "2026-07-28") client.setVersionNegotiation({ mode: { pin: revision } });
     await connect();
-    if (revision) assert.equal(client.getNegotiatedProtocolVersion(), revision);
     assert.equal((await search()).isError, true);
     browser = await chromium.launch({
       channel: "chromium",
@@ -728,12 +729,10 @@ test("Only the browser host's binding serves a managed launch", () =>
     assert.equal(await browserHost.request(session, { op: "finish", scan }), null);
   }));
 
-for (const revision of ["2025-11-25", "2026-07-28"]) {
-  test(`MCP ${revision} observes edits in isolated Vaultwarden through the packaged Workers`, async (t) => {
-    const { check, records } = await mcpFixture(t);
-    await withOwner(check, { records, revision });
-  });
-}
+test("MCP observes edits in isolated Vaultwarden through the packaged Workers", async (t) => {
+  const { check, records } = await mcpFixture(t);
+  await withOwner(check, { records });
+});
 
 for (const accountVersion of ["v1", "v2"]) {
   test(`The owner connects a ${accountVersion.toUpperCase()} account on a Vaultwarden server of the owner's choice`, async (t) => {
