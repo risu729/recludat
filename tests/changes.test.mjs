@@ -375,6 +375,171 @@ test("Sync renames only the folder that Vault read, and only with a copy", (t) =
     assert.equal(raw.folders[0].name, body.name);
   }));
 
+test("Only an empty folder can be deleted", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, read, sync, upstream, versions } = await open(t, "v1", enrollment);
+    const [item] = raw.ciphers;
+    const { id } = await change("create-folder", { name: "Travel" });
+    let reads = 0;
+    const { fetch } = sync.store;
+    sync.store.fetch = async (url, init) => {
+      if (url === api + "/sync") reads += 1;
+      return fetch(url, init);
+    };
+    const remove = async (target = id) => {
+      reads = 0;
+      const { status, reason } = await change("delete-folder", { id: target });
+      return [status, reason];
+    };
+    assert.deepEqual(await remove(absent), ["refused", "folder-not-found"]);
+    assert.deepEqual(await remove(item.id), ["refused", "folder-not-found"]);
+    const sent = upstream.requests.length;
+    const occupied = ["refused", "folder-not-empty"];
+    const date = "2024-01-30T17:55:36.150Z";
+    const states = { archivedDate: null, deletedDate: null };
+    for (const state of [{}, { archivedDate: date }, { deletedDate: date }]) {
+      Object.assign(item, { ...states, ...state, folderId: id });
+      assert.deepEqual(await remove(), occupied);
+      // The read for the snapshot and Vault's own. Sync was not asked.
+      assert.equal(reads, 2);
+    }
+    Object.assign(item, { ...states, folderId: null });
+    // Vault gets only the ID of an item of an unknown type. Sync sees its folder.
+    const other = { id: crypto.randomUUID(), type: 7, folderId: id.toUpperCase() };
+    raw.ciphers.push(other);
+    assert.deepEqual(await remove(), occupied);
+    assert.equal(reads, 3);
+    other.folderId = null;
+    assert.equal(upstream.requests.length, sent);
+    // Bitwarden's apps show this one inside the folder.
+    const nested = await change("create-folder", { name: "Travel/Japan" });
+    const sibling = await change("create-folder", { name: "Travel 2" });
+    assert.deepEqual(await remove(), occupied);
+    assert.deepEqual(await remove(nested.id), ["done", null]);
+    // They also ignore slashes at both ends of a name.
+    const slashed = await change("create-folder", { name: "/Travel/Japan/" });
+    assert.deepEqual(await remove(), occupied);
+    assert.deepEqual(await remove(slashed.id), ["done", null]);
+    const before = structuredClone(raw);
+    assert.deepEqual(await remove(), ["done", null]);
+    assert.deepEqual(upstream.requests.at(-1), {
+      method: "DELETE",
+      path: "/folders/" + id,
+      body: undefined,
+    });
+    assert.deepEqual(raw.ciphers, before.ciphers);
+    assert.deepEqual(
+      raw.folders,
+      before.folders.filter((entry) => entry.id !== id),
+    );
+    const { items } = await read({ op: "folders", offset: 0, snapshot: null });
+    assert.deepEqual(items.map((entry) => entry.id).toSorted(), [folder, sibling.id].toSorted());
+    assert.deepEqual(await remove(), ["refused", "folder-not-found"]);
+    assert.equal(versions.count(), 0);
+    assert.deepEqual(upstream.violations, []);
+  }));
+
+test("A folder that another client uses just before its deletion stays", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, sync, upstream } = await open(t, "v1", enrollment);
+    const { id } = await change("create-folder", { name: "Travel" });
+    const [item] = raw.ciphers;
+    const { fetch } = sync.store;
+    const attempt = async (edit) => {
+      let reads = 0;
+      sync.store.fetch = async (url, init) => {
+        // Vault's own read, the one of this call, then Sync's last look.
+        if (url === api + "/sync" && ++reads === 3) edit();
+        return fetch(url, init);
+      };
+      const { status, reason } = await change("delete-folder", { id });
+      sync.store.fetch = fetch;
+      return [status, reason];
+    };
+    const sent = upstream.requests.length;
+    const filled = await attempt(() => (item.folderId = id));
+    assert.deepEqual(filled, ["refused", "folder-not-empty"]);
+    item.folderId = null;
+    // Any other text of the same key stands for the other client's name.
+    const renamed = await attempt(() => (raw.folders.at(-1).name = item.name));
+    assert.deepEqual(renamed, ["refused", "changed"]);
+    // Only Vault could read whether this one is nested below the folder.
+    const added = await attempt(() => raw.folders.push({ ...raw.folders[0], id: absent }));
+    assert.deepEqual(added, ["refused", "changed"]);
+    raw.folders.pop();
+    const removed = await attempt(() => raw.folders.pop());
+    assert.deepEqual(removed, ["refused", "changed"]);
+    assert.equal(upstream.requests.length, sent);
+  }));
+
+test("A lost folder deletion is settled by a fresh read and never sent again", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, snapshot, upstream, read } = await open(t, "v1", enrollment);
+    const { id } = await change("create-folder", { name: "Travel" });
+    const args = { id };
+    upstream.before = () => new Response(null, { status: 400 });
+    assert.equal((await change("delete-folder", args)).status, "not-applied");
+    upstream.before = () => {
+      throw new Error("Connection lost");
+    };
+    const expected = await snapshot();
+    assert.equal((await change("delete-folder", args, expected)).status, "unknown");
+    const sent = upstream.requests.length;
+    const rename = { id, name: "Trips" };
+    assert.equal((await change("rename-folder", rename)).reason, "change-pending");
+    // It could still arrive after an item was put into the folder.
+    for (const [op, other] of [
+      ["move", { id: raw.ciphers[0].id, folderId: id }],
+      ["create-login", { ...login, folderId: id }],
+      ["create-note", { name: "Note", notes: "Text", folderId: id }],
+    ])
+      assert.equal((await change(op, other)).reason, "change-pending", op);
+    assert.equal(upstream.requests.length, sent);
+    later(t, 61_000);
+    assert.equal((await change("delete-folder", args, expected)).status, "not-applied");
+    assert.equal(upstream.requests.length, sent);
+    // The provider deletes the folder, and its answer never arrives.
+    upstream.before = null;
+    upstream.answer = () => new Response(null, { status: 502 });
+    const again = await snapshot();
+    assert.equal((await change("delete-folder", args, again)).status, "done");
+    assert.ok(!raw.folders.some((entry) => entry.id === id));
+    assert.equal((await change("delete-folder", args, again)).status, "done");
+    assert.equal(upstream.requests.length, sent + 1);
+    const { changes } = await readTool("list_changes", { id }, { read });
+    // Another client could have deleted it too.
+    assert.deepEqual(
+      [changes[0].operation, changes[0].status, changes[0].changedBy],
+      ["delete-folder", "done", "unknown"],
+    );
+  }));
+
+test("A folder stays while an item can still arrive in it", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, upstream } = await open(t, "v1", enrollment);
+    const [item] = raw.ciphers;
+    for (const [op, args] of [
+      ["move", { id: item.id, folderId: folder }],
+      ["create-login", { ...login, folderId: folder }],
+      ["create-note", { name: "Note", notes: "Text", folderId: folder }],
+    ]) {
+      const { id } = await change("create-folder", { name: "Travel" });
+      upstream.before = () => {
+        throw new Error("Connection lost");
+      };
+      assert.equal((await change(op, { ...args, folderId: id })).status, "unknown");
+      const sent = upstream.requests.length;
+      const { status, reason } = await change("delete-folder", { id });
+      assert.deepEqual([status, reason], ["refused", "change-pending"], op);
+      assert.equal(upstream.requests.length, sent);
+      upstream.before = null;
+      // Another folder can be deleted meanwhile.
+      const other = await change("rename-folder", { id, name: "Used " + op });
+      assert.equal(other.status, "done");
+    }
+    assert.equal((await change("delete-folder", { id: folder })).status, "done");
+  }));
+
 test("An earlier folder name that cannot be opened is withheld", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { read, raw, versions, all } = await open(t, "v1", enrollment);
@@ -653,6 +818,9 @@ test("Sync sends only its fixed routes for the state that Vault has read", (t) =
     assert.deepEqual((await sync.store.load()).value, value);
     for (const change of [
       { op: "delete", id, base },
+      { op: "delete-folder", id: "all", base },
+      { op: "delete-folder", id: folder },
+      { op: "delete-folder", id: folder, base, body: { ids: [folder] } },
       { op: "purge" },
       { op: "trash", id: "../accounts", base },
       { op: "trash", id: id + "/delete", base },

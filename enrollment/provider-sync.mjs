@@ -3,9 +3,16 @@
 // lets us reject every redirect before following it. Do not import the
 // extension's password transport here.
 import { bitwardenEndpoints } from "../packages/provider/src/environment.ts";
-import { cipherDto, folderDto, tokenClaims } from "../packages/provider/src/account-response.ts";
+import {
+  cipherDto,
+  folderDto,
+  list,
+  read,
+  record,
+  tokenClaims,
+} from "../packages/provider/src/account-response.ts";
 import { check, exact } from "../workers/wire.mjs";
-import { complete, contentOf, digestOf } from "../workers/cipher.mjs";
+import { complete, contentOf, digestOf, foldersOf } from "../workers/cipher.mjs";
 import { protocolHeaders, PROVIDER_RESPONSE_LIMIT } from "./provider-protocol.mjs";
 import { admitProviderSession, prepareAccount, sessionTokens } from "./provider-session.mjs";
 
@@ -164,8 +171,8 @@ function closed(body, keys) {
 }
 
 // The complete list of requests that can change the provider's data. A
-// permanent deletion has no entry here. It would use POST or DELETE on the
-// path that moves an item to the trash with PUT.
+// permanent deletion of an item has no entry here. It would use POST or DELETE
+// on the path that moves an item to the trash with PUT.
 function route(change, userId) {
   const { op, id } = change;
   if (op === "create-login") {
@@ -210,15 +217,30 @@ function route(change, userId) {
     return ["PUT", "/ciphers/" + id + "/partial", { folderId, favorite }];
   }
   exact(change, ["op", "id", "base"]);
+  if (op === "delete-folder") return ["DELETE", "/folders/" + id];
   check(Object.hasOwn(states, op));
   return ["PUT", "/ciphers/" + id + "/" + states[op]];
 }
 
+// Look for the folder's items in the provider's complete answer, also for those
+// of an unsupported type or in the trash. Any other change of the folders can
+// be a new name below this one, which only Vault can read.
+async function checkEmpty(raw, { id, base }) {
+  const sync = record(raw);
+  const folders = list(read(sync, "folders")).map((folder) => folderDto(record(folder)));
+  if ((await foldersOf(folders)) !== base) return "changed";
+  const occupied = list(read(sync, "ciphers")).some((item) => {
+    const folderId = read(record(item), "folderId");
+    return typeof folderId === "string" && folderId.toLowerCase() === id;
+  });
+  return occupied ? "occupied" : null;
+}
+
 // Send one change with a session that a read has just used. "refused",
-// "changed" and "incomplete" mean that nothing was sent. "accepted" and
-// "rejected" are the provider's clear answers, and "unknown" is every other
-// end. Never sends twice. `keep` stores the encrypted item or folder as it is
-// right before the change. If it fails, nothing is sent.
+// "changed", "incomplete" and "occupied" mean that nothing was sent.
+// "accepted" and "rejected" are the provider's clear answers, and "unknown" is
+// every other end. Never sends twice. `keep` stores the encrypted item or
+// folder as it is right before the change. If it fails, nothing is sent.
 export async function sendChange(input, change, options = {}) {
   let sent = false;
   try {
@@ -233,7 +255,18 @@ export async function sendChange(input, change, options = {}) {
     const folder = change.op === "rename-folder";
     check(folder ? keep : !keep || change.op === "update");
     check(!payload || payload.length <= 1024 * 1024);
-    if (change.id !== undefined) {
+    if (change.op === "delete-folder") {
+      // The provider would delete a folder with items too, and they would lose
+      // their folder. It offers no conditional request.
+      const raw = await request(
+        apiUrl + "/sync",
+        { method: "GET", headers },
+        transport,
+        (response, url) => readJson(response, url, PROVIDER_RESPONSE_LIMIT),
+      );
+      const problem = await checkEmpty(raw, change);
+      if (problem) return problem;
+    } else if (change.id !== undefined) {
       // The provider compares revision dates with a tolerance, and moving or
       // archiving leaves them unchanged. Compare the whole item right before
       // changing it. Only the provider itself could close the remaining gap.

@@ -68,6 +68,16 @@ function provider(sync) {
       folders.push({ id: crypto.randomUUID(), name: body.name, revisionDate: date() });
       return true;
     }
+    const deleted = method === "DELETE" && /^\/folders\/([0-9a-f-]{36})$/u.exec(path)?.[1];
+    if (deleted) {
+      assert.equal(body, undefined);
+      const index = folders.findIndex((entry) => entry.id === deleted);
+      if (index < 0) return false;
+      folders.splice(index, 1);
+      // Like the provider, keep the items and take them out of the folder.
+      for (const item of ciphers) if (item.folderId === deleted) item.folderId = null;
+      return true;
+    }
     if (method !== "PUT") return false;
     const renamed = /^\/folders\/([0-9a-f-]{36})$/u.exec(path)?.[1];
     if (renamed) {

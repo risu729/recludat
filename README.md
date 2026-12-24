@@ -10,17 +10,17 @@ behind separate Cloudflare Access applications. The local
 
 Use the tools only with an authorized connection. `search_items`, `get_item` and
 `list_folders` read. Other tools each make one change. They create a login with
-a generated password, a secure note or a folder, rename a folder, append a
-visible field, and mark one item as a favorite, move, archive or trash it, or
-undo that. Four others set or restore the values and URIs of one item. Recludat
-keeps each replaced item and folder name, encrypted, for one year, and
-`list_item_history` lists them. For the same time it keeps a record of each
-change without names or values, which `list_changes` lists. No tool retrieves a
-password or deletes permanently. Current numeric TOTP codes are opt-in. Visible
-text, identity details and URL queries may contain private data. Enrollment
-requires the owner on a trusted browser outside AI control. The master password
-stays on that device. Sync relays the derived verifier and one-time codes during
-sign-in.
+a generated password, a secure note or a folder, rename a folder, delete an
+empty folder, append a visible field, and mark one item as a favorite, move,
+archive or trash it, or undo that. Four others set or restore the values and
+URIs of one item. Recludat keeps each replaced item and folder name, encrypted,
+for one year, and `list_item_history` lists them. For the same time it keeps a
+record of each change without names or values, which `list_changes` lists. No
+tool retrieves a password or deletes an item permanently. Current numeric TOTP
+codes are opt-in. Visible text, identity details and URL queries may contain
+private data. Enrollment requires the owner on a trusted browser outside AI
+control. The master password stays on that device. Sync relays the derived
+verifier and one-time codes during sign-in.
 
 - [Registration, disclosure policy and recovery](docs/management.md)
 - [Trust boundaries and current decisions](docs/design.md)

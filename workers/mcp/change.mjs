@@ -57,7 +57,7 @@ function targets(entries) {
 // Each operation is a separate tool, so that a client can ask about or
 // disable each of them on its own. URIs decide where a login is offered, so
 // they have their own tool. No tool returns a secret, changes what is hidden
-// or deletes anything permanently.
+// or deletes an item permanently.
 export const changes = {
   create_login: {
     op: "create-login",
@@ -133,6 +133,14 @@ export const changes = {
     schema: v.strictObject({ id: uuid, name: text(200), snapshot }),
     hints: { destructiveHint: true, idempotentHint: true },
     args: ({ id, name }) => ({ id, name }),
+  },
+  delete_folder: {
+    op: "delete-folder",
+    description:
+      "Delete one empty personal folder for good. Refused as folder-not-empty if any item is in it, also an archived one, one in the trash or one that search_items cannot read, or if another folder is nested below it by name. Move such items out first, and never move or trash items only to make a folder empty unless the user asks for that. create_folder makes a new folder with the same name but another ID.",
+    schema: one,
+    hints: { destructiveHint: true, idempotentHint: true },
+    args: ({ id }) => ({ id }),
   },
   set_favorite: {
     op: "favorite",
@@ -264,6 +272,7 @@ const result = v.strictObject({
       "not-personal",
       "in-trash",
       "folder-not-found",
+      "folder-not-empty",
       "name-in-use",
       "too-long",
       "unsupported-value",

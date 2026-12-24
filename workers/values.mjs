@@ -36,6 +36,7 @@ export const operations = [
   "create-note",
   "create-folder",
   "rename-folder",
+  "delete-folder",
   "move",
   "favorite",
   "archive",

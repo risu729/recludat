@@ -408,7 +408,8 @@ field. Archiving, the trash and moving left the rest of each record unchanged. A
 creation whose answer was replaced by an error was found again and not repeated.
 On 1.38.0 the same test later marked an item as a favorite, renamed its folder
 and created a secure note. The item kept its folder, and the earlier folder name
-was listed.
+was listed. The folder could be deleted only after both items had been moved
+out, one of them from the trash, and their records stayed the same.
 
 The [change tests](../../tests/changes.test.mjs) use both production stores,
 Sync, Vault and the WASM module with a simulated provider that fails on any
@@ -427,9 +428,17 @@ settled and the absence of names and values in the stored rows. The test with
 isolated Vaultwarden also reads the records of its changes through the packaged
 Workers.
 
-- No change has reached hosted Bitwarden. Its routes and rules come from the
+- On December 24 a client changed one synthetic login and one folder on hosted
+  Bitwarden through the MCP Portal. `create_login`, `add_field`,
+  `create_folder`, `move_item`, `archive_item`, `unarchive_item`, `trash_item`,
+  `restore_item`, `edit_item_uris`, `restore_item_uris` and
+  `restore_item_values` returned `done`, and later reads showed the change and
+  no other. `move_item` left the item's revision date as it was.
+- `set_item_values`, `create_note`, `set_favorite`, `rename_folder` and
+  `delete_folder` have not been tried there. Their routes and rules come from
+  the
   [reviewed server source](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/CiphersController.cs).
-  Try each tool on synthetic items there before relying on it.
+  Try each one on synthetic items there before relying on it.
 - The sealed item format has only been tested with the simulated provider.
 
 ### Limits imposed by the provider

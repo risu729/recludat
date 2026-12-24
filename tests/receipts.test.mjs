@@ -40,9 +40,11 @@ test("Every kind of change leaves one record without names or values", (t) =>
       const [first] = (await versions.list(enrollment.metadata.userId, id)).versions;
       return first.id;
     };
+    const expected = [];
     const steps = [
       ["create-login", () => ({ ...login, name: "private-login" })],
       ["create-folder", () => ({ name: "private-folder" })],
+      ["delete-folder", () => ({ id: expected[0][1] })],
       ["create-note", () => ({ name: "private-note", notes: "private-text", folderId: null })],
       ["rename-folder", () => ({ id: folder, name: "private-name" })],
       ["favorite", () => ({ id, favorite: true })],
@@ -64,7 +66,6 @@ test("Every kind of change leaves one record without names or values", (t) =>
         }),
       ],
     ];
-    const expected = [];
     for (const [op, args] of steps) {
       const result = await change(op, await args());
       assert.equal(result.status, "done", op + " " + result.reason);
@@ -104,7 +105,7 @@ test("Every kind of change leaves one record without names or values", (t) =>
     );
     // Refused and unchanged calls sent nothing and leave no record.
     assert.equal((await change("restore", { id })).status, "unchanged");
-    assert.equal((await change("create-folder", { name: "private-folder" })).status, "refused");
+    assert.equal((await change("create-folder", { name: "private-name" })).status, "refused");
     assert.equal(receipts.count(), upstream.requests.length);
   }));
 
