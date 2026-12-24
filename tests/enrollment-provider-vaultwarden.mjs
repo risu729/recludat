@@ -129,11 +129,13 @@ async function probe(context, start, request, { email, password }, web) {
   await tab.waitForFunction(() => typeof globalThis.providerProbe === "function", undefined, {
     timeout: 10_000,
   });
-  const input = { connectionId: "isolated", server: vaultwardenOrigin, email, password };
-  const run = (pin) =>
-    tab.evaluate((args) => globalThis.providerProbe(...args), [input, [], undefined, pin]);
-  assert.ok((await run(undefined)).rejected);
+  const run = (server) =>
+    tab.evaluate(
+      (args) => globalThis.providerProbe(...args),
+      [{ connectionId: "isolated", server, email, password }, []],
+    );
   assert.ok((await run("http://127.0.0.1")).rejected);
+  assert.ok((await run(vaultwardenOrigin + "/")).rejected);
   if (web) assert.ok((await run("https://other.example.test")).rejected);
   assert.deepEqual(paths, []);
   const outcome = await run(vaultwardenOrigin);
@@ -154,17 +156,11 @@ async function checkRenewal(request, { session, prepared, enrollment }, account)
     const reply = request(pathname, init);
     return new Response(reply.body, reply);
   };
-  const pin = { vaultwardenOrigin };
-  assert.throws(() => admitProviderSession(session));
-  assert.throws(() =>
-    admitProviderSession(session, { vaultwardenOrigin: "https://other.example.test" }),
-  );
-  assert.ok(isDeepStrictEqual(admitProviderSession(session, pin), session));
+  assert.ok(isDeepStrictEqual(admitProviderSession(session), session));
   let saved;
   const next = await refreshProvider(
     { ...session, expiresAt: 1 },
     {
-      ...pin,
       fetch,
       onRotate(rotated) {
         order.push("persist");
@@ -175,7 +171,7 @@ async function checkRenewal(request, { session, prepared, enrollment }, account)
   );
   assert.deepEqual(order, [token, "persist", sync]);
   assert.ok(isDeepStrictEqual(next.session, saved));
-  const active = await refreshProvider(saved, { ...pin, fetch });
+  const active = await refreshProvider(saved, { fetch });
   assert.deepEqual(order, [token, "persist", sync, sync]);
   assert.ok(isDeepStrictEqual(prepared, JSON.parse(JSON.stringify(next.prepared))));
   assert.ok(isDeepStrictEqual(next.prepared, active.prepared));

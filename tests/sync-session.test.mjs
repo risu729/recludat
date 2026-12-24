@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
 import { seal } from "../workers/protection.mjs";
 import { AccountStore } from "../workers/state.mjs";
-import { begin, stage, relay, pull, confirm } from "../workers/sync/session.mjs";
+import { server, stage, relay, pull, confirm } from "../workers/sync/session.mjs";
 import { activate as activateVault } from "../workers/vault/account.mjs";
 import { openSnapshot } from "../.build/bw_client.js";
 import { binding, connectionId, newTicket } from "../workers/ticket.mjs";
@@ -14,39 +14,32 @@ import { database, masterPasswordHash, prelogin, setup } from "./registered.mjs"
 import { compare } from "./setup.mjs";
 
 const denied = { name: "Error", message: "unavailable" };
-test("Sync starts a connection to the cloud or to the deployment's Vaultwarden server only", async (t) => {
-  const vaultwardenOrigin = "https://vaultwarden.example.test";
-  for (const pin of [undefined, vaultwardenOrigin]) {
-    for (const [server, admitted] of [
-      ["cloud-us", true],
-      ["cloud-eu", true],
-      [vaultwardenOrigin, pin !== undefined],
-      ["https://other.example.test", false],
-    ]) {
-      const store = database(t);
-      store.vaultwardenOrigin = pin;
-      const ticket = newTicket(server);
-      const attempt = begin(store, store.status().id, ticket);
-      if (admitted) {
-        await attempt;
-        assert.equal((await store.load()).value.ticket.server, server);
-      } else {
-        await assert.rejects(attempt, denied);
-        assert.equal(store.status().phase, "empty");
-      }
-    }
+test("Sync starts a connection to the server of the ticket, in its exact form only", async (t) => {
+  const own = "https://vaultwarden.example.test";
+  for (const chosen of ["cloud-us", "cloud-eu", own, own + ":8443"]) {
+    const store = database(t);
+    await store.begin(store.status().id, newTicket(chosen));
+    assert.equal((await store.load()).value.ticket.server, chosen);
+    await assert.rejects(server(store), denied);
   }
-  for (const server of [
+  for (const other of [
     "vaultwarden",
     "http://vaultwarden.example.test",
-    vaultwardenOrigin + "/",
-    vaultwardenOrigin + "/path",
+    "http://localhost",
+    own + "/",
+    own + "/path",
+    own + ":443",
     "https://user@vaultwarden.example.test",
     "https://*.example.test",
     "HTTPS://vaultwarden.example.test",
     undefined,
-  ])
-    assert.throws(() => newTicket(server), denied);
+  ]) {
+    assert.throws(() => newTicket(other), denied);
+    const store = database(t);
+    const ticket = { ...newTicket("cloud-us"), server: other };
+    await assert.rejects(store.begin(store.status().id, ticket), denied);
+    assert.equal(store.status().phase, "empty");
+  }
 });
 
 test("Expiry clears a pending key and a delayed alarm cannot revoke a newer account", async (t) => {
@@ -162,6 +155,20 @@ test("Sync consumes ordered sealed ceremonies and stages only the provider's bou
     { refreshToken: "foreign" },
     { deviceIdentifier: crypto.randomUUID() },
     { profile: { ...session.profile, connectionId: "other" } },
+    { profile: { ...session.profile, environment: { kind: "cloud", region: "eu" } } },
+    {
+      profile: {
+        ...session.profile,
+        environment: { kind: "self-hosted", baseUrl: "https://vaultwarden.example.test" },
+      },
+      accessToken: syntheticJwt({
+        iss: "https://vaultwarden.example.test|login",
+        aud: undefined,
+        scope: ["api", "offline_access"],
+        client_id: "web",
+        device: session.deviceIdentifier,
+      }),
+    },
     { expiresAt: 1 },
     { password: crypto.randomUUID() },
   ])
@@ -173,6 +180,7 @@ test("Sync consumes ordered sealed ceremonies and stages only the provider's bou
   const saved = (await store.load()).value;
   assert.ok(!saved.privateKey && !saved.ticket && !saved.flow && !saved.prepared);
   assert.ok(isDeepStrictEqual(saved.session, session));
+  assert.equal(await server(store), "cloud-us");
   assert.ok((await pull(store, id)) === ciphertext);
   assert.ok(await confirm(store, id, digest));
   assert.equal(await confirm(store, id, "0".repeat(64)), false);
@@ -352,10 +360,12 @@ test("A stale read claim can be replaced, but its late response cannot undo the 
 
 test("A provider edit between the owner's initial digest and Vault activation cannot be auto-approved", (t) =>
   compare("v1", async ({ enrollment }) => {
-    for (const changed of [false, true]) {
+    for (const changed of [false, true, "server"]) {
       const sync = await setup(t);
       const vault = database(t, "vault");
-      const publicKey = await vault.begin(vault.status().id, sync.ticket);
+      // The other half of an enrollment never accepts a different server.
+      const ticket = changed === "server" ? { ...sync.ticket, server: "cloud-eu" } : sync.ticket;
+      const publicKey = await vault.begin(vault.status().id, ticket);
       await sync.activate();
       const payload = await seal(publicKey, "vault", binding(sync.ticket, "stage"), {
         enrollment: {
@@ -369,12 +379,12 @@ test("A provider edit between the owner's initial digest and Vault activation ca
         pull: (id) => pull(sync.store, id),
         confirm: (id, digest) => confirm(sync.store, id, digest),
       };
-      if (changed) sync.raw.sync.ciphers = [];
+      if (changed === true) sync.raw.sync.ciphers = [];
       const result = activateVault(vault, source, openSnapshot, sync.id, payload);
       if (changed) {
         await assert.rejects(result, denied);
         assert.equal(vault.status().phase, "pending");
-        assert.equal(await source.confirm(sync.id, sync.digest), false);
+        assert.equal(await source.confirm(sync.id, sync.digest), changed === "server");
       } else {
         assert.equal(await result, true);
         assert.equal(vault.status().phase, "active");

@@ -24,7 +24,7 @@ email challenge when required.
   verifier can be reused to attempt a sign-in. Treat it as a credential.
   Registration sends structured operations in sealed envelopes. The
   [relay](../enrollment/provider-relay.mjs) selects the fixed endpoints of
-  Bitwarden US, Bitwarden EU or the deployment's
+  Bitwarden US, Bitwarden EU or the owner's
   [Vaultwarden server](#a-vaultwarden-server), the real web client type and
   the expected provider schema.
   It holds no master password or decryption key. It never stores the
@@ -32,12 +32,12 @@ email challenge when required.
 - Register only with a supported password-based account. Unsupported MFA,
   SSO-only accounts, interactive challenges, unexpected redirects, unknown
   response formats and rate limits stop registration. There is no automated
-  fallback, challenge avoidance or API key collection. The owner UI supports
-  Bitwarden cloud in both regions and one Vaultwarden server that the
-  deployment names. It accepts no other URL.
+  fallback, challenge avoidance or API key collection.
 - An active connection permits ongoing sync and managed reads after the
-  window closes. If an attempt is interrupted, check the state on this
-  page. A partial or unverifiable state requires revocation before retrying.
+  window closes. If an attempt fails or is canceled before its last step,
+  the page clears that attempt and the owner can try again. If it is
+  interrupted, check the state on this page. A partial or unverifiable state
+  requires revocation before retrying.
   Revoke on the same page to clear both Recludat records. Verify that it
   reports an empty connection. End any provider sessions separately in
   Bitwarden. Website cookies and data previously returned to clients have
@@ -45,31 +45,38 @@ email challenge when required.
 
 ## A Vaultwarden server
 
-Recludat can connect to one Vaultwarden server instead of Bitwarden's cloud.
-The deployment names it. Neither the owner page nor a request can.
+The owner page offers Bitwarden US, Bitwarden EU and a Vaultwarden server whose
+address the owner types. The deployment has no setting for it.
 
-- Set `VAULTWARDEN_ORIGIN` to the exact HTTPS origin, without a trailing slash
-  or path, when [Sync is built](../workers/sync/cloudflare.config.ts). It must
-  equal the origin of the server's `DOMAIN`, which names the issuer of its
-  tokens. The build refuses any other form. Without the setting Sync serves the
-  cloud only.
-- Sync checks the origin when an enrollment starts and before every request to
-  the server. The MCP Worker asks Sync for it and shows it on the owner page.
-  The origin is part of the sealed enrollment, so both halves hold the same one.
+- Enter the HTTPS address in the server's `DOMAIN` setting, which names the
+  issuer of its tokens. A different address for the same server fails after the
+  sign-in. The page removes a trailing slash. It refuses plain HTTP, a path and
+  Bitwarden's own hosts, and MCP, Sync and Vault refuse everything but an exact
+  HTTPS origin.
+- Check the host that the consent names before agreeing. That server receives
+  the email address. If it answers as Vaultwarden does, it also receives the
+  password verifier and the one-time codes. A hostile server could use them to
+  sign in to the real one, or to guess the master password. It also chooses the
+  key derivation settings, down to 5,000 PBKDF2 iterations, which makes guessing
+  cheaper. It never receives the password itself. Changing the server clears the
+  consent. No link, MCP tool or stored value can fill in the address.
+- The ticket fixes the server for the whole connection. Sync sends the sign-in
+  and all later reads only there and refuses redirects. The page shows the
+  connected server. To change it, revoke the connection and enroll again.
 - Sync must reach the server over HTTPS from Cloudflare's network without an
-  interactive page or a redirect in front of it. The tests run Vaultwarden
-  1.38.0 with V1 and V2 accounts.
-- Changing or removing the origin stops reads of an account that is connected
-  to the old server. Revoke it on the owner page and enroll again.
+  interactive page in front of it. Its requests go through the
+  [public route](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)
+  even to a host in the Worker's own zone, so that host's Access application
+  applies. Cloudflare blocks private and loopback addresses.
+- The tests run Vaultwarden 1.38.0 with V1 and V2 accounts.
 - One account is connected at a time. After a move from the cloud to
   Vaultwarden, revoke the cloud account and enroll the new one. Its user ID
   and item IDs differ, so snapshots and IDs that a client kept are of no use.
 
-Production sets no origin until the owner has decided on a server. The
-production build reads it from a secret of the GitHub `production` environment
-with the same name, only to keep it out of the public logs. The job also masks
-every start of it, because `cf` shortens long values. An unset secret means the
-cloud only.
+The owner chose this on December 24, 2026. It replaces a server address fixed at
+deployment, which protected only against a wrong or hostile address. The page is
+open to the owner alone, and a changed page could take the master password in
+any case.
 
 ## Who can use each endpoint
 

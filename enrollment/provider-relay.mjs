@@ -84,14 +84,10 @@ export async function relayProvider(input, options) {
       fetch = globalThis.fetch.bind(globalThis),
       email,
       userId,
-      vaultwardenOrigin,
     } = options;
     identifier(connectionId);
     const request = admitRelayRequest(input);
-    const profile = providerProfile(
-      { connectionId, environment: serverEnvironment(server) },
-      vaultwardenOrigin,
-    );
+    const profile = providerProfile({ connectionId, environment: serverEnvironment(server) });
     const limit = request.op === "sync" ? PROVIDER_RESPONSE_LIMIT : 256 * 1024;
     const transport = createBitwardenTransport(profile, {
       fetch: enrollmentFetch(profile, "web", fetch, true),

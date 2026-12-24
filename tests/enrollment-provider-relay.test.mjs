@@ -63,16 +63,13 @@ test("The private relay has no arbitrary requests, destinations, secrets, or ref
   };
   const relay = (request, extra = {}) => relayProvider(request, { ...grant, fetch, ...extra });
   await Promise.all(cases.map((request) => assert.rejects(relay(request), denied)));
-  const vaultwardenOrigin = "https://vaultwarden.example.test";
-  const other = "https://other.example.test";
-  for (const change of [
-    { server: "vaultwarden" },
-    { server: vaultwardenOrigin },
-    { server: other, vaultwardenOrigin },
-    { server: vaultwardenOrigin + "/", vaultwardenOrigin },
-    { server: "http://127.0.0.1", vaultwardenOrigin: "http://127.0.0.1" },
+  for (const server of [
+    "vaultwarden",
+    "https://vaultwarden.example.test/",
+    "https://vaultwarden.example.test/path",
+    "http://127.0.0.1",
   ])
-    await assert.rejects(relay(password, change), denied);
+    await assert.rejects(relay(password, { server }), denied);
   await assert.rejects(relay(password, { email: "other@example.test" }), denied);
   for (const change of [
     { iss: "https://identity.bitwarden.com" },
@@ -90,14 +87,13 @@ test("The private relay has no arbitrary requests, destinations, secrets, or ref
   assert.equal(attempts, 0);
 });
 
-test("The relay reaches the deployment's Vaultwarden server and binds that server's tokens", async () => {
+test("The relay reaches only the chosen Vaultwarden server and binds that server's tokens", async () => {
   const vaultwardenOrigin = "https://vaultwarden.example.test";
   const urls = [];
   const relay = (request) =>
     relayProvider(request, {
       ...grant,
       server: vaultwardenOrigin,
-      vaultwardenOrigin,
       async fetch(url) {
         urls.push(url);
         return Response.json(rawFixture("v1").sync);
@@ -317,7 +313,6 @@ test("An isolated HTTPS page enrolls through the typed workerd relay with only s
           { ...grant, password: v1Password },
           [{ sendEmail: true }, { provider: 1, code: "123456" }],
           null,
-          undefined,
           host,
         ],
       );

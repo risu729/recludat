@@ -21,6 +21,11 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
   assert.equal(config.workersDev, false);
   assert.equal(config.previewUrls, false);
   assert.equal(config.compatibilityDate, compatibilityDate);
+  // Sync's requests to the server that the owner names stay public ones.
+  assert.deepEqual(
+    config.compatibilityFlags ?? [],
+    worker === "sync" ? ["global_fetch_strictly_public"] : [],
+  );
   assert.equal(config.routes, undefined);
   // Only the MCP Worker has a host, and only in a build that names it.
   const { MCP_HOST: host } = process.env;
@@ -28,10 +33,6 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
   // Check the release contract before substituting synthetic local bindings.
   // The private protocol fixtures run without any connected owner account.
   const env = { ...config.env };
-  // Only a build with a Vaultwarden server pins one, and only in Sync.
-  const { VAULTWARDEN_ORIGIN: pinned } = process.env;
-  assert.deepEqual(env.VAULTWARDEN_ORIGIN, worker === "sync" && pinned ? text(pinned) : undefined);
-  delete env.VAULTWARDEN_ORIGIN;
   const required =
     worker === "mcp"
       ? ["MCP_HOST", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE", "OWNER_SUBJECT"]
@@ -104,6 +105,7 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
     config: {
       name,
       compatibilityDate,
+      compatibilityFlags: config.compatibilityFlags,
       manifest: { modulesRoot, modules, mainModule },
       ...(config.assets
         ? { assets: { ...config.assets, directory: path + "/assets", hasUserWorker: true } }

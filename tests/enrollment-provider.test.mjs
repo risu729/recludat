@@ -295,8 +295,8 @@ test("Enrollment rejects unsafe inputs, unexpected challenges and inconsistent p
     const attempted = [preloginPath, tokenPath];
     const synced = [...attempted, syncPath];
     await reject({ cancel: "before" }, []);
-    await reject({ input: { server: "https://untrusted.example.test" } }, []);
-    await reject({ input: { vaultwardenOrigin: "https://untrusted.example.test" } }, []);
+    await reject({ input: { server: "http://untrusted.example.test" } }, []);
+    await reject({ input: { server: "https://untrusted.example.test/path" } }, []);
     await reject({ prelogin: { kdf: 0, kdfIterations: 1 } }, [preloginPath]);
     await reject({ redirect: true }, attempted);
     await reject({ cancel: "challenge", challenges: [mfa] }, attempted);
