@@ -28,3 +28,19 @@ export const slots = {
   ],
 };
 export const slotNames = [...new Set(Object.values(slots).flat())];
+
+// Every change that Recludat can make, as its records name them.
+export const operations = [
+  "create-login",
+  "add-field",
+  "create-folder",
+  "move",
+  "archive",
+  "unarchive",
+  "trash",
+  "restore",
+  "set-values",
+  "edit-uris",
+  "restore-values",
+  "restore-uris",
+];

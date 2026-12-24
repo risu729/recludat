@@ -18,6 +18,14 @@ export const changeTools = [
   "unarchive_item",
 ];
 
+export const readTools = [
+  "get_item",
+  "list_changes",
+  "list_folders",
+  "list_item_history",
+  "search_items",
+];
+
 const destructive = [
   "edit_item_uris",
   "restore_item_uris",
@@ -39,7 +47,7 @@ const seed = "JBSWY3DPEHPK3PXP";
 
 // Replace values and bring them back. The server must keep the item's own
 // history as it was sent, and Recludat every earlier state.
-async function checkOverwrites({ invoke, change, stored, detail, id }) {
+async function checkOverwrites({ invoke, ops, change, stored, detail, id }) {
   const requests = ["GET item", "PUT item"];
   const before = stored(id);
   await change("set_item_values", { id, values: [{ field: "totp", value: seed }] }, requests);
@@ -80,6 +88,19 @@ async function checkOverwrites({ invoke, change, stored, detail, id }) {
   assert.equal(stored(id).passwordHistory.length, 2);
   await change("restore_item_uris", { id, version: versions[0].version }, requests);
   assert.deepEqual((await detail(id)).uris, ["https://shop.example.test/register"]);
+
+  const sent = ops.length;
+  const { changes } = await invoke("list_changes", { id });
+  assert.equal(ops.length, sent);
+  assert.deepEqual(
+    changes.slice(0, 2).map(({ operation, status, changedBy }) => [operation, status, changedBy]),
+    [
+      ["restore-uris", "done", "recludat"],
+      ["restore-values", "done", "recludat"],
+    ],
+  );
+  assert.equal(changes[0].revisionBefore, changes[1].revisionAfter);
+  assert.ok(changes.some(({ operationId }) => operationId === version));
 }
 
 export async function checkChanges({ client, ops, forwarding, call, items }) {
@@ -172,7 +193,7 @@ export async function checkChanges({ client, ops, forwarding, call, items }) {
     await change(name, { id }, [], "unchanged");
   }
 
-  await checkOverwrites({ invoke, change, stored, detail, id });
+  await checkOverwrites({ invoke, ops, change, stored, detail, id });
 
   // The server applies the change, and the answer never arrives.
   const stale = snapshot;

@@ -1,5 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { authorized, ownerEntry } from "../owner.mjs";
+import { authorized, ownerEntry, registration } from "../owner.mjs";
+import { expireKept } from "../retention.mjs";
 import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
 import { changeAccount } from "./changes.mjs";
@@ -12,12 +13,14 @@ import { identifier } from "../wire.mjs";
 import { manage } from "./management.mjs";
 import { Notes } from "./notes.mjs";
 import { publish, exchange } from "./operations.mjs";
+import { readReceipts, Receipts } from "./receipts.mjs";
 
 initSync({ module });
 export class VaultState extends DurableObject {
   #store;
   #journal;
   #notes;
+  #receipts;
   #host;
   #turns = createTurns();
   constructor(ctx, env) {
@@ -25,6 +28,7 @@ export class VaultState extends DurableObject {
     this.#store = new AccountStore(ctx.storage, "vault", env.PROTECTION_KEY);
     this.#journal = new Journal(ctx.storage, env.PROTECTION_KEY);
     this.#notes = new Notes(env.PROTECTION_KEY);
+    this.#receipts = new Receipts(ctx.storage, env.PROTECTION_KEY);
     this.#host = createHost(
       { store: this.#store, source: env.PROVIDER, openSnapshot },
       this.#turns,
@@ -33,8 +37,16 @@ export class VaultState extends DurableObject {
   status() {
     return this.#store.ownerStatus();
   }
-  alarm() {
-    return this.#store.expire(this.ctx.storage);
+  async alarm() {
+    await this.#store.expire(this.ctx.storage);
+    await expireKept(this.#receipts, this.ctx.storage);
+  }
+  receiptCount() {
+    return this.#receipts.count();
+  }
+  clearReceipts() {
+    this.#receipts.clear();
+    return this.#receipts.count() === 0;
   }
   async begin(expected, ticket) {
     const key = await this.#store.begin(expected, ticket);
@@ -72,6 +84,8 @@ export class VaultState extends DurableObject {
   }
   async read(request) {
     try {
+      if (request.op === "changes")
+        return await readReceipts({ store: this.#store, receipts: this.#receipts }, request);
       const source = this.env.PROVIDER;
       return await this.#turns(() =>
         request.op === "history"
@@ -87,9 +101,11 @@ export class VaultState extends DurableObject {
       store: this.#store,
       journal: this.#journal,
       notes: this.#notes,
+      receipts: this.#receipts,
       source: this.env.PROVIDER,
       openSnapshot,
       prepareChange,
+      scheduleExpiry: () => expireKept(this.#receipts, this.ctx.storage),
     };
     try {
       return await this.#turns(() => changeAccount(deps, request));
@@ -98,7 +114,23 @@ export class VaultState extends DurableObject {
     }
   }
 }
-export class Enrollment extends ownerEntry("vault") {}
+export class Enrollment extends ownerEntry("vault") {
+  // Change records outlive a revoke, so the owner needs a way to delete them.
+  async receiptCount() {
+    try {
+      return await registration(this.ctx, "vault").receiptCount();
+    } catch {
+      return null;
+    }
+  }
+  async clearReceipts() {
+    try {
+      return (await registration(this.ctx, "vault").clearReceipts()) === true;
+    } catch {
+      return false;
+    }
+  }
+}
 
 // The browser host's binding. The host authenticates the launch and supplies
 // its session on every request. A guest's request reaches only the body.

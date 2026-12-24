@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { prepare, rawFixture } from "./fixtures.mjs";
 import { localAccount } from "./local.mjs";
-import { changeTools, checkAnnotations, checkChanges } from "./vaultwarden-changes.mjs";
+import { changeTools, checkAnnotations, checkChanges, readTools } from "./vaultwarden-changes.mjs";
 import { personalItem } from "./vaultwarden.mjs";
 
 // Use the same public test key as the seeded login. Put a common marker
@@ -198,10 +198,7 @@ export async function mcpFixture(t) {
   };
   async function check({ client, ops }) {
     const { tools } = await client.listTools();
-    assert.deepEqual(
-      tools.map((tool) => tool.name).sort(),
-      [...changeTools, "get_item", "list_folders", "list_item_history", "search_items"].sort(),
-    );
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), [...changeTools, ...readTools].sort());
     checkAnnotations(tools);
     const beforeReads = ops.length;
     const tool = reader(client, ops);

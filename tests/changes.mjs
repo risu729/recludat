@@ -9,6 +9,7 @@ import { readAccount } from "../workers/vault/account.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
 import { Journal } from "../workers/vault/journal.mjs";
 import { Notes } from "../workers/vault/notes.mjs";
+import { readReceipts, Receipts } from "../workers/vault/receipts.mjs";
 import { register } from "./account.mjs";
 import { rawFixture } from "./fixtures.mjs";
 import { database, memory } from "./registered.mjs";
@@ -121,8 +122,9 @@ export async function open(t, name, enrollment, edit) {
     sql = value;
   });
   const key = randomBytes(32).toString("base64url");
-  const journal = new Journal({ sql }, key);
+  const journal = new Journal({ sql, transactionSync: sql.transactionSync }, key);
   const notes = new Notes(key);
+  const receipts = new Receipts({ sql }, key);
   const versions = new VersionStore({ sql: memory(t) }, randomBytes(32).toString("base64url"));
   const upstream = provider(sync);
   // A sealed item has no separate encrypted name to borrow.
@@ -143,8 +145,20 @@ export async function open(t, name, enrollment, edit) {
       versions.read(await owner(sync.store, id), ...args).catch(() => null),
     discard: async (id, ...args) => versions.discard(await owner(sync.store, id), ...args),
   };
-  const all = { ...deps, source, openSnapshot, prepareChange, journal, notes };
-  const read = (request) => readAccount(deps.store, source, openSnapshot, request);
+  const all = {
+    ...deps,
+    source,
+    openSnapshot,
+    prepareChange,
+    journal,
+    notes,
+    receipts,
+    scheduleExpiry: async () => {},
+  };
+  const read = (request) =>
+    request.op === "changes"
+      ? readReceipts({ store: deps.store, receipts }, request)
+      : readAccount(deps.store, source, openSnapshot, request);
   const snapshot = async () => (await read({ op: "items", offset: 0, snapshot: null })).snapshot;
   const change = async (op, args, expected) =>
     changeAccount(all, { op, args, snapshot: expected ?? (await snapshot()) });
@@ -155,6 +169,7 @@ export async function open(t, name, enrollment, edit) {
     all,
     upstream,
     versions,
+    receipts,
     read,
     snapshot,
     change,

@@ -109,15 +109,17 @@ async function operation(request, env) {
       account: visible.state === "active" ? await connectedAccount(sync) : null,
     };
   }
-  if (op === "versions") {
+  if (op === "saved") {
     exact(input, ["op"]);
-    const count = await sync.versionCount();
-    check(Number.isSafeInteger(count) && count >= 0);
-    return { count };
+    const [versions, changes] = await Promise.all([sync.versionCount(), vault.receiptCount()]);
+    for (const count of [versions, changes]) check(Number.isSafeInteger(count) && count >= 0);
+    return { versions, changes };
   }
-  if (op === "clear-versions") {
+  if (op === "clear-saved") {
     exact(input, ["op"]);
-    check((await sync.clearVersions()) === true);
+    // Each store reports its own failure. The page then counts what is left.
+    const cleared = await Promise.all([sync.clearVersions(), vault.clearReceipts()]);
+    check(cleared.every((done) => done === true));
     return { ok: true };
   }
   if (op === "start" || op === "revoke") {

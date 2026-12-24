@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { retention, VersionStore } from "../workers/sync/versions.mjs";
+import { retention } from "../workers/retention.mjs";
+import { VersionStore } from "../workers/sync/versions.mjs";
 import { memory } from "./registered.mjs";
 
 const denied = { name: "Error", message: "unavailable" };

@@ -1,5 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authorized, ownerEntry, registration } from "../owner.mjs";
+import { expireKept } from "../retention.mjs";
 import { AccountStore } from "../state.mjs";
 import { account, relay, stage, pull, confirm, submit, replace, owner } from "./session.mjs";
 import { VersionStore } from "./versions.mjs";
@@ -16,17 +17,9 @@ export class SyncState extends DurableObject {
   status() {
     return this.#store.ownerStatus();
   }
-  // One alarm serves both a pending enrollment and the oldest saved version.
-  // Whichever is due first runs it, and each run schedules what remains.
   async alarm() {
     await this.#store.expire(this.ctx.storage);
-    await this.#expireVersions();
-  }
-  async #expireVersions() {
-    const next = this.#versions.expire();
-    if (next === null) return;
-    const scheduled = await this.ctx.storage.getAlarm();
-    if (scheduled === null || scheduled > next) await this.ctx.storage.setAlarm(next);
+    await expireKept(this.#versions, this.ctx.storage);
   }
   versionCount() {
     return this.#versions.count();
@@ -84,7 +77,7 @@ export class SyncState extends DurableObject {
   async replace(id, digest, sourceId, change, version) {
     const save = async (row) => {
       await this.#versions.save(row);
-      await this.#expireVersions();
+      await expireKept(this.#versions, this.ctx.storage);
     };
     return await replace(this.#store, save, id, digest, sourceId, change, version);
   }

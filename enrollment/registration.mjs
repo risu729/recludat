@@ -53,14 +53,14 @@ export async function revoke() {
   const result = await call({ op: "revoke", revision });
   return result.ok === true;
 }
-export async function savedVersions() {
-  const result = await call({ op: "versions" });
-  exact(result, ["count"]);
-  check(Number.isSafeInteger(result.count) && result.count >= 0);
-  return result.count;
+export async function savedHistory() {
+  const result = await call({ op: "saved" });
+  exact(result, ["versions", "changes"]);
+  for (const count of Object.values(result)) check(Number.isSafeInteger(count) && count >= 0);
+  return result;
 }
-export async function deleteVersions() {
-  return (await call({ op: "clear-versions" })).ok === true;
+export async function deleteHistory() {
+  return (await call({ op: "clear-saved" })).ok === true;
 }
 
 // Rejects with "unreachable" if the server gave no usable first answer.

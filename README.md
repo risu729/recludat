@@ -13,11 +13,13 @@ Use the tools only with an authorized connection. `search_items`, `get_item` and
 with a generated password or a folder, append a visible field, and move, archive
 or trash one item or undo that. Four others set or restore the values and URIs
 of one item. Recludat keeps each replaced item, encrypted, for one year, and
-`list_item_history` lists them. No tool retrieves a password or deletes
-permanently. Current numeric TOTP codes are opt-in. Visible text,
-identity details and URL queries may contain private data. Enrollment requires
-the owner on a trusted browser outside AI control. The master password stays on
-that device. Sync relays the derived verifier and one-time codes during sign-in.
+`list_item_history` lists them. For the same time it keeps a record of each
+change without names or values, which `list_changes` lists. No tool retrieves a
+password or deletes permanently. Current numeric TOTP codes are opt-in. Visible
+text, identity details and URL queries may contain private data. Enrollment
+requires the owner on a trusted browser outside AI control. The master password
+stays on that device. Sync relays the derived verifier and one-time codes during
+sign-in.
 
 - [Registration, disclosure policy and recovery](docs/management.md)
 - [Trust boundaries and current decisions](docs/design.md)
