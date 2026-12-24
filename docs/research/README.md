@@ -22,9 +22,9 @@ needs this.
   chooses the version toward its own clients separately, so an older client can
   still use Recludat through it.
 - Recludat records no requests. The request logs of three other Workers behind
-  the same Portal show what it sends. In the seven days to December 24, every
-  one of its requests that we could read named 2026-07-28, starting with
-  `server/discover`. No fallback was found.
+  the same Portal show what it sends. In the seven days to December 24 they hold
+  10,636 requests from the Portal. All named 2026-07-28, and none lacked the
+  version header, as an older `initialize` would.
 - No script or health check calls `/mcp`. Clients that connect directly, such as
   those in the owner's
   [client trials](https://github.com/risu729/handbook/blob/main/research/mcp/compatibility.md),
@@ -32,7 +32,8 @@ needs this.
   the Portal.
 
 The Worker now answers an older request with HTTP 400 and a JSON-RPC error
-before it reads the vault. The [MCP tests](../../tests/mcp.test.mjs) cover
+before it reads the vault. An older notification gets an empty 202 and is
+dropped. The [MCP tests](../../tests/mcp.test.mjs) cover
 the refusal, and discovery, tool listing and calls with the version pinned.
 A call through the Portal has to be repeated after the release.
 
