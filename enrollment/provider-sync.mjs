@@ -3,7 +3,7 @@
 // lets us reject every redirect before following it. Do not import the
 // extension's password transport here.
 import { bitwardenEndpoints } from "../packages/provider/src/environment.ts";
-import { cipherDto, tokenClaims } from "../packages/provider/src/account-response.ts";
+import { cipherDto, folderDto, tokenClaims } from "../packages/provider/src/account-response.ts";
 import { check, exact } from "../workers/wire.mjs";
 import { complete, contentOf, digestOf } from "../workers/cipher.mjs";
 import { protocolHeaders, PROVIDER_RESPONSE_LIMIT } from "./provider-protocol.mjs";
@@ -152,6 +152,7 @@ export async function refreshProvider(input, options = {}) {
 const itemId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const states = { archive: "archive", unarchive: "unarchive", trash: "delete", restore: "restore" };
 const loginKeys = "type folderId favorite reprompt key name notes login data encryptedByKeyId";
+const noteKeys = loginKeys.replace("login", "secureNote");
 const updateKeys =
   loginKeys +
   " card identity secureNote fields passwordHistory attachments2 lastKnownRevisionDate archivedDate";
@@ -173,6 +174,12 @@ function route(change, userId) {
     check(change.body.type === 1);
     return ["POST", "/ciphers", { ...change.body, encryptedFor: userId }];
   }
+  if (op === "create-note") {
+    exact(change, ["op", "body"]);
+    closed(change.body, noteKeys);
+    check(change.body.type === 2);
+    return ["POST", "/ciphers", { ...change.body, encryptedFor: userId }];
+  }
   if (op === "create-folder") {
     exact(change, ["op", "body"]);
     exact(change.body, ["name"]);
@@ -190,6 +197,18 @@ function route(change, userId) {
     check(change.folderId === null || itemId.test(change.folderId));
     return ["PUT", "/ciphers/move", { ids: [id], folderId: change.folderId }];
   }
+  if (op === "rename-folder") {
+    exact(change, ["op", "id", "base", "body"]);
+    exact(change.body, ["name"]);
+    return ["PUT", "/folders/" + id, change.body];
+  }
+  if (op === "favorite") {
+    // The provider sets both values, also the one that shall stay.
+    exact(change, ["op", "id", "base", "favorite", "folderId"]);
+    const { favorite, folderId } = change;
+    check(typeof favorite === "boolean" && (folderId === null || itemId.test(folderId)));
+    return ["PUT", "/ciphers/" + id + "/partial", { folderId, favorite }];
+  }
   exact(change, ["op", "id", "base"]);
   check(Object.hasOwn(states, op));
   return ["PUT", "/ciphers/" + id + "/" + states[op]];
@@ -198,8 +217,8 @@ function route(change, userId) {
 // Send one change with a session that a read has just used. "refused",
 // "changed" and "incomplete" mean that nothing was sent. "accepted" and
 // "rejected" are the provider's clear answers, and "unknown" is every other
-// end. Never sends twice. `keep` stores the
-// encrypted item as it is right before the change. If it fails, nothing is sent.
+// end. Never sends twice. `keep` stores the encrypted item or folder as it is
+// right before the change. If it fails, nothing is sent.
 export async function sendChange(input, change, options = {}) {
   let sent = false;
   try {
@@ -211,21 +230,23 @@ export async function sendChange(input, change, options = {}) {
     const headers = { Authorization: "Bearer " + session.accessToken };
     const [method, path, body] = route(change, session.userId);
     const payload = body && JSON.stringify(body);
-    check(!keep || change.op === "update");
+    const folder = change.op === "rename-folder";
+    check(folder ? keep : !keep || change.op === "update");
     check(!payload || payload.length <= 1024 * 1024);
     if (change.id !== undefined) {
       // The provider compares revision dates with a tolerance, and moving or
       // archiving leaves them unchanged. Compare the whole item right before
       // changing it. Only the provider itself could close the remaining gap.
       const raw = await request(
-        apiUrl + "/ciphers/" + change.id,
+        apiUrl + (folder ? "/folders/" : "/ciphers/") + change.id,
         { method: "GET", headers },
         transport,
         (response, url) => readJson(response, url, 4 * 1024 * 1024),
       );
       check(typeof raw.id === "string" && raw.id.toLowerCase() === change.id);
-      const item = cipherDto(raw, raw.type, change.id);
+      const item = folder ? folderDto(raw) : cipherDto(raw, raw.type, change.id);
       if ((await digestOf(contentOf(item))) !== change.base) return "changed";
+      if (change.op === "favorite") check((item.folderId ?? null) === change.folderId);
       if (change.op === "update" && !complete(raw, item)) return "incomplete";
       await keep?.(session.userId, item);
     }

@@ -8,11 +8,14 @@ export const changeTools = [
   "archive_item",
   "create_folder",
   "create_login",
+  "create_note",
   "edit_item_uris",
   "move_item",
+  "rename_folder",
   "restore_item",
   "restore_item_uris",
   "restore_item_values",
+  "set_favorite",
   "set_item_values",
   "trash_item",
   "unarchive_item",
@@ -28,6 +31,7 @@ export const readTools = [
 
 const destructive = [
   "edit_item_uris",
+  "rename_folder",
   "restore_item_uris",
   "restore_item_values",
   "set_item_values",
@@ -148,6 +152,24 @@ export async function checkChanges({ client, ops, forwarding, call, items }) {
   await change("move_item", { id, folderId: folder.id }, ["GET item", "PUT /ciphers/move"]);
   assert.equal(stored(id).folderId, folder.id);
   assert.equal(stored(id).revisionDate, record.revisionDate);
+  // The server sets the folder together with the favorite.
+  for (const favorite of [true, false]) {
+    await change("set_favorite", { id, favorite }, ["GET item", "PUT item/partial"]);
+    const { folderId, favorite: now, revisionDate } = stored(id);
+    assert.deepEqual([folderId, now, revisionDate], [folder.id, favorite, record.revisionDate]);
+  }
+  const renaming = { id: folder.id, name: "Renamed folder" };
+  await change("rename_folder", renaming, ["GET folder", "PUT folder"]);
+  const { folders } = await invoke("list_folders", {});
+  assert.equal(folders.find((entry) => entry.id === folder.id).name, "Renamed folder");
+  assert.equal(stored(id).folderId, folder.id);
+  const [earlier] = (await invoke("list_item_history", { id: folder.id })).versions;
+  assert.equal(earlier.written[0].oldValue, "Example folder");
+  const text = { name: "Example note", notes: "Example text" };
+  const note = await change("create_note", { ...text, folderId: folder.id }, ["POST /ciphers"]);
+  const saved = await detail(note.id);
+  assert.ok(saved.kind === "note" && saved.notes === text.notes);
+  assert.equal(stored(note.id).folderId, folder.id);
 
   // Vaultwarden replaces the entire item. Everything except the new field
   // must be the text that it had before, for every supported kind.

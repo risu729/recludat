@@ -264,7 +264,10 @@ function cloud(base, { records, forwarding, vaultwarden }) {
       if (forwarding && req.url !== api + "/sync") {
         assert.ok(req.url.startsWith(api + "/"));
         const path = req.url.slice(api.length);
-        ops.push(req.method + " " + path.replace(/^\/ciphers\/[0-9a-f-]{36}/u, "item"));
+        const label = path
+          .replace(/^\/ciphers\/[0-9a-f-]{36}/u, "item")
+          .replace(/^\/folders\/[0-9a-f-]{36}/u, "folder");
+        ops.push(req.method + " " + label);
         const result = forwarding.send(req.method, path, body, accountUserId);
         if (req.method === "GET") return Response.json(result);
         return new Response(null, { status: forwarding.lose ? 502 : 200 });
