@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as v from "valibot";
+import { searchFilter } from "../workers/filter.mjs";
+import { finder, sameSpelling, spellings } from "../workers/spelling.mjs";
+import { search } from "../workers/vault/search.mjs";
+
+const ids = (index) => "90000000-0000-4000-8000-" + String(index).padStart(12, "0");
+function item(index, patch = {}) {
+  return {
+    id: ids(index),
+    name: "Service " + index,
+    type: 1,
+    folderId: null,
+    organizationId: null,
+    collectionIds: [],
+    favorite: false,
+    revisionDate: "2026-12-17T00:00:00Z",
+    archived: false,
+    deleted: false,
+    username: null,
+    uris: [],
+    hasTotp: false,
+    cardNumber: null,
+    notes: null,
+    fields: [],
+    card: null,
+    identity: null,
+    passkeys: [],
+    totp: null,
+    ...patch,
+  };
+}
+const field = (name, value, type = "text") => ({ type, name, value });
+const find = (items, filter) => search(items, v.parse(searchFilter, filter));
+const found = (items, filter) => find(items, filter).rows.map((row) => row.id);
+
+test("Spelling differences of the same text match", () => {
+  const holds = (text, term) => finder(term)(spellings(text));
+  for (const [text, term] of [
+    ["京都市", "京都"],
+    ["東京都", "京都"],
+    ["Ｋｙｏｔｏ", "kyoto"],
+    ["きょうと", "キョウト"],
+    ["ｷｮｳﾄ", "きょうと"],
+    ["サーバー", "サーバ"],
+    ["090-1234-5678", "09012345678"],
+    ["09012345678", "０９０−１２３４−５６７８"],
+    ["(075) 123 4567", "075-123-4567"],
+    ["1丁目2番3号", "1-2-3"],
+    ["本町1-2-3", "本町一丁目2番3号"],
+    ["本町1ー2ー3", "1丁目2番地の3"],
+    ["本町十二丁目3", "12-3"],
+    ["本町二十丁目", "20丁目"],
+    ["霞ヶ関", "霞が関"],
+    ["霞ケ関", "霞ヶ関"],
+    ["髙橋", "高橋"],
+    ["渡邉", "渡辺"],
+    ["㈱例", "(株)例"],
+  ])
+    assert.ok(holds(text, term), text + " / " + term);
+  for (const [text, term] of [
+    ["京都", "東京都"],
+    ["1-2-3", "1-3"],
+    // A chome alone is not any number that contains its digit.
+    ["2-1", "1丁目"],
+    ["21番", "1丁目2"],
+  ])
+    assert.ok(!holds(text, term), text + " / " + term);
+  assert.ok(sameSpelling("ＴＥＬ", "tel"));
+  assert.ok(!sameSpelling("電話番号", "電話"));
+});
+
+test("One query covers every readable value and names where it was found", () => {
+  const rows = [
+    item(1, { fields: [field("住所", "京都市"), field("Region", "west")] }),
+    item(2, { notes: "first line\nsent to 京都 office\nlast" }),
+    item(3, { uris: ["https://shop.example.test/area?place=京都"] }),
+    item(4, { type: 4, identity: { city: "京都市", state: null } }),
+    item(5, { type: 3, card: { cardholderName: "京都 花子", brand: null } }),
+    item(6, {
+      passkeys: [{ rpId: "example.test", rpName: "京都", userName: null, userDisplayName: null }],
+    }),
+    item(7, { name: "京都銀行" }),
+    item(8, { fields: [field("京都", true, "boolean")] }),
+    item(9, { name: "Other", fields: [field(null, "大阪")] }),
+  ];
+  const { rows: hits, scanned } = find(rows, { query: "京都" });
+  assert.equal(scanned, rows.length);
+  assert.deepEqual(
+    hits.map(({ matches }) => matches),
+    [
+      [{ in: "field", name: "住所", value: "京都市" }],
+      [{ in: "notes", name: null, value: "sent to 京都 office" }],
+      [{ in: "uri", name: null, value: "https://shop.example.test/area?place=京都" }],
+      [{ in: "identity", name: "city", value: "京都市" }],
+      [{ in: "card", name: "cardholderName", value: "京都 花子" }],
+      [{ in: "passkey", name: "rpName", value: "京都" }],
+      [],
+      [{ in: "field", name: "京都", value: true }],
+    ],
+  );
+  // A list finds any of its spellings.
+  assert.deepEqual(found(rows, { query: ["大阪", "west"] }), [ids(1), ids(9)]);
+  // All terms may occur in different values, but one term stays in one value.
+  assert.deepEqual(found(rows, { queryMode: "allTerms", query: "west 京都" }), [ids(1)]);
+  assert.deepEqual(found(rows, { query: "west 京都" }), []);
+  assert.deepEqual(found(rows, { query: "line sent" }), []);
+  // The host is in the row already. A scheme is no reason for a match.
+  assert.deepEqual(find(rows, { query: "shop.example" }).rows[0].matches, []);
+  assert.deepEqual(found(rows, { query: "https" }), []);
+});
+
+test("Field filters list values and items without the field", () => {
+  const rows = [
+    item(1, { fields: [field("住所", "京都市"), field("電話", "090-1234-5678")] }),
+    item(2, { fields: [field("住 所", "東京都"), field("住所", "大阪")] }),
+    item(3, { fields: [field("旧住所", "京都")] }),
+    item(4, { fields: [field(null, "京都"), field("確認済み", true, "boolean")] }),
+    item(5, { fields: [field("確認済み", null, "boolean")] }),
+  ];
+  const fields = (...filters) => ({ fields: filters });
+  const shown = find(rows, fields({ name: "住所", value: "京都" })).rows;
+  assert.deepEqual(
+    shown.map((row) => [row.id, row.fields]),
+    [
+      [ids(1), [field("住所", "京都市")]],
+      [ids(2), [field("住 所", "東京都")]],
+    ],
+  );
+  assert.deepEqual(found(rows, fields({ name: "住所" })), [ids(1), ids(2)]);
+  const missing = find(rows, fields({ name: "住所", match: "missing" })).rows;
+  assert.deepEqual(
+    missing.map((row) => [row.id, row.fields]),
+    [3, 4, 5].map((index) => [ids(index), []]),
+  );
+  const all = find(rows, fields({ name: ["住所", "旧住所"], match: "any" })).rows;
+  assert.deepEqual(
+    all.map((row) => row.fields.length),
+    [1, 2, 1, 0, 0],
+  );
+  assert.deepEqual(found(rows, fields({ name: "確認済み", value: true })), [ids(4)]);
+  assert.deepEqual(found(rows, fields({ name: "確認済み", value: false })), []);
+  // A value that cannot be read still means that the field is there.
+  assert.deepEqual(found(rows, fields({ name: "確認済み" })), [ids(4), ids(5)]);
+  const both = fields(
+    { name: "住所", value: ["Kyoto", "京都"] },
+    { name: "電話", match: "missing" },
+  );
+  assert.deepEqual(found(rows, both), [ids(2)]);
+  assert.deepEqual(found(rows, { ...both, query: "大阪" }), [ids(2)]);
+});
+
+test("Values that get_item withholds cannot influence a search", () => {
+  const url = new URL("https://example.test/");
+  const [name, hidden] = ["owner", "needle"];
+  Object.assign(url, { username: name, password: hidden });
+  const rows = [
+    item(1, { fields: [field("Link", url.href)], uris: [url.href] }),
+    item(2, { fields: [field("Link", "otpauth://totp/a?secret=needle")] }),
+    item(3, { uris: ["otpauth://totp/a?secret=needle"] }),
+    item(4, { type: 3, cardNumber: { first6: "411111", last4: "9876" } }),
+  ];
+  for (const filter of [
+    { query: "needle" },
+    { query: "owner" },
+    { query: "9876" },
+    { query: "411111" },
+    { fields: [{ name: "Link" }] },
+    { fields: [{ name: "Link", value: "needle" }] },
+  ])
+    assert.deepEqual(found(rows, filter), []);
+  const missing = found(rows, { fields: [{ name: "Link", match: "missing" }] });
+  assert.equal(missing.length, rows.length);
+  assert.deepEqual(find(rows, { query: "example.test" }).rows[0].matches, []);
+});
+
+test("A search returns matches up to its limit and names where to continue", () => {
+  const rows = Array.from({ length: 300 }, (_, index) =>
+    item(index, { name: index % 2 ? "Odd" : "Even" }),
+  );
+  assert.equal(find(rows, {}).rows.length, 100);
+  const first = find(rows, { query: "odd", limit: 10 });
+  assert.equal(first.rows.length, 10);
+  // Items between two matches are not scanned again.
+  assert.equal(first.scanned, 21);
+  // No further call is needed when nothing else matches.
+  assert.equal(find(rows, { query: "odd", limit: 150 }).scanned, 300);
+  const long = "x".repeat(1000);
+  const large = rows.map((row) => ({ ...row, name: long }));
+  const page = find(large, { limit: 500 });
+  assert.ok(page.rows.length > 100 && page.scanned === page.rows.length);
+  assert.ok(JSON.stringify(page.rows).length <= 201 * 1024);
+  // One item always fits, or the search could never pass it.
+  const giant = [{ ...rows[0], name: "x".repeat(300_000) }, rows[1]];
+  assert.deepEqual([find(giant, {}).rows.length, find(giant, {}).scanned], [1, 1]);
+  const [row] = find([item(1, { fields: [field("Memo", long + "tail")] })], {
+    query: "tail",
+    fields: [{ name: "memo" }],
+  }).rows;
+  const cut = { name: "Memo", value: "x".repeat(300), truncated: true };
+  assert.deepEqual(row.matches, [{ in: "field", ...cut }]);
+  assert.deepEqual(row.fields, [{ type: "text", ...cut }]);
+});
+
+test("Requests that cannot mean anything are refused", () => {
+  for (const filter of [
+    { query: "" },
+    { query: " 　\t" },
+    { query: "-" },
+    { query: [] },
+    { query: ["京都", " "] },
+    { query: Array.from({ length: 11 }, () => "a") },
+    { queryMode: "allTerms" },
+    { fields: [] },
+    { fields: [{}] },
+    { fields: [{ name: " " }] },
+    { fields: [{ name: "住所", match: "missing", value: "京都" }] },
+    { fields: [{ name: "住所", match: "any", value: "京都" }] },
+    { fields: [{ name: "住所", hidden: true }] },
+    { limit: 0 },
+    { limit: 501 },
+  ])
+    assert.ok(!v.safeParse(searchFilter, filter).success, JSON.stringify(filter));
+});

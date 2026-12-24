@@ -159,7 +159,8 @@ export async function open(t, name, enrollment, edit) {
     request.op === "changes"
       ? readReceipts({ store: deps.store, receipts }, request)
       : readAccount(deps.store, source, openSnapshot, request);
-  const snapshot = async () => (await read({ op: "items", offset: 0, snapshot: null })).snapshot;
+  const first = { op: "search", offset: 0, snapshot: null, filter: { limit: 1 } };
+  const snapshot = async () => (await read(first)).snapshot;
   const change = async (op, args, expected) =>
     changeAccount(all, { op, args, snapshot: expected ?? (await snapshot()) });
   const detail = async (id) => (await read({ op: "item", id, snapshot: null, totp: false })).item;

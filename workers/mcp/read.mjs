@@ -1,5 +1,7 @@
 import * as v from "valibot";
+import { filterEntries, hasTerms, kinds, maxRows } from "../filter.mjs";
 import { operations, slotNames } from "../values.mjs";
+import { visibleField, visibleUri } from "../visible.mjs";
 import { check } from "../wire.mjs";
 
 const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
@@ -13,15 +15,7 @@ const inputPage = {
   snapshot: v.optional(snapshot),
 };
 export const inputs = {
-  search_items: v.strictObject({
-    query: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(256))),
-    queryMode: v.optional(v.picklist(["literal", "allTerms"])),
-    favorite: v.optional(v.boolean()),
-    folderId: v.optional(v.nullable(uuid)),
-    state: v.optional(v.picklist(["active", "archived", "trash", "all"])),
-    kind: v.optional(v.picklist(["login", "note", "card", "identity"])),
-    ...inputPage,
-  }),
+  search_items: v.pipe(v.strictObject({ ...filterEntries, ...inputPage }), hasTerms),
   get_item: v.strictObject({
     id: uuid,
     snapshot: v.optional(snapshot),
@@ -64,7 +58,6 @@ const common = {
   hasTotp: v.boolean(),
   cardNumber: v.nullable(cardNumber),
 };
-const row = v.strictObject(common);
 const folder = v.strictObject({ id: uuid, name: text, revisionDate: text });
 const field = v.variant("type", [
   v.strictObject({ type: v.literal("text"), name: optionalText, value: optionalText }),
@@ -179,69 +172,49 @@ const recorded = v.strictObject({
     v.maxLength(50),
   ),
 });
-function page(schema) {
-  return v.strictObject({
-    snapshot,
-    unsupportedCount,
-    offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-    total: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(10000)),
-    items: v.pipe(v.array(schema), v.maxLength(64)),
-  });
-}
-const folderPage = page(folder);
-const itemPage = page(row);
-const kinds = ["login", "note", "card", "identity"];
+const position = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(10000));
+const page = { snapshot, unsupportedCount, offset: position, total: position };
+const folderPage = v.strictObject({
+  ...page,
+  items: v.pipe(v.array(folder), v.maxLength(64)),
+});
+// Search results show at most the start of a long value.
+const excerpt = v.pipe(v.string(), v.maxLength(300));
+const shown = {
+  name: optionalText,
+  value: v.nullable(v.union([excerpt, v.boolean()])),
+  truncated: v.optional(v.literal(true)),
+};
+const { id, name, type, folderId, favorite, revisionDate, username, hasTotp } = common;
+const row = v.strictObject({
+  id,
+  name,
+  type,
+  folderId,
+  favorite,
+  revisionDate,
+  username,
+  hasTotp,
+  cardNumber: common.cardNumber,
+  state: v.picklist(["active", "archived", "trash"]),
+  hosts: v.array(text),
+  matches: v.pipe(
+    v.array(
+      v.strictObject({
+        in: v.picklist(["field", "notes", "uri", "card", "identity", "passkey"]),
+        ...shown,
+      }),
+    ),
+    v.maxLength(5),
+  ),
+  fields: v.array(v.strictObject({ type: v.picklist(["text", "boolean", "linked"]), ...shown })),
+});
+const searchPage = v.strictObject({
+  ...page,
+  next: position,
+  items: v.pipe(v.array(row), v.maxLength(maxRows)),
+});
 
-function domains(uris) {
-  const hosts = new Set();
-  for (const uri of uris) {
-    if (!URL.canParse(uri)) continue;
-    const url = new URL(uri);
-    if (url.protocol === "https:" || url.protocol === "http:") hosts.add(url.hostname);
-  }
-  return [...hosts];
-}
-
-function summarize(item) {
-  const { id, name, folderId, favorite, revisionDate, username, hasTotp, cardNumber } = item;
-  return {
-    id,
-    name,
-    folderId,
-    favorite,
-    revisionDate,
-    username,
-    hasTotp,
-    cardNumber,
-    kind: kinds[item.type - 1],
-    state: item.deleted ? "trash" : item.archived ? "archived" : "active",
-    hosts: domains(item.uris),
-  };
-}
-
-function normalize(value) {
-  return value.normalize("NFKC").toLowerCase();
-}
-
-function searchTerms(input) {
-  const query = input.query === undefined ? "" : normalize(input.query);
-  if (input.queryMode !== "allTerms") return query ? [query] : [];
-  // An empty conjunction would match every item. Browsing must be explicit.
-  const words = query.trim();
-  check(words.length > 0);
-  return words.split(/\s+/u);
-}
-
-function matches(item, input, terms) {
-  if (input.state !== "all" && item.state !== (input.state ?? "active")) return false;
-  if (input.kind !== undefined && input.kind !== item.kind) return false;
-  if (input.favorite !== undefined && input.favorite !== item.favorite) return false;
-  if (input.folderId !== undefined && input.folderId !== item.folderId) return false;
-  if (!terms.length) return true;
-  // Both modes search the same explicit projection. A term never crosses fields.
-  const fields = [item.name, item.username ?? "", ...item.hosts].map(normalize);
-  return terms.every((term) => fields.some((value) => value.includes(term)));
-}
 function assertDetails(item, input, now) {
   check(item.id === input.id);
   if (item.type !== 3) check(item.card === null && item.cardNumber === null);
@@ -266,36 +239,6 @@ function coverage(count, last = true) {
     unsupportedCount: count,
     complete: count === 0 && last,
   };
-}
-
-function otpUri(text, url) {
-  return (
-    ["otpauth:", "otpauth-migration:", "steam:"].includes(url?.protocol) ||
-    /^(?:otpauth(?:-migration)?|steam):/iu.test(text.replace(/^[\s\p{Cc}]+/u, ""))
-  );
-}
-
-export function visibleField(field) {
-  const { value } = field;
-  if (typeof value !== "string") return true;
-  const normalized = value.replace(/^[\s\p{Cc}]+/u, "");
-  const url = URL.parse(normalized);
-  if (otpUri(normalized, url) || url?.username || url?.password) return false;
-  // A scheme-relative or malformed authority can contain credentials even
-  // when it cannot be parsed as a standalone URL.
-  return url !== null || !/^(?:[a-z][a-z0-9+.-]*:)?\/\/[^/?#]*@/iu.test(normalized);
-}
-
-function visibleUri(raw) {
-  // WHATWG parsing normalizes scheme case and leading ASCII controls.
-  // Omit opaque, invalid or OTP URIs. Strip userinfo without dropping
-  // ordinary query parameters or fragments.
-  const url = URL.parse(raw);
-  if (!url?.hostname || otpUri(raw, url)) return [];
-  if (!url.username && !url.password) return [raw];
-  url.username = "";
-  url.password = "";
-  return [url.href];
 }
 
 // Apply the same rules to an old value as to the current one.
@@ -353,6 +296,54 @@ async function readChanges({ id = null, before = null }, source) {
   };
 }
 
+function assertPage({ snapshot: stamp, offset, total, items }, start, expected) {
+  check(offset === start && (!expected || stamp === expected));
+  check((total === 0 && offset === 0) || offset < total);
+  check(new Set(items.map((item) => item.id)).size === items.length);
+}
+
+async function listFolders({ offset = 0 }, expected, source) {
+  check(offset === 0 || expected !== null);
+  const output = v.parse(
+    folderPage,
+    await source.read({ op: "folders", offset, snapshot: expected }),
+  );
+  assertPage(output, offset, expected);
+  const { total, items } = output;
+  check(items.length === Math.min(64, total - offset));
+  const next = offset + items.length;
+  return {
+    snapshot: output.snapshot,
+    ...coverage(output.unsupportedCount, next === total),
+    nextOffset: next < total ? next : null,
+    folders: items,
+  };
+}
+
+async function searchItems({ offset = 0, snapshot: expected = null, ...filter }, source) {
+  check(offset === 0 || expected !== null);
+  const output = v.parse(
+    searchPage,
+    await source.read({ op: "search", offset, snapshot: expected, filter }),
+  );
+  assertPage(output, offset, expected);
+  const { total, next, items } = output;
+  check(total + output.unsupportedCount <= 10_000);
+  check(next <= total && next - offset >= items.length && (next > offset || total === 0));
+  check(items.every((item) => item.type === 3 || item.cardNumber === null));
+  return {
+    snapshot: output.snapshot,
+    ...coverage(output.unsupportedCount, next === total),
+    nextOffset: next < total ? next : null,
+    items: items.map(({ type: kind, matches, fields, ...item }) => ({
+      ...item,
+      kind: kinds[kind - 1],
+      ...(filter.query === undefined ? {} : { matches }),
+      ...(filter.fields === undefined ? {} : { fields }),
+    })),
+  };
+}
+
 export async function readTool(name, args, source, now = Date.now) {
   check(Object.hasOwn(inputs, name));
   const input = v.parse(inputs[name], args);
@@ -386,32 +377,7 @@ export async function readTool(name, args, source, now = Date.now) {
       },
     };
   }
-  const offset = input.offset ?? 0;
-  check(offset === 0 || expected !== null);
-  const folders = name === "list_folders";
-  const terms = folders ? [] : searchTerms(input);
-  const p = v.parse(
-    folders ? folderPage : itemPage,
-    await source.read({
-      op: folders ? "folders" : "items",
-      offset,
-      snapshot: expected,
-    }),
-  );
-  check(p.offset === offset && (!expected || p.snapshot === expected));
-  check(folders || p.total + p.unsupportedCount <= 10_000);
-  check((p.total === 0 && offset === 0) || offset < p.total);
-  check(p.items.length === Math.min(64, p.total - offset));
-  check(new Set(p.items.map((x) => x.id)).size === p.items.length);
-  check(folders || p.items.every((x) => x.type === 3 || x.cardNumber === null));
-  const rows = folders
-    ? p.items
-    : p.items.map(summarize).filter((item) => matches(item, input, terms));
-  const next = offset + p.items.length;
-  return {
-    snapshot: p.snapshot,
-    ...coverage(p.unsupportedCount, next === p.total),
-    nextOffset: next < p.total ? next : null,
-    ...(folders ? { folders: rows } : { items: rows }),
-  };
+  return name === "list_folders"
+    ? await listFolders(input, expected, source)
+    : await searchItems(input, source);
 }

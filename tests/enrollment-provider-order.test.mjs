@@ -150,7 +150,7 @@ test("Vault opens and presents exactly the snapshot order covered by the owner's
     raw.sync.ciphers.reverse();
     const second = map(raw);
     const { provider } = await openVerified(openSnapshot, record, JSON.stringify(second), {
-      op: "items",
+      op: "search",
       offset: 0,
     });
     try {

@@ -7,6 +7,7 @@ import { Miniflare, Log, LogLevel } from "miniflare";
 import { serve } from "../workers/mcp/server.mjs";
 import { changeTool } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
+import { search } from "../workers/vault/search.mjs";
 import { compare } from "./setup.mjs";
 import { setupSnapshot } from "./managed.mjs";
 import { repeatCipher } from "./fixtures.mjs";
@@ -144,7 +145,20 @@ const detail = {
   totp: null,
 };
 const data = (value) => ({ read: async () => value });
-const items = [entry];
+// Answer a search as Vault does for these opened items.
+function pageOf(rows, filter = {}) {
+  const opened = rows.map((row) => ({ ...detail, ...row }));
+  const { rows: items, scanned } = search(opened, filter);
+  return {
+    items,
+    offset: 0,
+    total: rows.length,
+    next: scanned,
+    snapshot: snap,
+    unsupportedCount: 0,
+  };
+}
+const vault = (rows) => ({ read: async ({ filter }) => pageOf(rows, filter) });
 test("The MCP Worker has closed input and response schemas, including links", async () => {
   const unavailable = async (patch, input = { id }) =>
     assert.rejects(
@@ -181,19 +195,32 @@ test("The MCP Worker has closed input and response schemas, including links", as
     { id, includeHidden: true },
   ])
     await unavailable({}, args);
-  const page = { items, offset: 0, total: 1, snapshot: snap, unsupportedCount: 0 };
-  const first = await readTool("search_items", { query: "EXAMPLE.TEST" }, data(page));
+  const page = pageOf([entry]);
+  const first = await readTool("search_items", { query: "EXAMPLE.TEST" }, vault([entry]));
   assert.equal(first.items.length, 1);
   assert.deepEqual(first.items[0].hosts, ["example.test"]);
-  for (const needle of ["sentinel", "sensitive", "user:"]) {
+  assert.deepEqual(first.items[0].matches, []);
+  assert.equal(first.items[0].fields, undefined);
+  for (const needle of ["sentinel", "sensitive", "user:"])
     assert.ok(!JSON.stringify(first).includes(needle));
-    assert.deepEqual((await readTool("search_items", { query: needle }, data(page))).items, []);
-  }
+  const hit = { in: "notes", name: null, value: "x" };
+  const [row] = page.items;
+  await readTool("search_items", {}, data({ ...page, items: [{ ...row, matches: [hit] }] }));
+  for (const patch of [
+    { offset: 64 },
+    { next: undefined },
+    { next: 0 },
+    { next: 2 },
+    { total: 0 },
+    { items: [row, row], total: 2, next: 2 },
+    { items: [row, { ...row, id: id.slice(0, -1) + "2" }], total: 2, next: 1 },
+    { items: [{ ...row, password: entry.name }] },
+    { items: [{ ...row, matches: [{ ...hit, in: "password" }] }] },
+    { items: [{ ...row, matches: [{ ...hit, value: "x".repeat(301) }] }] },
+    { items: [{ ...row, fields: [{ type: "hidden", name: "a", value: "never" }] }] },
+  ])
+    await assert.rejects(readTool("search_items", {}, data({ ...page, ...patch })));
   await assert.rejects(readTool("search_items", { offset: 64 }, data(page)));
-  await assert.rejects(readTool("search_items", {}, data({ ...page, total: 4 })));
-  await assert.rejects(
-    readTool("search_items", {}, data({ ...page, items: [{ ...entry, password: entry.name }] })),
-  );
   await assert.rejects(readTool("read_field", {}, data(page)));
 });
 
@@ -201,8 +228,10 @@ test("MCP accepts only the fixed parts of a card number and never searches them"
   const cardNumber = { first6: "411111", last4: "1111" };
   const card = { cardholderName: null, brand: null, expMonth: null, expYear: null };
   const row = { ...entry, type: 3, username: null, uris: [], cardNumber };
-  const page = (item) =>
-    data({ items: [item], offset: 0, total: 1, snapshot: snap, unsupportedCount: 0 });
+  const page = ({ cardNumber: parts, ...item }) => {
+    const reply = pageOf([item]);
+    return data({ ...reply, items: [{ ...reply.items[0], cardNumber: parts }] });
+  };
   const single = (item) =>
     data({ snapshot: snap, unsupportedCount: 0, item: { ...detail, ...item, card } });
   for (const parts of [cardNumber, { ...cardNumber, first6: null }, null]) {
@@ -213,7 +242,7 @@ test("MCP accepts only the fixed parts of a card number and never searches them"
     assert.deepEqual(read.item.cardNumber, parts);
   }
   for (const query of ["1111", "411111"]) {
-    assert.deepEqual((await readTool("search_items", { query }, page(row))).items, []);
+    assert.deepEqual((await readTool("search_items", { query }, vault([row]))).items, []);
   }
   for (const parts of [
     undefined,
@@ -232,14 +261,7 @@ test("MCP accepts only the fixed parts of a card number and never searches them"
 });
 
 async function searchIds(rows, args) {
-  const source = data({
-    items: rows,
-    total: rows.length,
-    offset: 0,
-    snapshot: snap,
-    unsupportedCount: 0,
-  });
-  const result = await readTool("search_items", args, source);
+  const result = await readTool("search_items", args, vault(rows));
   return result.items.map((row) => row.id);
 }
 
@@ -256,19 +278,10 @@ test("Search defaults to a single literal substring and combines terms only with
   for (const mode of [{}, { queryMode: "literal" }]) {
     assert.deepEqual(await searchIds(rows, { ...mode, query: "full CAFÉ" }), [id]);
     assert.deepEqual(await searchIds(rows, { ...mode, query: "café travel" }), []);
-    assert.deepEqual(await searchIds(rows, { ...mode, query: "travel " }), []);
   }
   const terms = (query) => searchIds(rows, { queryMode: "allTerms", query });
   assert.deepEqual(await terms("  example\tTRAVEL　café\nPORTAL.test  "), [id]);
-  for (const query of [
-    "travel other",
-    "cafétravel",
-    "travel .*",
-    "travel sensitive",
-    "travel sentinel",
-    "travel user:",
-    "travel outside.test",
-  ]) {
+  for (const query of ["travel other", "cafétravel", "travel .*", "travel user:"]) {
     assert.deepEqual(await terms(query), []);
   }
 });
@@ -318,7 +331,7 @@ test("Invalid query modes and favorite filters are rejected before reading", asy
   assert.equal(reads, 0);
 });
 
-test("Search filters stay in MCP and a stale response cannot satisfy a continuation", async () => {
+test("Vault gets the filter as it is, and a stale response cannot satisfy a continuation", async () => {
   const args = {
     offset: 64,
     snapshot: snap,
@@ -330,15 +343,16 @@ test("Search filters stay in MCP and a stale response cannot satisfy a continuat
   const source = {
     async read(request) {
       requests.push(request);
-      return { items, offset: 64, total: 65, snapshot: "b".repeat(64), unsupportedCount: 0 };
+      return { ...pageOf([entry]), offset: 64, total: 65, next: 65, snapshot: "b".repeat(64) };
     },
   };
   await assert.rejects(readTool("search_items", args, source));
-  assert.deepEqual(requests, [{ op: "items", offset: 64, snapshot: snap }]);
+  const { offset, snapshot, ...filter } = args;
+  assert.deepEqual(requests, [{ op: "search", offset, snapshot, filter }]);
 });
 
 test("Management must declare bounded, snapshot-wide coverage on every response", async () => {
-  const page = { items, offset: 0, total: 1, snapshot: snap };
+  const { unsupportedCount: _, ...page } = pageOf([entry]);
   const row = { snapshot: snap, item: detail };
   for (const patch of [
     {},
@@ -362,7 +376,9 @@ test("Management must declare bounded, snapshot-wide coverage on every response"
   assert.equal(omitted.complete, false);
   assert.equal(omitted.unsupportedCount, 10_000);
   for (const count of [0, 1, 9999]) {
-    const source = data({ ...page, unsupportedCount: count });
+    const source = {
+      read: async ({ filter }) => ({ ...pageOf([entry], filter), unsupportedCount: count }),
+    };
     const found = await readTool("search_items", {}, source);
     const empty = await readTool("search_items", { query: "not present" }, source);
     const single = await readTool("get_item", { id }, data({ ...row, unsupportedCount: count }));
@@ -490,8 +506,8 @@ test("An MCP client can list and call the packaged tools through authenticated W
       assert.equal((await invoke("search_items", {})).isError, true);
       const env = await mf.getBindings("tester");
       await env.AUTH.restoreOldData();
-      assert.equal(await env.NO_PROPS.read({ op: "items", offset: 0, snapshot: null }), null);
-      const page = await read("search_items", {});
+      assert.equal(await env.NO_PROPS.read({ op: "folders", offset: 0, snapshot: null }), null);
+      const page = await read("search_items", { limit: 64 });
       assert.equal(page.items.length, 64);
       assert.equal(page.nextOffset, 64);
       const sample = page.items[0];
@@ -500,8 +516,10 @@ test("An MCP client can list and call the packaged tools through authenticated W
         query: sample.hosts[0] + " " + sample.name,
         favorite: sample.favorite,
         snapshot: page.snapshot,
+        limit: 64,
       });
-      assert.deepEqual(filtered, page);
+      const items = page.items.map((row) => ({ ...row, matches: [] }));
+      assert.deepEqual(filtered, { ...page, items });
       const last = await read("search_items", { offset: page.nextOffset, snapshot: page.snapshot });
       assert.equal(last.nextOffset, null);
       assert.equal(last.items.length, 1);

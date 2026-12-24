@@ -267,9 +267,10 @@ test("An incomplete account advances the generation for management but supplies 
     await assert.rejects(scan(), unavailable);
     assert.deepEqual(offsets, [0]);
     const result = await readAccount(deps.store, deps.source, openSnapshot, {
-      op: "items",
+      op: "search",
       snapshot: null,
       offset: 0,
+      filter: {},
     });
     assert.equal(result.unsupportedCount, 1);
     assert.equal(result.items.length, 1);
@@ -595,9 +596,10 @@ test("Only management can read unversioned rows during rollout and a pinned reco
     };
     const read = (source) =>
       readAccount(deps.store, source, openSnapshot, {
-        op: "items",
+        op: "search",
         snapshot: null,
         offset: 0,
+        filter: {},
       });
     assert.equal((await read(legacy)).total, 1);
     await assert.rejects(

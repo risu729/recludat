@@ -9,6 +9,9 @@ import {
   matchingPasskeys,
 } from "../packages/provider/src/passkeys/index.ts";
 
+// Opening items costs CPU time. One search opens at most this many.
+export const scanLimit = 2000;
+
 function requireValue(result) {
   if (!result?.ok) throw new Error("unavailable");
   return result.data;
@@ -30,7 +33,7 @@ function managementRead({ encryptedMetadata: { folders, collections } }, selecti
       .filter((group) => group.hidePasswords === false)
       .map((group) => [group.id.toLowerCase(), group.organizationId.toLowerCase()]),
   );
-  if (op === "items") return { op, collections: permitted };
+  if (op === "search") return { op, collections: permitted };
   return { op, collections: permitted, totp: selection.totp, nowMs: selection.nowMs };
 }
 
@@ -111,7 +114,7 @@ export async function openCopies(openSnapshot, envelope, enrollment, copies) {
 
 export async function openProvider(openSnapshot, envelope, enrollment, selection) {
   const verifyManagement = selection?.op === "verify-management";
-  const managementReadOnly = ["folders", "items", "item"].includes(selection?.op);
+  const managementReadOnly = ["folders", "search", "item"].includes(selection?.op);
   const data = admit(envelope, enrollment, verifyManagement || managementReadOnly);
   // Admission above covers the whole envelope, including duplicate IDs and
   // missing organization keys. Publication opens every cipher. A read of
@@ -124,8 +127,10 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
     }
     if (selection.op === "folders") {
       ciphers = [];
-    } else if (selection.op === "catalog" || selection.op === "items") {
+    } else if (selection.op === "catalog") {
       ciphers = ciphers.slice(selection.offset, selection.offset + 64);
+    } else if (selection.op === "search") {
+      ciphers = ciphers.slice(selection.offset, selection.offset + scanLimit);
     } else if (["field", "assertion", "item"].includes(selection.op)) {
       ciphers = ciphers.filter((cipher) => cipher.id === selection.item);
       if (ciphers.length !== 1) throw new Error("unavailable");
