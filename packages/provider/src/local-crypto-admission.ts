@@ -167,6 +167,7 @@ const loginSchema = known({
   ),
   totp: nullable(text),
   autofillOnPageLoad: nullable(v.boolean()),
+  httpAuthenticationEnabled: nullable(v.boolean()),
   fido2Credentials: items(fidoSchema),
 });
 const fieldSchema = known({

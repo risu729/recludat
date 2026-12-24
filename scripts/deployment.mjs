@@ -41,9 +41,13 @@ export function privateShape(worker, version, installed) {
   );
 }
 
-function managementShape(version) {
+// The version that a release replaces can predate the write binding. The
+// released version must have it.
+function managementShape(version, released) {
   const bindings = version?.bindings;
-  if (!ready(bindings, contract.mcp) || bindings.length !== contract.mcp.length + 4) return false;
+  const writes = released || bindings?.some?.((b) => b?.name === "CHANGES");
+  if (!ready(bindings, contract.mcp) || bindings.length !== contract.mcp.length + (writes ? 5 : 4))
+    return false;
   const service = (name, worker, entrypoint, consumer, scope) =>
     bindings.some(
       (b) =>
@@ -61,7 +65,8 @@ function managementShape(version) {
     bindings.some((b) => b.name === "ASSETS" && b.type === "assets") &&
     service("OWNER_SYNC", "recludat-sync", "Enrollment", "recludat-owner", "enroll-v1") &&
     service("OWNER_VAULT", "recludat-vault", "Enrollment", "recludat-owner", "enroll-v1") &&
-    service("MANAGEMENT", "recludat-vault", "Management", "recludat-mcp", "read-v1")
+    service("MANAGEMENT", "recludat-vault", "Management", "recludat-mcp", "read-v1") &&
+    (!writes || service("CHANGES", "recludat-vault", "Changes", "recludat-mcp", "write-v1"))
   );
 }
 
@@ -157,7 +162,9 @@ export async function checkDeployment(
     }
     const version = await read("/versions/latest", "workers");
     const matches =
-      worker === "mcp" ? managementShape(version) : privateShape(worker, version, true);
+      worker === "mcp"
+        ? managementShape(version, released !== undefined)
+        : privateShape(worker, version, true);
     if (version.id !== id || !matches) {
       throw new Error("Unverified Worker configuration for " + worker);
     }

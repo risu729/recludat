@@ -49,6 +49,11 @@ function checkCode(code, now) {
   check(code.validUntilMs === (Math.floor(now / period) + 1) * period);
 }
 
+// The opaque name of one account state for an MCP client.
+export function snapshotOf({ keyGeneration, snapshotId }) {
+  return fingerprint(JSON.stringify([keyGeneration, snapshotId]));
+}
+
 export async function manage(control, openSnapshot, connectionId, request, clock = Date.now) {
   try {
     identifier(connectionId);
@@ -57,7 +62,7 @@ export async function manage(control, openSnapshot, connectionId, request, clock
     const record = await control.current(connectionId);
     validateRecord(record, connectionId);
     const stamp = stampOf(record);
-    const snapshot = await fingerprint(JSON.stringify([stamp.keyGeneration, stamp.snapshotId]));
+    const snapshot = await snapshotOf(stamp);
     check(read.snapshot === null || read.snapshot === snapshot);
     const selection =
       read.op === "item"

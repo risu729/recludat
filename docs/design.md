@@ -1,8 +1,9 @@
 # Recludat design
 
 A managed browser needs to sign in without receiving the owner's Bitwarden
-master password. The management Worker offers three read-only tools and a
-separate [owner registration page](management.md). Register only in a trusted
+master password. The management Worker offers three read tools, eight tools
+that each make one typed change and a separate
+[owner registration page](management.md). Register only in a trusted
 browser outside AI control. A browser MCP operates the managed browser.
 It receives no vault RPC or enrollment UI. See the
 [verification record](research/README.md) for tests and remaining limits.
@@ -12,10 +13,10 @@ It receives no vault RPC or enrollment UI. See the
 | Component | Authority | Constraints |
 | --- | --- | --- |
 | Owner enrollment page | Open the existing user symmetric key (USK) inside the owner's browser | Separate authenticated session outside AI control, recording and browser snapshots |
-| Sync | Provider authentication, refresh and encrypted records | No USK, decryption or field access |
+| Sync | Provider authentication, refresh, encrypted records and a fixed list of changes | No USK, decryption or field access |
 | Vault | Verify and decrypt one account generation, answer authorized requests | No public endpoint or provider bearer token |
 | Pateat in a managed browser | Enumerate the entire connected catalog and use selected logins | Enforce browser, account, item, site and field choices in the trusted extension |
-| Recludat MCP | Search, get visible item data and enumerate folders | Owner Access application, explicit disclosure rules and a separate future write path |
+| Recludat MCP | Search, get visible item data and enumerate folders | Owner Access application, explicit disclosure rules and a separate binding for changes |
 | Browser MCP | Browser operations | Cannot choose a vault role, proxy arbitrary RPC or fetch the catalog |
 
 Sync and Vault run as private Workers. The management Worker exposes only
@@ -47,7 +48,7 @@ values. The release process uses only the
 A site can observe filled values. A browser operator may also reuse a session.
 Keeping the master password out of AI tools depends on never enrolling in the
 managed browser or storing that password in an ordinary login. These limits
-apply even if a future MCP tool returns no secret strings.
+apply even though no MCP tool returns a saved password.
 
 ## Enrollment and freshness
 
@@ -133,7 +134,7 @@ connection.
 
 | Hypothetical exposure | Consequence and response |
 | --- | --- |
-| Management Worker or enrollment publisher | Assume exposure of all permitted reads. A changed publisher could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
+| Management Worker or enrollment publisher | Assume exposure of all permitted reads and unwanted use of the typed changes. A changed publisher could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
 | Site cookie, Chrome or site TLS termination | Revoke affected site sessions and assess any values visible while filling. |
 | Sync token | Revoke the provider connection. Review the upstream actions authorized by the token. |
 | Authorization signing key or epoch | Invalidate affected grants and generations independently of the stored records. |
@@ -269,61 +270,112 @@ publishes both packages at one semantic version through GitHub OIDC.
 
 ## Recludat MCP and changes
 
-The [management contract](management.md#tool-contract) implements
-`search_items`, `get_item` and `list_folders`. The MCP Worker owns policy. Use
-read-only schemas and a dedicated binding. No client can select raw passwords,
-hidden values, secret links, history, TOTP seeds, full card numbers, security
-codes or private keys. Cards show only the
+The [management contract](management.md#tool-contract) implements three read
+tools and eight changes. The MCP Worker owns policy. Each binding serves one
+purpose, and the read binding cannot change anything. No client can select raw
+passwords, hidden values, secret links, history, TOTP seeds, full card numbers,
+security codes or private keys. Cards show only the
 [first six and last four digits](management.md#card-numbers). Notes, URL
 queries, identity documents and other ordinary values can contain sensitive
 data. Never search a secret as a yes/no oracle.
 
-A separate write path is proposed. No management tool can mutate an item.
-Automatic synchronization of Bitwarden changes is a read operation.
-Do not reuse the read binding or treat its owner grant as approval to write.
-The [client gap list](https://github.com/risu729/recludat/issues/11)
-tracks the individual operations.
+### Changes to personal items
 
-1. Bind a generation operation to the authenticated caller, connection,
-   destination, account, purpose and expiry. On update, include item ID and
-   expected revision. Generate once in Vault and protect the pending value.
-   An operation ID alone grants no disclosure. Retry with the same operation.
-2. Deliver through Pateat to the specific new-password and confirmation
-   fields. A successful fill establishes neither website acceptance nor vault
-   persistence. Confirm the site result before writing the same pending value.
-3. Begin with typed creation and partial updates to personal logins. Require
-   independent authorization bound to the intended fields and sealed changes,
-   revision, account, generation, operation and expiry. Treat destination
-   and matching-rule changes separately. Forbid forwarding, secret-to-label
-   copying and generic replacement payloads. Deletion, sharing, export and
-   organization changes need separate decisions.
-4. Keep the command handler away from the USK, wrapping secrets, grant keys,
-   provider tokens and bulk storage. Verify the latest full internal view,
-   permissions and revision. Apply the approved delta in Vault and preserve
-   item keys, attachments, passkeys, history and unknown fields or abort.
-   Never reconstruct an update from a display projection. The sender submits
-   only the bound ciphertext to the fixed provider operation.
-5. Re-sync to reconcile the result. A revision hint alone cannot guarantee an
-   atomic conditional update. Track pending, confirmed, conflicting and
-   unknown outcomes. Never blindly replay a creation or ambiguous update.
-   If only the site changed, retain a protected owner-recoverable copy after
-   fill authorization expires. Revocation ends AI use. Dispose of the copy
-   on confirmation or owner resolution.
+Each change is its own MCP tool, so that a client can ask about or disable
+each one. There is no generic update, no bulk operation and no tool that takes
+a password. Changes apply to personal items only.
 
-Start with a save-only login using a generated password. Allow length and
-character classes with bounds and reject impossible policies before creation.
-Use a separate site-registration flow for filling. An append must preserve
-every existing field. Hold it if the provider requires a full replacement
-and cannot protect concurrent edits. Permit folder creation, movement,
-archiving, trash and restoration only through distinct typed operations.
-Keep permanent deletion, full item replacement and overwrites on hold.
-[Bitwarden history](https://bitwarden.com/help/password-and-generator-history/)
-can contain old passwords and hidden values. It is limited and cannot
-restore an arbitrary item. Vaultwarden
-[stores the history supplied by the client](https://github.com/dani-garcia/vaultwarden/blob/6ed6921cc2b0e03b4d74189574d2a5e71c512e97/src/api/core/ciphers.rs#L560-L582).
-The [isolated tests](research/README.md#vaultwarden-personal-item-updates)
-also found that moves and archives can leave the item revision unchanged.
-Check the full current state and reconcile even an unsuccessful response.
-Start with one explicitly selected item per operation.
-The write approval UI, result reconciliation, protected recovery and the
-managed browser transport remain open.
+| Change | Provider request | Refused when |
+| --- | --- | --- |
+| Create a login with a generated password | `POST /ciphers` | The folder does not exist |
+| Append a visible text or Boolean field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, reads would hide the value, such as an authenticator seed, or the update would lose data |
+| Create a folder | `POST /folders` | The exact name exists |
+| Move one item to a folder or out of its folder | `PUT /ciphers/move` with one ID | The folder does not exist |
+| Archive, unarchive | `PUT /ciphers/{id}/archive` or `/unarchive` | The item is in the trash |
+| Move to the trash, restore | `PUT /ciphers/{id}/delete` or `/restore` | |
+
+1. **Authorize.** The MCP Worker uses the `CHANGES` binding with the properties
+   `recludat-mcp` and `write-v1`. A request names one operation, its typed
+   values and the snapshot of the client's last read or change. A different
+   current snapshot stops it, and the refusal does not return the current one.
+   The client has to read again. One call can therefore change only a state that
+   the client has read or that its own last change produced, and only once.
+   Recludat has no approval page. The owner decided on 2026-12-24 to have none
+   for overwriting values. The changes here follow the same rule because each
+   one can be undone. On the same day the owner approved all eight tools for
+   regular use through the MCP Portal. A further change tool needs its own
+   approval there. Tool annotations let a client ask first. Recludat does not
+   know whether it did.
+2. **Prepare.** [Vault](../workers/vault/changes.mjs) reads the account again
+   and checks the item in its latest state. The
+   [WASM module](../crates/bw-client/src/change.rs) generates the password from
+   the characters of Bitwarden's own generator and encrypts. It opens a new
+   login or a sealed item again and proves that it is the intended one. The
+   password leaves it only as ciphertext. An appended field is encrypted alone
+   under the item's key. All other ciphertext of that item stays byte for byte
+   the same. An item in the sealed format has one ciphertext for everything.
+   Vault adds the field to the decrypted content as it is, including properties
+   that the SDK does not know, and encrypts that content again. The SDK must
+   then read the same item with one more field. Text that the hosted provider
+   would reject as too long after encryption is refused.
+3. **Record.** Before it sends, Vault writes the intent to its
+   [journal](../workers/vault/journal.mjs), protected like the account row. An
+   entry holds IDs, fingerprints and the result, and no value or name. Results
+   stay for 24 hours, up to the newest 200. An open entry stays until it is
+   settled. Revoking the account clears them.
+4. **Send.** [Sync](../enrollment/provider-sync.mjs) accepts a change only for
+   the exact source generation that it returned last. It has a closed list of
+   routes. Permanent deletion, bulk changes and vault purge are not on it. For
+   an existing item it fetches that item once more, compares its whole content
+   and stops if it differs. It also refuses a full update if the provider's
+   record has a property that the update would drop. It sends once. A provider
+   token could do more than these routes, so this limit rests on Sync's code.
+5. **Reconcile.** A fresh sync decides the result, whatever the provider
+   answered. A new item is recognized by its own ciphertext. Another client's
+   edit encrypts it anew and erases that trace. A lost change therefore counts
+   as not applied only if the item is untouched, or if no item or folder was
+   added or removed. The result carries the new snapshot only if nothing else in
+   the account changed since the client's read.
+
+| Status | Meaning |
+| --- | --- |
+| `done` | The fresh read shows the change and nothing else changed in the item. |
+| `unchanged` | The item already was in that state. Nothing was sent. |
+| `refused` | This call sent nothing. The reason comes from a fixed list. `name-in-use` can reveal the name of a hidden field, never its value. |
+| `not-applied` | The change did not happen. The provider rejected it, or everything it could have changed was untouched after 60 seconds. |
+| `conflict` | Another edit came in between, or an accepted change is missing. The change may or may not be there. Read before trying again. |
+| `unknown` | No fresh read could settle it yet. Another change of the same item waits. |
+
+Repeating a call with the same arguments, including the old snapshot, reports
+the recorded result and never sends again while the journal has it. A result
+without a snapshot means that the client must read before another change. The
+same arguments with a new snapshot are a new request.
+
+The provider has no atomic conditional update. Between Sync's last comparison
+and the write, another client's edit can still be lost when a field is appended.
+The [provider's limits](research/README.md#limits-imposed-by-the-provider) allow
+no complete protection. The other changes touch one property only.
+
+A login is saved before its website registration. The site then receives the
+password from the saved item through [managed Pateat](#managed-pateat), like
+any other login. This replaces the earlier plan to fill first and to keep the
+pending password in Vault. A lost page or a failed registration leaves a login
+in the vault, which the owner can use or move to the trash. It cannot leave
+a site account with a lost password. Filling a new-password field waits for
+the managed browser. Until then the owner uses an ordinary Bitwarden client.
+
+### Operations outside the tools
+
+These decisions cover the remaining
+[client features](https://github.com/risu729/recludat/issues/11).
+
+| Operation | Decision |
+| --- | --- |
+| Overwriting a value, password rotation, URI changes, filling an empty value | Designed separately, with the replaced item kept first |
+| Permanent deletion, emptying the trash, vault purge, folder deletion | Excluded. Bitwarden's clients do this. |
+| Bulk changes | Excluded. One call changes one item. |
+| Import, export, sharing, collections, organization items and administration | Excluded. They change who can read items or move the whole vault. |
+| Reading passwords, hidden values, history, TOTP seeds and private keys | Excluded |
+| Hidden field creation, SSH keys, passkey creation | Not offered. An MCP argument would show the secret to the model. |
+| Attachments and Send | Deferred. Files and shared links need their own disclosure rules. |
+| Favorites, folder rename, creating notes, cards and identities, cloning | Deferred until there is a use for them. They can follow the same path. |

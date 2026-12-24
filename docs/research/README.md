@@ -85,7 +85,8 @@ a V2 account to the isolated 1.38.0 container through the three packaged
 Workers. Chromium submits the owner page over loopback HTTPS. Sync passes on
 sign-in and every read, Vault decrypts, and MCP finds the item and returns its
 current code. The browser host's binding returns the server's origin and a
-catalog. An edit on the server retires the old snapshot. Access is simulated,
+catalog. An edit on the server retires the old snapshot. MCP then adds a field,
+creates a login and moves it to the trash on both accounts. Access is simulated,
 the container has no second factor, and no request left the machine. It shows
 nothing about reaching a real server from Cloudflare's network.
 
@@ -392,11 +393,34 @@ mise exec -- node --test --test-concurrency=1 \
 
 ## Conditions for management operations
 
-The [management design](../design.md#recludat-mcp-and-changes) limits
-the three tools to read access. Verify deployed responses, search and
-errors for unintended disclosure. Each write operation needs a separate
-entrypoint, schema and authorization, preservation of unknown fields and
-reconciliation after ambiguous results.
+The [management design](../design.md#recludat-mcp-and-changes) keeps reads
+and changes on separate bindings. Verify deployed responses, search and
+errors for unintended disclosure. Each change needs a separate schema,
+preservation of unknown fields and reconciliation after ambiguous results.
+
+### Changes through the packaged Workers
+
+On December 24 the [packaged Workers](../../tests/vaultwarden-changes.mjs)
+changed isolated Vaultwarden 1.37.5 and then 1.38.0 through all eight tools,
+with a V1 account. A field was appended to a login, a note, a card, an identity
+and a login with a passkey. The server's records were identical apart from that
+field. Archiving, the trash and moving left the rest of each record unchanged. A
+creation whose answer was replaced by an error was found again and not repeated.
+
+The [change tests](../../tests/changes.test.mjs) use both production stores,
+Sync, Vault and the WASM module with a simulated provider that fails on any
+other route. They cover rejection, lost requests and answers, repeated and stale
+calls, revocation during a change, an edit by another client just before, during
+and after a change whose answer was lost, unknown properties, organization
+items, the password policy, files with and without their own key and an account
+with sealed items. A sealed test item has a property that no released client
+knows. The test opens the item and finds one added field and no other
+difference.
+
+- No change has reached hosted Bitwarden. Its routes and rules come from the
+  [reviewed server source](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/CiphersController.cs).
+  Try each tool on synthetic items there before relying on it.
+- The sealed item format has only been tested with the simulated provider.
 
 ### Limits imposed by the provider
 
@@ -419,11 +443,6 @@ with a one-second tolerance and skipped the check when absent.
 were separate operations. This falls short of atomic compare-and-swap. Even a
 fresh fetch cannot rule out a concurrent change by another client. If the
 operation cannot be reconciled safely, request an owner decision.
-
-Before enabling writes, exercise generation through recovery on synthetic
-data, checking that the AI receives no plaintext. Include destination
-changes, approval reuse, concurrent edits, site-only success, interrupted
-connections, duplicate creation, revocation, history and unknown fields.
 
 ### Vaultwarden personal item updates
 
@@ -472,8 +491,7 @@ The
 rejects a difference of more than one **whole** second. The timed probes are
 observations outside CI. A fresh read narrows the race without closing it,
 including for an append implemented as full replacement. These tests do not
-establish hosted Bitwarden behavior, retention or client-side history rules. No
-write operation is exposed through MCP.
+establish hosted Bitwarden behavior, retention or client-side history rules.
 
 ## History
 

@@ -195,6 +195,15 @@ export async function freshAccount(store, source, openSnapshot, session, catalog
   return { control, listing, sourceId };
 }
 
+// Give an unchanged account a new snapshot ID. Older handles stop working.
+export async function renewSnapshot(store, id) {
+  const prior = await store.load();
+  check(prior.phase === "active" && prior.id === id && prior.value.enrollment);
+  const snapshotId = crypto.randomUUID();
+  await store.swap(prior, "active", { ...prior.value, snapshotId });
+  return { keyGeneration: id, snapshotId };
+}
+
 export async function readAccount(store, source, openSnapshot, request) {
   const { control } = await freshAccount(store, source, openSnapshot);
   return await manage(control, openSnapshot, connectionId, request);

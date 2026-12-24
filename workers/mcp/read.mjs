@@ -217,7 +217,7 @@ function otpUri(text, url) {
   );
 }
 
-function visibleField(field) {
+export function visibleField(field) {
   const { value } = field;
   if (typeof value !== "string") return true;
   const normalized = value.replace(/^[\s\p{Cc}]+/u, "");

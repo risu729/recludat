@@ -4,6 +4,7 @@ node_modules/
 /.reference/
 /workers/*/.cf/
 /workers/*/.cloudflare/
+/workers/*/.wrangler/
 /workers/*/dist/
 /workers/mcp/public/
 .env

@@ -185,6 +185,7 @@ async function hostOf(mf, name = "HOST") {
     session: () => call("session"),
     request: (session, body) => call("request", session, body),
     end: (launchId) => call("end", launchId),
+    change: (request) => call("change", request),
   };
 }
 
@@ -196,10 +197,15 @@ function forward(request, ops) {
     { op: "prelogin", target: "POST /identity/accounts/prelogin/password" },
     { op: "password", target: "POST /identity/connect/token" },
     { op: "sync", target: "GET /api/sync" },
+    { op: "read", target: "GET /api/ciphers/ID" },
+    { op: "create", target: "POST /api/ciphers" },
+    { op: "update", target: "PUT /api/ciphers/ID" },
+    { op: "trash", target: "PUT /api/ciphers/ID/delete" },
   ];
   return async (req) => {
     const { origin: server, pathname, search } = new URL(req.url);
-    const { op } = known.find(({ target }) => target === req.method + " " + pathname);
+    const route = req.method + " " + pathname.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4,12}){4}/u, "ID");
+    const { op } = known.find(({ target }) => target === route);
     const body = await req.text();
     if (server === "https://other.example.test") {
       ops.push(op + " elsewhere");
@@ -215,7 +221,7 @@ function forward(request, ops) {
   };
 }
 
-function cloud(base, records, vaultwarden) {
+function cloud(base, { records, forwarding, vaultwarden }) {
   const ops = [];
   const events = [];
   const raw = rawFixture(records ? "uri-totp" : "v2");
@@ -254,11 +260,16 @@ function cloud(base, records, vaultwarden) {
         raw.token.access_token = syntheticJwt({ iss: identity, client_id: "web", device });
         return Response.json(raw.token);
       }
-      assert.ok(
-        req.url === api + "/sync" &&
-          req.method === "GET" &&
-          req.headers.get("authorization") === "Bearer " + raw.token.access_token,
-      );
+      assert.ok(req.headers.get("authorization") === "Bearer " + raw.token.access_token);
+      if (forwarding && req.url !== api + "/sync") {
+        assert.ok(req.url.startsWith(api + "/"));
+        const path = req.url.slice(api.length);
+        ops.push(req.method + " " + path.replace(/^\/ciphers\/[0-9a-f-]{36}/u, "item"));
+        const result = forwarding.send(req.method, path, body, accountUserId);
+        if (req.method === "GET") return Response.json(result);
+        return new Response(null, { status: forwarding.lose ? 502 : 200 });
+      }
+      assert.ok(req.url === api + "/sync" && req.method === "GET");
       ops.push("sync");
       const value = structuredClone(raw.sync);
       if (records) {
@@ -314,6 +325,15 @@ function cloud(base, records, vaultwarden) {
           props: { consumer: "lustret", scope: "pateat-v1" },
         },
         HOST_NO_PROPS: service("recludat-vault", "PateatHost"),
+        WRITER: {
+          ...service("recludat-vault", "Changes"),
+          props: { consumer: "recludat-mcp", scope: "write-v1" },
+        },
+        WRITER_NO_PROPS: service("recludat-vault", "Changes"),
+        WRITER_READ_ONLY: {
+          ...service("recludat-vault", "Changes"),
+          props: { consumer: "recludat-mcp", scope: "read-v1" },
+        },
         HOST_OTHER: {
           ...service("recludat-vault", "PateatHost"),
           props: { consumer: "recludat-mcp", scope: "read-v1" },
@@ -365,7 +385,8 @@ async function scanThrough(binding, session) {
   return { catalog, revision };
 }
 
-async function withOwner(check, { records, vaultwarden } = {}) {
+async function withOwner(check, upstream = {}) {
+  const { records, vaultwarden } = upstream;
   // Real HTTPS exercises browser-generated Origin and Fetch Metadata.
   // The one-use test certificate never touches disk or the system trust store.
   const pem = execFileSync(
@@ -399,7 +420,7 @@ async function withOwner(check, { records, vaultwarden } = {}) {
   listener.listen(0, "127.0.0.1");
   await once(listener, "listening");
   const base = origin + ":" + listener.address().port;
-  const { mf, events, ops, client, connect, change } = cloud(base, records, vaultwarden);
+  const { mf, events, ops, client, connect, change } = cloud(base, upstream);
   const email = vaultwarden ? serverEmail : v1Email;
   const history = [];
   let saved;
@@ -705,6 +726,20 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
     assert.ok(!(await search()).isError);
   }));
 
+test("Only the binding with the write scope can change the vault", () =>
+  withOwner(async ({ search, mf, ops }) => {
+    const { items, snapshot } = JSON.parse((await search()).content[0].text);
+    const request = { op: "archive", snapshot, args: { id: items[0].id } };
+    const count = ops.length;
+    for (const name of ["WRITER_NO_PROPS", "WRITER_READ_ONLY"])
+      assert.equal(await (await hostOf(mf, name)).change(request), null);
+    assert.equal(ops.length, count);
+    const missing = { ...request, args: { id: crypto.randomUUID() } };
+    const reply = await (await hostOf(mf, "WRITER")).change(missing);
+    assert.deepEqual([reply.status, reply.reason], ["refused", "not-found"]);
+    assert.deepEqual(ops.slice(count), ["sync"]);
+  }));
+
 test("Only the browser host's binding serves a managed launch", () =>
   withOwner(async ({ tester, mf }) => {
     const browserHost = await hostOf(mf);
@@ -730,8 +765,8 @@ test("Only the browser host's binding serves a managed launch", () =>
   }));
 
 test("MCP observes edits in isolated Vaultwarden through the packaged Workers", async (t) => {
-  const { check, records } = await mcpFixture(t);
-  await withOwner(check, { records });
+  const { check, upstream } = await mcpFixture(t);
+  await withOwner(check, upstream);
 });
 
 for (const accountVersion of ["v1", "v2"]) {
@@ -772,6 +807,24 @@ for (const accountVersion of ["v1", "v2"]) {
         assert.equal((await search({ snapshot: first.snapshot })).isError, true);
         assert.ok((await tool("search_items", {})).items[0].favorite);
         assert.ok(ops.slice(4).every((op) => op === "sync"));
+        // Changes use the same server and the owner's own session.
+        let { snapshot } = await tool("search_items", {});
+        const change = async (name, args, ...sent) => {
+          const count = ops.length;
+          const result = await tool(name, { ...args, snapshot });
+          assert.equal(result.status, "done", name + " " + result.reason);
+          assert.deepEqual(ops.slice(count), ["sync", ...sent, "sync"]);
+          ({ snapshot } = result);
+          return result;
+        };
+        const visible = { id, name: "Region", value: "Example region" };
+        await change("add_field", visible, "read", "update");
+        const { item: extended } = await tool("get_item", { id, snapshot });
+        assert.equal(extended.fields.at(-1).value, "Example region");
+        const made = await change("create_login", { name: "Example shop" }, "create");
+        const { item: login } = await tool("get_item", { id: made.id, snapshot });
+        assert.equal(login.name, "Example shop");
+        await change("trash_item", { id: made.id }, "read", "trash");
       },
       { vaultwarden: request },
     );

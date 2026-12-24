@@ -13,6 +13,7 @@ export default defineConfig({
       Pateat: exports.worker(),
       PateatHost: exports.worker(),
       Management: exports.worker(),
+      Changes: exports.worker(),
       Enrollment: exports.worker(),
       VaultState: exports.durableObject({ storage: "sqlite" }),
     },

@@ -42,6 +42,7 @@ function managementBindings() {
     service("MANAGEMENT", "vault", "Management"),
     { name: "ASSETS", type: "assets" },
     ...mcp.map(secret),
+    service("CHANGES", "vault", "Changes"),
   ];
 }
 
@@ -253,6 +254,15 @@ test("Only the management binding reaches the read service and only owner bindin
     (b) => {
       b[4].type = "plain_text";
     },
+    (b) => {
+      b.at(-1).entrypoint = "Management";
+    },
+    (b) => {
+      b.at(-1).props = management;
+    },
+    (b) => {
+      b.at(-1).name = "WRITES";
+    },
   ]) {
     const changed = fixture(({ result }, path) => {
       if (path === "/versions/latest") alter(result.bindings);
@@ -262,6 +272,23 @@ test("Only the management binding reaches the read service and only owner bindin
       /configuration for mcp/u,
     );
   }
+});
+
+test("Only the version that a release replaces can lack the write binding", async () => {
+  const release = { version: id, deployment: deployment.id };
+  const { request } = fixture(({ result }) => {
+    for (const { bindings } of [result, result.resources ?? {}])
+      if (bindings?.at(-1).name === "CHANGES") bindings.pop();
+  }, "mcp");
+  await checkDeployment(account, "synthetic", host, request);
+  await assert.rejects(
+    checkDeployment(account, "synthetic", host, request, {
+      vault: release,
+      sync: release,
+      mcp: release,
+    }),
+    /configuration for mcp/u,
+  );
 });
 
 test("Only the check before a release accepts an MCP Worker that was never deployed", async () => {

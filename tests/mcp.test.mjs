@@ -5,11 +5,13 @@ import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { serve } from "../workers/mcp/server.mjs";
+import { changeTool } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { compare } from "./setup.mjs";
 import { setupSnapshot } from "./managed.mjs";
 import { repeatCipher } from "./fixtures.mjs";
 import { output, fixture, service, text } from "./runtime.mjs";
+import { changeTools, checkAnnotations } from "./vaultwarden-changes.mjs";
 
 const conf = {
   ACCESS_ISSUER: "https://owner-test.cloudflareaccess.com",
@@ -463,7 +465,7 @@ async function instance(record, ciphertext) {
   });
   return { mf, client, transport };
 }
-test("An MCP client can list and call the three packaged tools through authenticated Workers", () =>
+test("An MCP client can list and call the packaged tools through authenticated Workers", () =>
   compare("uri-totp", async ({ prepared, enrollment }) => {
     const mixed = repeatCipher(prepared, 65);
     const unsupportedId = "a0000000-0000-4000-8000-000000000005";
@@ -481,14 +483,14 @@ test("An MCP client can list and call the three packaged tools through authentic
       await client.connect(transport);
       const { tools } = await client.listTools();
       assert.deepEqual(tools.map((t) => t.name).sort(), [
+        ...changeTools.slice(0, 4),
         "get_item",
         "list_folders",
+        ...changeTools.slice(4, 6),
         "search_items",
+        ...changeTools.slice(6),
       ]);
-      for (const tool of tools) {
-        assert.equal(tool.annotations.readOnlyHint, true);
-        assert.equal(tool.inputSchema.additionalProperties, false);
-      }
+      checkAnnotations(tools);
       const properties = tools.find((tool) => tool.name === "search_items").inputSchema.properties;
       assert.equal(properties.favorite.type, "boolean");
       assert.deepEqual(properties.queryMode.enum, ["literal", "allTerms"]);
@@ -531,6 +533,9 @@ test("An MCP client can list and call the three packaged tools through authentic
       const bad = await invoke("get_item", { ...args, slot: "synthetic_private_argument" });
       assert.equal(bad.isError, true);
       assert.ok(!JSON.stringify(bad).includes("synthetic_private_argument"));
+      // No account is enrolled here, so nothing can have been sent.
+      const change = JSON.parse((await invoke("trash_item", args)).content[0].text);
+      assert.deepEqual([change.status, change.reason], ["refused", "unavailable"]);
       await env.AUTH.revoke();
       assert.equal((await invoke("get_item", args)).isError, true);
     } finally {
@@ -538,3 +543,75 @@ test("An MCP client can list and call the three packaged tools through authentic
       await mf.dispose();
     }
   }));
+
+test("Each change tool sends one closed, typed request without a password", async () => {
+  const id = "40000000-0000-4000-8000-000000000001";
+  const folderId = "60000000-0000-4000-8000-000000000001";
+  const snapshot = "a".repeat(64);
+  const reply = { status: "done", reason: null, id, snapshot };
+  const sent = [];
+  const target = {
+    change(request) {
+      sent.push(request);
+      return reply;
+    },
+  };
+  const all = { uppercase: true, lowercase: true, digits: true, symbols: true };
+  const login = { username: null, uris: [], notes: null, folderId: null };
+  for (const [name, args, op, expected] of [
+    [
+      "create_login",
+      { name: "A" },
+      "create-login",
+      { ...login, name: "A", password: { length: 20, ...all } },
+    ],
+    [
+      "create_login",
+      { name: "A", folderId, password: { length: 12, symbols: false } },
+      "create-login",
+      { ...login, name: "A", folderId, password: { length: 12, ...all, symbols: false } },
+    ],
+    [
+      "add_field",
+      { id, name: "A", value: "B" },
+      "add-field",
+      { id, name: "A", type: "text", value: "B" },
+    ],
+    [
+      "add_field",
+      { id, name: "A", value: false },
+      "add-field",
+      { id, name: "A", type: "boolean", value: "false" },
+    ],
+    ["create_folder", { name: "A" }, "create-folder", { name: "A" }],
+    ["move_item", { id, folderId: null }, "move", { id, folderId: null }],
+    ["archive_item", { id }, "archive", { id }],
+    ["unarchive_item", { id }, "unarchive", { id }],
+    ["trash_item", { id }, "trash", { id }],
+    ["restore_item", { id }, "restore", { id }],
+  ]) {
+    assert.deepEqual(await changeTool(name, { ...args, snapshot }, target), reply);
+    assert.deepEqual(sent.pop(), { op, snapshot, args: expected });
+    // Each call needs the state that the client has read.
+    await assert.rejects(changeTool(name, args, target));
+    await assert.rejects(changeTool(name, { ...args, snapshot, extra: true }, target));
+  }
+  for (const password of ["chosen", { value: "chosen" }, { length: 7 }, { length: 129 }])
+    await assert.rejects(changeTool("create_login", { name: "A", password, snapshot }, target));
+  for (const uri of ["shop.example.test", "androidapp://example", "https://user@example.test/"])
+    await assert.rejects(changeTool("create_login", { name: "A", uris: [uri], snapshot }, target));
+  const hidden = { id, name: "A", value: "https://user:@example.test/", snapshot };
+  assert.equal((await changeTool("add_field", hidden, target)).reason, "unsupported-value");
+  await assert.rejects(changeTool("delete_item", { id, snapshot }, target));
+  assert.deepEqual(sent, []);
+  const unknown = { status: "unknown", reason: null, id: null, snapshot: null };
+  for (const answer of [null, { ...reply, password: reply.id }, { ...reply, status: "deleted" }])
+    assert.deepEqual(
+      await changeTool("trash_item", { id, snapshot }, { change: () => answer }),
+      unknown,
+    );
+  const lost = () => {
+    throw new Error("private diagnostic");
+  };
+  assert.deepEqual(await changeTool("trash_item", { id, snapshot }, { change: lost }), unknown);
+});

@@ -2,8 +2,10 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authorized, ownerEntry } from "../owner.mjs";
 import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
+import { changeAccount } from "./changes.mjs";
 import { createHost, createTurns } from "./host.mjs";
-import { initSync, openSnapshot } from "../../packages/provider/src/vault.ts";
+import { Journal } from "./journal.mjs";
+import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
 import { identifier } from "../wire.mjs";
 import { manage } from "./management.mjs";
@@ -12,11 +14,13 @@ import { publish, exchange } from "./operations.mjs";
 initSync({ module });
 export class VaultState extends DurableObject {
   #store;
+  #journal;
   #host;
   #turns = createTurns();
   constructor(ctx, env) {
     super(ctx, env);
     this.#store = new AccountStore(ctx.storage, "vault", env.PROTECTION_KEY);
+    this.#journal = new Journal(ctx.storage, env.PROTECTION_KEY);
     this.#host = createHost(
       { store: this.#store, source: env.PROVIDER, openSnapshot },
       this.#turns,
@@ -34,7 +38,9 @@ export class VaultState extends DurableObject {
     return key;
   }
   revoke(id) {
-    return this.#store.revoke(id);
+    const revoked = this.#store.revoke(id);
+    if (revoked) this.#journal.clear();
+    return revoked;
   }
   async stage(id, payload) {
     try {
@@ -65,6 +71,20 @@ export class VaultState extends DurableObject {
       return await this.#turns(() =>
         readAccount(this.#store, this.env.PROVIDER, openSnapshot, request),
       );
+    } catch {
+      return null;
+    }
+  }
+  async change(request) {
+    const deps = {
+      store: this.#store,
+      journal: this.#journal,
+      source: this.env.PROVIDER,
+      openSnapshot,
+      prepareChange,
+    };
+    try {
+      return await this.#turns(() => changeAccount(deps, request));
     } catch {
       return null;
     }
@@ -148,6 +168,20 @@ export class Management extends WorkerEntrypoint {
           request,
         );
       return await this.ctx.exports.VaultState.getByName("primary").read(request);
+    } catch {
+      return null;
+    }
+  }
+}
+
+// The only way to change the vault. It has its own binding, so that a reader's
+// binding can never write. A request names one typed operation. It cannot name
+// a route, ciphertext or an account.
+export class Changes extends WorkerEntrypoint {
+  async change(request) {
+    try {
+      authorized(this.ctx.props, "recludat-mcp", "write-v1");
+      return await this.ctx.exports.VaultState.getByName("primary").change(request);
     } catch {
       return null;
     }

@@ -62,6 +62,10 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
               ...service("recludat-vault", "Management"),
               props: { consumer: "recludat-mcp", scope: "read-v1" },
             },
+            CHANGES: {
+              ...service("recludat-vault", "Changes"),
+              props: { consumer: "recludat-mcp", scope: "write-v1" },
+            },
           }
         : {
             PROVIDER: {

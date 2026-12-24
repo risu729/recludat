@@ -1,0 +1,380 @@
+//! Encrypt one typed change. The caller receives ciphertext for a fixed
+//! provider request. A generated password never leaves this module in clear.
+
+use bitwarden_core::{Client, key_management::SymmetricKeySlotId};
+use bitwarden_crypto::{
+    CompositeEncryptable, EncString, PrimitiveEncryptable, generate_versioned_sealable,
+    safe::{DataEnvelope, DataEnvelopeNamespace, SealableData, SealableVersionedData},
+};
+use bitwarden_vault::{
+    Cipher, CipherRepromptType, CipherType, CipherView, FieldType, FieldView, Folder, FolderId,
+    FolderView, LoginUriView, LoginView, VaultClientExt,
+};
+use chrono::{DateTime, Utc};
+use ciborium::Value as Cbor;
+use js_sys::Function;
+use rand::seq::{IndexedRandom, SliceRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use wasm_bindgen::JsValue;
+
+use super::{denied, management::otp_uri, seed, verify};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Policy {
+    length: u8,
+    uppercase: bool,
+    lowercase: bool,
+    digits: bool,
+    symbols: bool,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum VisibleField {
+    Text,
+    Boolean,
+}
+
+/// The private host has validated the shape of these values. The item to
+/// change arrives as the account's only cipher, never as an argument here.
+#[derive(Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(super) enum Change {
+    CreateLogin {
+        name: String,
+        username: Option<String>,
+        uris: Vec<String>,
+        notes: Option<String>,
+        folder_id: Option<FolderId>,
+        password: Policy,
+        now: DateTime<Utc>,
+    },
+    CreateFolder {
+        name: String,
+        folders: Vec<Folder>,
+    },
+    AddField {
+        name: String,
+        r#type: VisibleField,
+        value: String,
+    },
+}
+
+fn refused(reason: &str) -> Value {
+    json!({ "refused": reason })
+}
+
+/// Use the characters of Bitwarden's own generator, with the SDK's random
+/// source. The SDK's generator would add a parser and its terminal output.
+fn generate(policy: &Policy) -> Result<String, JsValue> {
+    let classes: Vec<&[u8]> = [
+        (policy.uppercase, &b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"[..]),
+        (policy.lowercase, b"abcdefghijklmnopqrstuvwxyz"),
+        (policy.digits, b"0123456789"),
+        (policy.symbols, b"!@#$%^&*"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, class)| enabled.then_some(class))
+    .collect();
+    let length = usize::from(policy.length);
+    if !(8..=128).contains(&length) || classes.is_empty() {
+        return Err(denied());
+    }
+    let all = classes.concat();
+    let mut rng = bitwarden_random::rng();
+    // One of each class, then any of them, in an order that shows neither.
+    let mut password: Vec<u8> = classes
+        .into_iter()
+        .chain(std::iter::repeat(&all[..]))
+        .take(length)
+        .filter_map(|class| class.choose(&mut rng).copied())
+        .collect();
+    password.shuffle(&mut rng);
+    String::from_utf8(password).map_err(|_| denied())
+}
+
+/// The content of a sealed item as it was written. The SDK's own types would
+/// silently drop every property that they do not know.
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(transparent)]
+struct Content(Cbor);
+impl SealableData for Content {}
+generate_versioned_sealable!(Sealed, DataEnvelopeNamespace::VaultItem, [Content => "1"]);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Container {
+    format_version: u8,
+    wrapped_cek: EncString,
+    envelope: DataEnvelope,
+}
+
+impl Content {
+    fn append(&mut self, field: &FieldView) -> Option<()> {
+        let entry = Cbor::serialized(&json!({
+            "name": field.name, "value": field.value, "type": field.r#type, "linkedId": null,
+        }))
+        .ok()?;
+        let content = self.0.as_map_mut()?;
+        for (key, value) in content.iter_mut() {
+            if key.as_text() == Some("fields") {
+                value.as_array_mut()?.push(entry);
+                return Some(());
+            }
+        }
+        content.push(("fields".into(), Cbor::Array(vec![entry])));
+        Some(())
+    }
+}
+
+/// Encrypt with the format that the SDK selects for this account and prove
+/// that the result opens to the same item before anything can be sent.
+async fn seal(client: &Client, view: CipherView) -> Result<(Cipher, Option<String>), JsValue> {
+    let sealed = client
+        .vault()
+        .ciphers()
+        .encrypt(view)
+        .await
+        .map_err(|_| denied())?;
+    Ok((sealed.cipher, sealed.encrypted_by_key_id))
+}
+
+/// Compare what an owner would see. Each encryption wraps the item key anew,
+/// and the SDK fills in the checksum of a URI that had none.
+fn comparable(view: &CipherView) -> CipherView {
+    let mut view = view.clone();
+    view.key = None;
+    // `verify` has refused an item with any such failure.
+    view.attachment_decryption_failures = None;
+    view.generate_checksums();
+    // The two item formats restore an absent value in different ways.
+    view.fields = view.fields.filter(|list| !list.is_empty());
+    view.password_history = view.password_history.filter(|list| !list.is_empty());
+    view.attachments = view.attachments.filter(|list| !list.is_empty());
+    if let Some(login) = &mut view.login {
+        login.uris = login.uris.take().filter(|list| !list.is_empty());
+        login.fido2_credentials = login
+            .fido2_credentials
+            .take()
+            .filter(|list| !list.is_empty());
+        login.http_authentication_enabled = login.http_authentication_enabled.filter(|on| *on);
+    }
+    view
+}
+
+impl Change {
+    pub(super) async fn prepare(
+        self,
+        client: &Client,
+        ciphers: Vec<Cipher>,
+        check: &Function,
+    ) -> Result<Value, JsValue> {
+        match self {
+            Self::CreateLogin {
+                name,
+                username,
+                uris,
+                notes,
+                folder_id,
+                password,
+                now,
+            } if ciphers.is_empty() => {
+                let password = generate(&password)?;
+                let view = CipherView {
+                    id: None,
+                    organization_id: None,
+                    folder_id,
+                    collection_ids: Vec::new(),
+                    key: None,
+                    name,
+                    notes,
+                    r#type: CipherType::Login,
+                    login: Some(LoginView {
+                        username,
+                        password: Some(password),
+                        password_revision_date: None,
+                        uris: Some(
+                            uris.into_iter()
+                                .map(|uri| LoginUriView {
+                                    uri: Some(uri),
+                                    r#match: None,
+                                    uri_checksum: None,
+                                })
+                                .collect(),
+                        ),
+                        totp: None,
+                        autofill_on_page_load: None,
+                        http_authentication_enabled: None,
+                        fido2_credentials: None,
+                    }),
+                    identity: None,
+                    card: None,
+                    secure_note: None,
+                    ssh_key: None,
+                    bank_account: None,
+                    drivers_license: None,
+                    passport: None,
+                    favorite: false,
+                    reprompt: CipherRepromptType::None,
+                    organization_use_totp: false,
+                    edit: true,
+                    permissions: None,
+                    view_password: true,
+                    local_data: None,
+                    attachments: None,
+                    attachment_decryption_failures: None,
+                    fields: None,
+                    password_history: None,
+                    creation_date: now,
+                    deleted_date: None,
+                    revision_date: now,
+                    archived_date: None,
+                    partial: false,
+                };
+                let (cipher, key_id) = seal(client, view.clone()).await?;
+                if comparable(&verify(client, &cipher).await?) != comparable(&view) {
+                    return Err(denied());
+                }
+                let login = cipher.login.as_ref();
+                // Only ciphertext and the public shape of a new login.
+                Ok(json!({ "request": {
+                    "type": cipher.r#type,
+                    "folderId": cipher.folder_id,
+                    "favorite": false,
+                    "reprompt": cipher.reprompt,
+                    "key": cipher.key,
+                    "name": cipher.name,
+                    "notes": cipher.notes,
+                    "login": login,
+                    "data": cipher.data,
+                    "encryptedByKeyId": key_id,
+                }}))
+            }
+            Self::CreateFolder { name, folders } if ciphers.is_empty() => {
+                let store = client.internal.get_key_store();
+                for folder in &folders {
+                    let view: FolderView = store.decrypt(folder).map_err(|_| denied())?;
+                    // An unreadable name could hide a duplicate.
+                    if view.name.is_empty() {
+                        return Err(denied());
+                    }
+                    if view.name == name {
+                        return Ok(refused("name-in-use"));
+                    }
+                }
+                let name = name
+                    .encrypt(&mut store.context(), SymmetricKeySlotId::User)
+                    .map_err(|_| denied())?;
+                Ok(json!({ "request": { "name": name } }))
+            }
+            Self::AddField {
+                name,
+                r#type,
+                value,
+            } => {
+                let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| denied())?;
+                let field = FieldView {
+                    name: Some(name),
+                    value: Some(value),
+                    r#type: match r#type {
+                        VisibleField::Text => FieldType::Text,
+                        VisibleField::Boolean => FieldType::Boolean,
+                    },
+                    linked_id: None,
+                };
+                add_field(client, cipher, field, check).await
+            }
+            _ => Err(denied()),
+        }
+    }
+}
+
+async fn add_field(
+    client: &Client,
+    cipher: Cipher,
+    field: FieldView,
+    check: &Function,
+) -> Result<Value, JsValue> {
+    let value = field.value.as_deref().unwrap_or_default();
+    // Reading back would hide such a value. It belongs in the login's own
+    // authenticator key and never in visible text.
+    if matches!(field.r#type, FieldType::Text) && (otp_uri(value) || seed(check, value)?) {
+        return Ok(refused("unsupported-value"));
+    }
+    let view = verify(client, &cipher).await?;
+    // Hidden and linked fields count too. Two fields with one name are
+    // ambiguous for everything that later selects a field by its name.
+    if view
+        .fields
+        .iter()
+        .flatten()
+        .any(|existing| existing.name == field.name)
+    {
+        return Ok(refused("name-in-use"));
+    }
+    let user = SymmetricKeySlotId::User;
+    let store = client.internal.get_key_store();
+    let (sealed, output) = {
+        let mut context = store.context();
+        let key_id = context.get_symmetric_key_id(user).map(|id| id.to_string());
+        let key = match &cipher.key {
+            Some(wrapped) => context
+                .unwrap_symmetric_key(user, wrapped)
+                .map_err(|_| denied())?,
+            None => user,
+        };
+        let Some(data) = &cipher.data else {
+            // Encrypt the new field alone, under the key that the item uses.
+            // Every other ciphertext of the item stays exactly as it was.
+            let sealed = field
+                .encrypt_composite(&mut context, key)
+                .map_err(|_| denied())?;
+            return Ok(json!({ "field": sealed, "encryptedByKeyId": key_id }));
+        };
+        // A sealed item has one ciphertext for its whole content. Add the
+        // field to that content as it is, with all properties that a newer
+        // client may have stored there.
+        let Ok(container) = serde_json::from_str::<Container>(data) else {
+            return Ok(refused("unsupported-item"));
+        };
+        let Ok(Sealed::Content(mut content)) =
+            container
+                .envelope
+                .unseal_with_wrapping_key(&key, &container.wrapped_cek, &mut context)
+        else {
+            return Ok(refused("unsupported-item"));
+        };
+        if content.append(&field).is_none() {
+            return Ok(refused("unsupported-item"));
+        }
+        let (envelope, wrapped_cek) =
+            DataEnvelope::seal_with_wrapping_key(Sealed::from(content), &key, &mut context)
+                .map_err(|_| denied())?;
+        let data = serde_json::to_string(&Container {
+            format_version: container.format_version,
+            wrapped_cek,
+            envelope,
+        })
+        .map_err(|_| denied())?;
+        let output = json!({ "sealed": data, "encryptedByKeyId": key_id });
+        let sealed = Cipher {
+            data: Some(data),
+            ..cipher
+        };
+        (sealed, output)
+    };
+    // Other clients must read the same item with exactly one more field.
+    let mut changed = view;
+    changed.fields.get_or_insert_default().push(field);
+    if comparable(&verify(client, &sealed).await?) != comparable(&changed) {
+        return Ok(refused("unsupported-item"));
+    }
+    Ok(output)
+}
