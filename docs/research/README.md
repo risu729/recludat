@@ -11,6 +11,32 @@ readiness.
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 - [Managed username comparisons, December 21](managed-comparison.md)
 
+## December 24 · MCP 2026-07-28 only
+
+The MCP Worker also answered 2025-11-25 and earlier. We looked for a caller that
+needs this.
+
+- The Cloudflare MCP Portal is the only client that the owner has registered. It
+  [probes each upstream](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/#transport)
+  for 2026-07-28 and falls back to the 2025 handshake only without it. It
+  chooses the version toward its own clients separately, so an older client can
+  still use Recludat through it.
+- Recludat records no requests. The request logs of three other Workers behind
+  the same Portal show what it sends. In the seven days to December 24 they hold
+  10,636 requests from the Portal. All named 2026-07-28, and none lacked the
+  version header, as an older `initialize` would.
+- No script or health check calls `/mcp`. Clients that connect directly, such as
+  those in the owner's
+  [client trials](https://github.com/risu729/handbook/blob/main/research/mcp/compatibility.md),
+  do not use Recludat. One that speaks only an older version has to go through
+  the Portal.
+
+The Worker now answers an older request with HTTP 400 and a JSON-RPC error
+before it reads the vault. An older notification gets an empty 202 and is
+dropped. The [MCP tests](../../tests/mcp.test.mjs) cover
+the refusal, and discovery, tool listing and calls with the version pinned.
+A call through the Portal has to be repeated after the release.
+
 ## December 24 · Audience of Bitwarden cloud tokens
 
 Enrollment with a Bitwarden cloud account always failed after a correct
@@ -271,7 +297,8 @@ Linux with Node 26.15.1. The SDK's default connection negotiated
 Each run checked 28 calls to `search_items`, `get_item` and `list_folders`
 after enrollment. Each call caused one provider sync, including requests
 that failed because the snapshot had changed. The count excludes setup,
-tool discovery and revocation.
+tool discovery and revocation. Since December 24 the test runs once, with
+[2026-07-28 only](#december-24--mcp-2026-07-28-only).
 
 - **Local execution** used Chromium over loopback HTTPS, Miniflare with
   the three production build outputs and two SQLite Durable Objects.
@@ -310,11 +337,11 @@ Follow the [build and test instructions](../../README.md#build-and-test) with a
 local Docker daemon. Initial setup may need network access to fetch packages,
 the pinned Pateat reference and the Docker image. The Vaultwarden container
 itself runs without a network. After `mise run test` builds the bundles, rerun
-only the two integration cases from the repository root.
+only the integration case from the repository root.
 
 ```sh
 mise exec -- node --test --test-concurrency=1 \
-  --test-name-pattern='MCP .* observes edits in isolated Vaultwarden' \
+  --test-name-pattern='MCP observes edits in isolated Vaultwarden' \
   .build/owner-connection.test.mjs
 ```
 
