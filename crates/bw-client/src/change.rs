@@ -116,14 +116,17 @@ fn comparable(view: &CipherView) -> CipherView {
     // `verify` has refused an item with any such failure.
     view.attachment_decryption_failures = None;
     view.generate_checksums();
-    if view.fields.as_ref().is_some_and(Vec::is_empty) {
-        view.fields = None;
-    }
-    if view.password_history.as_ref().is_some_and(Vec::is_empty) {
-        view.password_history = None;
-    }
-    if view.attachments.as_ref().is_some_and(Vec::is_empty) {
-        view.attachments = None;
+    // The two item formats restore an absent value in different ways.
+    view.fields = view.fields.filter(|list| !list.is_empty());
+    view.password_history = view.password_history.filter(|list| !list.is_empty());
+    view.attachments = view.attachments.filter(|list| !list.is_empty());
+    if let Some(login) = &mut view.login {
+        login.uris = login.uris.take().filter(|list| !list.is_empty());
+        login.fido2_credentials = login
+            .fido2_credentials
+            .take()
+            .filter(|list| !list.is_empty());
+        login.http_authentication_enabled = login.http_authentication_enabled.filter(|on| *on);
     }
     view
 }

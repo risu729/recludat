@@ -156,12 +156,14 @@ async function hostOf(mf, name = "HOST") {
     session: () => call("session"),
     request: (session, body) => call("request", session, body),
     end: (launchId) => call("end", launchId),
+    change: (request) => call("change", request),
   };
 }
 
 const identity = "https://identity.bitwarden.eu";
 const api = "https://api.bitwarden.eu";
-function cloud(base, records) {
+function cloud(base, upstream) {
+  const { records, forwarding } = upstream ?? {};
   const ops = [];
   const events = [];
   const raw = rawFixture(records ? "uri-totp" : "v2");
@@ -197,11 +199,16 @@ function cloud(base, records) {
         raw.token.access_token = syntheticJwt({ iss: identity, client_id: "web", device });
         return Response.json(raw.token);
       }
-      assert.ok(
-        req.url === api + "/sync" &&
-          req.method === "GET" &&
-          req.headers.get("authorization") === "Bearer " + raw.token.access_token,
-      );
+      assert.ok(req.headers.get("authorization") === "Bearer " + raw.token.access_token);
+      if (forwarding && req.url !== api + "/sync") {
+        assert.ok(req.url.startsWith(api + "/"));
+        const path = req.url.slice(api.length);
+        ops.push(req.method + " " + path.replace(/^\/ciphers\/[0-9a-f-]{36}/u, "item"));
+        const result = forwarding.send(req.method, path, body, accountUserId);
+        if (req.method === "GET") return Response.json(result);
+        return new Response(null, { status: forwarding.lose ? 502 : 200 });
+      }
+      assert.ok(req.url === api + "/sync" && req.method === "GET");
       ops.push("sync");
       const value = structuredClone(raw.sync);
       if (records) {
@@ -253,6 +260,15 @@ function cloud(base, records) {
           props: { consumer: "lustret", scope: "pateat-v1" },
         },
         HOST_NO_PROPS: service("recludat-vault", "PateatHost"),
+        WRITER: {
+          ...service("recludat-vault", "Changes"),
+          props: { consumer: "recludat-mcp", scope: "write-v1" },
+        },
+        WRITER_NO_PROPS: service("recludat-vault", "Changes"),
+        WRITER_READ_ONLY: {
+          ...service("recludat-vault", "Changes"),
+          props: { consumer: "recludat-mcp", scope: "read-v1" },
+        },
         HOST_OTHER: {
           ...service("recludat-vault", "PateatHost"),
           props: { consumer: "recludat-mcp", scope: "read-v1" },
@@ -301,7 +317,7 @@ async function scanThrough(binding, session) {
   return { catalog, revision };
 }
 
-async function withOwner(check, records, revision) {
+async function withOwner(check, upstream, revision) {
   // Real HTTPS exercises browser-generated Origin and Fetch Metadata.
   // The one-use test certificate never touches disk or the system trust store.
   const pem = execFileSync(
@@ -335,7 +351,7 @@ async function withOwner(check, records, revision) {
   listener.listen(0, "127.0.0.1");
   await once(listener, "listening");
   const base = origin + ":" + listener.address().port;
-  const { mf, events, ops, client, connect, change } = cloud(base, records);
+  const { mf, events, ops, client, connect, change } = cloud(base, upstream);
   const history = [];
   let saved;
   const submit = (message) =>
@@ -556,6 +572,20 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
     assert.ok(!(await search()).isError);
   }));
 
+test("Only the binding with the write scope can change the vault", () =>
+  withOwner(async ({ search, mf, ops }) => {
+    const { items, snapshot } = JSON.parse((await search()).content[0].text);
+    const request = { op: "archive", snapshot, args: { id: items[0].id } };
+    const count = ops.length;
+    for (const name of ["WRITER_NO_PROPS", "WRITER_READ_ONLY"])
+      assert.equal(await (await hostOf(mf, name)).change(request), null);
+    assert.equal(ops.length, count);
+    const missing = { ...request, args: { id: crypto.randomUUID() } };
+    const reply = await (await hostOf(mf, "WRITER")).change(missing);
+    assert.deepEqual([reply.status, reply.reason], ["refused", "not-found"]);
+    assert.deepEqual(ops.slice(count), ["sync"]);
+  }));
+
 test("Only the browser host's binding serves a managed launch", () =>
   withOwner(async ({ tester, mf }) => {
     const browserHost = await hostOf(mf);
@@ -582,7 +612,7 @@ test("Only the browser host's binding serves a managed launch", () =>
 
 for (const revision of ["2025-11-25", "2026-07-28"]) {
   test(`MCP ${revision} observes edits in isolated Vaultwarden through the packaged Workers`, async (t) => {
-    const { check, records } = await mcpFixture(t);
-    await withOwner(check, records, revision);
+    const { check, upstream } = await mcpFixture(t);
+    await withOwner(check, upstream, revision);
   });
 }

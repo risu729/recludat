@@ -109,7 +109,7 @@ function provider(sync) {
   return state;
 }
 
-async function open(t, name, enrollment, edit) {
+async function open(t, name, enrollment) {
   const account = await register(t, name, enrollment);
   const { sync, deps } = account;
   let sql;
@@ -119,12 +119,14 @@ async function open(t, name, enrollment, edit) {
   const key = randomBytes(32).toString("base64url");
   const journal = new Journal({ sql }, key);
   const upstream = provider(sync);
-  sync.raw.sync.folders.push({
-    id: folder,
-    name: sync.raw.sync.ciphers[0].name,
-    revisionDate: "2024-01-30T17:55:36.150Z",
-  });
-  edit?.(sync.raw.sync);
+  // A sealed item has no separate encrypted name to borrow.
+  const [{ name: label }] = sync.raw.sync.ciphers;
+  if (label)
+    sync.raw.sync.folders.push({
+      id: folder,
+      name: label,
+      revisionDate: "2024-01-30T17:55:36.150Z",
+    });
   const source = {
     ...deps.source,
     submit: (...args) => submit(sync.store, ...args),
@@ -514,4 +516,26 @@ test("Sync sends only its fixed routes for the state that Vault has read", (t) =
       assert.equal(await send(change, fresh.digest, fresh.sourceId), "refused");
     }
     assert.deepEqual(upstream.requests, []);
+  }));
+
+test("An account with sealed items keeps their format", (t) =>
+  compare("v2", async ({ enrollment }) => {
+    const { raw, change, detail, id, upstream } = await open(t, "v2", enrollment);
+    const [sealed] = structuredClone(raw.ciphers);
+    assert.ok(sealed.data && !sealed.name);
+    const before = await detail(id);
+    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    const result = await change("add-field", field);
+    assert.equal(result.status, "done");
+    const [after] = raw.ciphers;
+    assert.notEqual(after.data, sealed.data);
+    assert.ok(!after.name && !after.login && !after.fields);
+    const { fields, revisionDate: _revision, ...rest } = await detail(id);
+    const { fields: old, revisionDate: _old, ...same } = before;
+    assert.deepEqual(rest, same);
+    assert.deepEqual(fields, [...old, { type: "text", name: "Region", value: "Tokyo" }]);
+    const created = await change("create-login", login);
+    assert.equal(created.status, "done");
+    assert.equal((await detail(created.id)).username, login.username);
+    assert.equal(upstream.requests.length, 2);
   }));
