@@ -27,6 +27,11 @@ export function digestOf(value) {
   return fingerprint(JSON.stringify(canonical(value)));
 }
 
+// The provider can list the folders in any order.
+export function foldersOf(folders) {
+  return digestOf(folders.toSorted((left, right) => (left.id < right.id ? -1 : 1)));
+}
+
 // The provider computes these values for each reader. They are not content
 // of the item, and a request cannot set them.
 const derived = ["collectionIds", "edit", "organizationUseTotp", "permissions", "viewPassword"];

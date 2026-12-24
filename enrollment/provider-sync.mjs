@@ -12,7 +12,7 @@ import {
   tokenClaims,
 } from "../packages/provider/src/account-response.ts";
 import { check, exact } from "../workers/wire.mjs";
-import { complete, contentOf, digestOf } from "../workers/cipher.mjs";
+import { complete, contentOf, digestOf, foldersOf } from "../workers/cipher.mjs";
 import { protocolHeaders, PROVIDER_RESPONSE_LIMIT } from "./provider-protocol.mjs";
 import { admitProviderSession, prepareAccount, sessionTokens } from "./provider-session.mjs";
 
@@ -222,15 +222,18 @@ function route(change, userId) {
   return ["PUT", "/ciphers/" + id + "/" + states[op]];
 }
 
-// Find the folder and its items in the provider's complete answer. The items
-// of an unsupported type and in the trash count too.
+// Look for the folder's items in the provider's complete answer, also for those
+// of an unsupported type or in the trash. Any other change of the folders can
+// be a new name below this one, which only Vault can read.
 async function checkEmpty(raw, { id, base }) {
   const sync = record(raw);
-  const named = (value) => typeof value === "string" && value.toLowerCase() === id;
-  const found = list(read(sync, "folders")).find((folder) => named(read(record(folder), "id")));
-  if (!found || (await digestOf(folderDto(record(found)))) !== base) return "changed";
-  const items = list(read(sync, "ciphers"));
-  return items.some((item) => named(read(record(item), "folderId"))) ? "occupied" : null;
+  const folders = list(read(sync, "folders")).map((folder) => folderDto(record(folder)));
+  if ((await foldersOf(folders)) !== base) return "changed";
+  const occupied = list(read(sync, "ciphers")).some((item) => {
+    const folderId = read(record(item), "folderId");
+    return typeof folderId === "string" && folderId.toLowerCase() === id;
+  });
+  return occupied ? "occupied" : null;
 }
 
 // Send one change with a session that a read has just used. "refused",

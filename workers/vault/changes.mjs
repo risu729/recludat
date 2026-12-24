@@ -1,7 +1,7 @@
 // One typed change of the personal vault for the MCP Worker. Each call names
 // the snapshot of the client's last read, encrypts here, is sent once by Sync
 // and is judged by a fresh read. Errors never say more than a fixed reason.
-import { contentOf, digestOf, patch, updateOf } from "../cipher.mjs";
+import { contentOf, digestOf, foldersOf, patch, updateOf } from "../cipher.mjs";
 import { encryptChange } from "../provider.mjs";
 import { connectionId, generation } from "../ticket.mjs";
 import { slotNames } from "../values.mjs";
@@ -367,7 +367,14 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
     const both = op === "favorite" ? { folderId: found.folderId ?? null } : {};
     return {
       change: { op, id: args.id, base, ...both, ...target },
-      entry: { id: args.id, base, after: await rest(found, ignored), unique: false, ...target },
+      entry: {
+        id: args.id,
+        base,
+        after: await rest(found, ignored),
+        unique: false,
+        ...both,
+        ...target,
+      },
     };
   }
   const { name, type, value } = args;
@@ -421,8 +428,10 @@ async function prepareDelete({ op, args: { id } }, data, encrypt) {
   const { folders } = data.encryptedMetadata;
   const result = await encrypt({ op, id, folders });
   if (result.refused) return result;
-  const base = await digestOf(found);
-  return { change: { op, id, base }, entry: { id, base, unique: false } };
+  return {
+    change: { op, id, base: await foldersOf(folders) },
+    entry: { id, base: await digestOf(found), unique: false },
+  };
 }
 
 async function prepare(request, data, encrypt, copies) {
@@ -434,7 +443,13 @@ async function prepare(request, data, encrypt, copies) {
     if (tooLong(body)) return refuse("too-long");
     return {
       change: { op, body },
-      entry: { id: null, base: await idsOf(op, data), mark: await markOf(body), unique: true },
+      entry: {
+        id: null,
+        base: await idsOf(op, data),
+        mark: await markOf(body),
+        unique: true,
+        folderId: args.folderId,
+      },
     };
   }
   if (op === "create-folder") {
@@ -574,6 +589,11 @@ async function attempt(deps, request, intent, progress, clock) {
   const plan = await prepare(request, data, encrypt, copies);
   if (plan.refused) return outcome("refused", target, snapshot, plan.refused);
   if (plan.unchanged) return outcome("unchanged", target, snapshot);
+  // An open request can still delete the folder or put an item into it.
+  const meets = ({ id: other, op: earlier, folderId }) =>
+    (earlier === "delete-folder" && other === plan.entry.folderId) ||
+    (op === "delete-folder" && folderId === target);
+  if (open.some(meets)) return outcome("refused", target, null, "change-pending");
 
   const sentAt = clock();
   // One ID names the change, its record and the version that it keeps.

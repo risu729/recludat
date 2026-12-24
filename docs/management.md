@@ -369,7 +369,7 @@ possible.
 4. Verify unauthenticated denial, owner access and rejection of each audience on
    the other path. Check both cookies together, direct asset requests and
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth
-   grant, the five read tools and fifteen change tools, downstream tool refresh
+   grant, the five read tools and sixteen change tools, downstream tool refresh
    and synthetic calls before any owner registration. With no account connected,
    expect a valid read to return a generic error and a valid change to be
    refused as `unavailable`. Check the empty state separately on the owner page.

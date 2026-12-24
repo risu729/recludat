@@ -324,7 +324,7 @@ fn name_folder(
 }
 
 /// Find out if Bitwarden's apps show another folder below this one. They nest
-/// `Work/Mail` below `Work` by name alone.
+/// `Work/Mail` below `Work` by name alone and ignore slashes at both ends.
 fn delete_folder(client: &Client, id: FolderId, folders: &[Folder]) -> Result<Value, JsValue> {
     let store = client.internal.get_key_store();
     let mut parent = None;
@@ -336,9 +336,9 @@ fn delete_folder(client: &Client, id: FolderId, folders: &[Folder]) -> Result<Va
             return Err(denied());
         }
         if view.id == Some(id) {
-            parent = Some(view.name + "/");
+            parent = Some(view.name.trim_matches('/').to_owned() + "/");
         } else {
-            names.push(view.name);
+            names.push(view.name.trim_matches('/').to_owned());
         }
     }
     let parent = parent.ok_or_else(denied)?;

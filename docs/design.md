@@ -1,7 +1,7 @@
 # Recludat design
 
 A managed browser needs to sign in without receiving the owner's Bitwarden
-master password. The management Worker offers five read tools, fifteen tools
+master password. The management Worker offers five read tools, sixteen tools
 that each make one typed change and a separate
 [owner registration page](management.md). Register only in a trusted
 browser outside AI control. A browser MCP operates the managed browser.
@@ -460,13 +460,15 @@ Portal, and asked for the fourth on the same day.
 - **Folder deletion.** The owner allows it only for an empty folder. The
   provider itself deletes a folder with items too, and they lose their folder.
   An item counts in every state, so also in the archive or the trash. Vault
-  checks the items that it can read and the names of the other folders. Then
-  Sync reads the whole account once more, right before the request, and looks
-  for the folder in every item, also of an unsupported type. A folder named
-  `Work/Mail` keeps `Work` from being deleted, because Bitwarden's apps show it
-  inside. Two gaps remain. Another client can add an item after that last read,
-  and the provider can withhold items of types that it does not offer to this
-  client version. No item is deleted in either case. It only loses its folder.
+  checks the items that it can read and the names of the other folders. A folder
+  named `Work/Mail` keeps `Work` from being deleted, because Bitwarden's apps
+  show it inside. Then Sync reads the whole account once more, right before the
+  request. It looks for the folder in every item, also of an unsupported type,
+  and refuses if any folder was added, renamed or removed. While a deletion has
+  no known result, Recludat puts no item into that folder, and the reverse. Two
+  gaps remain. Another client can add an item after that last read, and the
+  provider can withhold items from this client version, by type or by a rule of
+  an organization. No item is deleted in either case. It only loses its folder.
   Recludat keeps no copy, because an empty folder has nothing but its name.
 
 ### Change records
