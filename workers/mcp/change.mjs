@@ -121,7 +121,7 @@ export const changes = {
   create_folder: {
     op: "create-folder",
     description:
-      "Create a personal folder. Refused if a folder with exactly this name exists. A slash in the name nests it below another folder in Bitwarden's apps.",
+      "Create a personal folder. Refused if a folder with exactly this name exists. A slash in the name nests it below another folder in Bitwarden's apps. While the result of creating or renaming another folder is unknown, this is refused as change-pending. Try again after a minute.",
     schema: v.strictObject({ name: text(200), snapshot }),
     hints: { destructiveHint: false, idempotentHint: false },
     args: ({ name }) => ({ name }),
@@ -129,7 +129,7 @@ export const changes = {
   rename_folder: {
     op: "rename-folder",
     description:
-      "Rename one personal folder. Its items stay in it. Only this folder's name changes: Bitwarden's apps show a folder named Work/Mail below one named Work, so after renaming Work, rename each such folder too if it should stay below. Refused if another folder has exactly the new name. The earlier name is kept for one year. While the folder exists, list_item_history shows it for the folder's ID.",
+      "Rename one personal folder. Its items stay in it. Only this folder's name changes: Bitwarden's apps show a folder named Work/Mail below one named Work, so after renaming Work, rename each such folder too if it should stay below. Refused if another folder has exactly the new name. While the result of creating or renaming another folder is unknown, this is refused as change-pending. Try again after a minute. The earlier name is kept for one year. While the folder exists, list_item_history shows it for the folder's ID.",
     schema: v.strictObject({ id: uuid, name: text(200), snapshot }),
     hints: { destructiveHint: true, idempotentHint: true },
     args: ({ id, name }) => ({ id, name }),

@@ -311,7 +311,7 @@ test("A folder that another client has just renamed is left alone", (t) =>
 
 test("A rename that never happened keeps no earlier name", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { change, snapshot, upstream, versions } = await open(t, "v1", enrollment);
+    const { raw, change, snapshot, upstream, versions } = await open(t, "v1", enrollment);
     const { id } = await change("create-folder", { name: "Travel" });
     const args = { id, name: "Trips" };
     upstream.before = () => new Response(null, { status: 400 });
@@ -331,11 +331,48 @@ test("A rename that never happened keeps no earlier name", (t) =>
     ])
       assert.equal((await change(op, other)).reason, "change-pending");
     assert.equal(upstream.requests.length, sent);
+    // Changes without a folder name go on.
+    upstream.before = null;
+    const item = { id: raw.ciphers[0].id };
+    assert.equal((await change("archive", item)).status, "done");
     later(t, 61_000);
     assert.equal((await change("rename-folder", args, expected)).status, "not-applied");
     assert.equal(versions.count(), 0);
-    upstream.before = null;
     assert.equal((await change("rename-folder", args)).status, "done");
+    // A folder that may still appear blocks a rename as well.
+    upstream.before = () => {
+      throw new Error("Connection lost");
+    };
+    assert.equal((await change("create-folder", { name: "Later" })).status, "unknown");
+    assert.equal((await change("rename-folder", { id, name: "Later" })).reason, "change-pending");
+  }));
+
+test("Sync renames only the folder that Vault read, and only with a copy", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, snapshot, sync, upstream } = await open(t, "v1", enrollment);
+    const base = await digestOf(raw.folders[0]);
+    const body = { name: raw.ciphers[0].name };
+    const valid = { op: "rename-folder", id: folder, base, body };
+    const copies = [];
+    const keep = async (_user, record) => copies.push(record);
+    const send = async (change, ...rest) => {
+      await snapshot();
+      const { value } = await sync.store.load();
+      return await submit(sync.store, sync.id, value.digest, value.sourceId, change, ...rest);
+    };
+    assert.equal(await send(valid), "refused");
+    for (const change of [
+      { ...valid, id: "../ciphers" },
+      { ...valid, extra: true },
+      { ...valid, body: { ...body, id: folder } },
+    ])
+      assert.equal(await send(change, keep), "refused");
+    assert.equal(await send({ ...valid, base: "0".repeat(64) }, keep), "changed");
+    assert.deepEqual([copies, upstream.requests], [[], []]);
+    const before = structuredClone(raw.folders[0]);
+    assert.equal(await send(valid, keep), "accepted");
+    assert.deepEqual(copies, [before]);
+    assert.equal(raw.folders[0].name, body.name);
   }));
 
 test("An earlier folder name that cannot be opened is withheld", (t) =>
@@ -626,8 +663,6 @@ test("Sync sends only its fixed routes for the state that Vault has read", (t) =
       { op: "create-login", body: { type: 2 } },
       { op: "create-note", body: { type: 1 } },
       { op: "create-note", body: { type: 2, login: {} } },
-      { op: "rename-folder", id: "../ciphers", base, body: { name: "2.x" } },
-      { op: "rename-folder", id, base, body: { name: "2.x", id } },
       { op: "favorite", id, base, favorite: true },
       { op: "favorite", id, base, favorite: true, folderId: "x" },
       { op: "update", id, base, body: { type: 1, organizationId: id } },

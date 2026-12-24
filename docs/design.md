@@ -351,7 +351,7 @@ takes a password or another secret. Changes apply to personal items only.
 | `refused` | This call sent nothing. The reason comes from a fixed list. `name-in-use` can reveal the name of a hidden field, never its value. |
 | `not-applied` | The change did not happen. The provider rejected it, or everything it could have changed was untouched after 60 seconds. |
 | `conflict` | Another edit came in between, or an accepted change is missing. The change may or may not be there. Read before trying again. |
-| `unknown` | No fresh read could settle it yet. Another change of the same item waits. |
+| `unknown` | No fresh read could settle it yet. Another change of the same item or folder is refused as `change-pending`. So is creating or renaming any folder while another folder's new name is open. A change call at least 60 seconds later settles it. |
 
 Repeating a call with the same arguments, including the old snapshot, reports
 the recorded result and never sends again while the journal has it. A result
