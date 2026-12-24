@@ -8,16 +8,19 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright";
 import { Miniflare, Log, LogLevel } from "miniflare";
-import { generateKeyPair, exportJWK, SignJWT } from "jose";
+import { decodeJwt, generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { accountUserId, syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { createClient, initSync } from "../packages/client/src/index.ts";
 import { output, text, service, fixture } from "./runtime.mjs";
 import { mcpFixture } from "./vaultwarden-mcp.mjs";
+import { email as serverEmail, seed, start } from "./vaultwarden.mjs";
+import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
 import { rawFixture } from "./fixtures.mjs";
 import { owner } from "../workers/mcp/enroll.mjs";
 import { serve } from "../workers/mcp/server.mjs";
+import { newTicket } from "../workers/ticket.mjs";
 
 initSync({ module: new WebAssembly.Module(readFileSync(".build/credential_client_bg.wasm")) });
 const host = "owner.example.test";
@@ -162,15 +165,41 @@ async function hostOf(mf, name = "HOST") {
 
 const identity = "https://identity.bitwarden.eu";
 const api = "https://api.bitwarden.eu";
-function cloud(base, upstream) {
-  const { records, forwarding } = upstream ?? {};
+// Pass each request of Sync to the offline Vaultwarden container.
+function forward(request, ops) {
+  const known = [
+    { op: "prelogin", target: "POST /identity/accounts/prelogin/password" },
+    { op: "password", target: "POST /identity/connect/token" },
+    { op: "sync", target: "GET /api/sync" },
+    { op: "read", target: "GET /api/ciphers/ID" },
+    { op: "create", target: "POST /api/ciphers" },
+    { op: "update", target: "PUT /api/ciphers/ID" },
+    { op: "trash", target: "PUT /api/ciphers/ID/delete" },
+  ];
+  return async (req) => {
+    const { origin: server, pathname, search } = new URL(req.url);
+    const route = req.method + " " + pathname.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4,12}){4}/u, "ID");
+    const { op } = known.find(({ target }) => target === route);
+    const body = await req.text();
+    assert.ok(server === vaultwardenOrigin && !search);
+    assert.ok(!body.includes(v1Password));
+    assert.ok(req.headers.get("device-type") === "9" && !req.headers.get("cookie"));
+    ops.push(op);
+    const reply = request(pathname, { method: req.method, headers: req.headers, body });
+    return new Response(reply.body, reply);
+  };
+}
+
+function cloud(base, { records, forwarding, vaultwarden }) {
   const ops = [];
   const events = [];
   const raw = rawFixture(records ? "uri-totp" : "v2");
   let device;
   let changed = false;
+  const passOn = vaultwarden && forward(vaultwarden, ops);
   const provider = async (req) => {
     try {
+      if (passOn) return await passOn(req);
       const body = await req.text();
       assert.ok(!body.includes(v1Password));
       assert.ok(req.headers.get("device-type") === "9" && !req.headers.get("cookie"));
@@ -249,9 +278,21 @@ function cloud(base, upstream) {
         }),
       ),
       output("vault", { PROTECTION_KEY: protectedKey() }),
-      output("sync", { PROTECTION_KEY: protectedKey() }, "recludat-sync", runtime(provider)),
+      output(
+        "sync",
+        {
+          PROTECTION_KEY: protectedKey(),
+          ...(vaultwarden ? { VAULTWARDEN_ORIGIN: text(vaultwardenOrigin) } : {}),
+        },
+        "recludat-sync",
+        runtime(provider),
+      ),
       fixture("tester", relayHost, {
         GUEST: service("recludat-sync", "Enrollment"),
+        OWNER: {
+          ...service("recludat-sync", "Enrollment"),
+          props: { consumer: "recludat-owner", scope: "enroll-v1" },
+        },
         SNOOP: service("recludat-vault", "Enrollment"),
         SOURCE: service("recludat-sync", "Refresh"),
         PATEAT: service("recludat-vault", "Pateat"),
@@ -317,7 +358,8 @@ async function scanThrough(binding, session) {
   return { catalog, revision };
 }
 
-async function withOwner(check, upstream, revision) {
+async function withOwner(check, { revision, ...upstream } = {}) {
+  const { vaultwarden } = upstream;
   // Real HTTPS exercises browser-generated Origin and Fetch Metadata.
   // The one-use test certificate never touches disk or the system trust store.
   const pem = execFileSync(
@@ -352,6 +394,7 @@ async function withOwner(check, upstream, revision) {
   await once(listener, "listening");
   const base = origin + ":" + listener.address().port;
   const { mf, events, ops, client, connect, change } = cloud(base, upstream);
+  const email = vaultwarden ? serverEmail : v1Email;
   const history = [];
   let saved;
   const submit = (message) =>
@@ -383,7 +426,7 @@ async function withOwner(check, upstream, revision) {
         );
         let raw = "";
         for await (const chunk of req) raw += chunk;
-        assert.ok(!raw.includes(v1Password) && !raw.includes(v1Email));
+        assert.ok(!raw.includes(v1Password) && !raw.includes(email));
         assert.ok(!/masterPasswordHash|deviceIdentifier|accessToken|userKey|twoFactor/u.test(raw));
         const message = JSON.parse(raw);
         action = message.op;
@@ -447,17 +490,36 @@ async function withOwner(check, upstream, revision) {
     };
     await page.goto(base + "/enroll");
     await checkUi("#setup");
-    await page.selectOption("#server", "cloud-eu");
-    await page.fill("#email", v1Email);
+    // Nobody can enroll another server, even past the page.
+    const { revision: seen, ...before } = await (await submit({ op: "state" })).json();
+    assert.deepEqual(before, {
+      state: "empty",
+      vaultwarden: vaultwarden ? vaultwardenOrigin : null,
+    });
+    const { id: unused } = await tester.OWNER.status();
+    const refuse = async (server) => {
+      assert.equal((await submit({ op: "start", revision: seen, server })).status, 409);
+      // Sync refuses it as well, without the check in MCP.
+      assert.equal(await tester.OWNER.begin(unused, newTicket(server)), null);
+    };
+    await refuse("https://other.example.test");
+    if (!vaultwarden) await refuse(vaultwardenOrigin);
+    await page.selectOption("#server", vaultwarden ? vaultwardenOrigin : "cloud-eu");
+    await page.fill("#email", email);
     await page.fill("#password", v1Password);
     await page.check("#consent");
     await page.click("#enroll");
-    await checkUi("#challenge");
-    await page.fill("#code", "123456");
-    await page.click("#verify");
+    if (!vaultwarden) {
+      await checkUi("#challenge");
+      await page.fill("#code", "123456");
+      await page.click("#verify");
+    }
     await checkUi("#connected");
     assert.deepEqual(events, []);
-    assert.deepEqual(ops, ["prelogin", "password", "password", "sync", "sync"]);
+    const signIn = vaultwarden
+      ? ["prelogin", "password", "sync", "sync"]
+      : ["prelogin", "password", "password", "sync", "sync"];
+    assert.deepEqual(ops, signIn);
     assert.ok(history.every(([, status]) => status === 200));
     assert.ok(saved);
     assert.equal((await submit(saved)).status, 409);
@@ -495,7 +557,7 @@ async function withOwner(check, upstream, revision) {
       action: { op: "catalog", offset: 0 },
     });
     assert.equal(await tester.PATEAT.exchange(catalog), null);
-    assert.deepEqual(ops, ["prelogin", "password", "password", "sync", "sync"]);
+    assert.deepEqual(ops, signIn);
     await check({ client, ops, search, change, tester, mf });
     await page.click("#revoke");
     await page.click("#confirm");
@@ -613,6 +675,68 @@ test("Only the browser host's binding serves a managed launch", () =>
 for (const revision of ["2025-11-25", "2026-07-28"]) {
   test(`MCP ${revision} observes edits in isolated Vaultwarden through the packaged Workers`, async (t) => {
     const { check, upstream } = await mcpFixture(t);
-    await withOwner(check, upstream, revision);
+    await withOwner(check, { ...upstream, revision });
+  });
+}
+
+for (const accountVersion of ["v1", "v2"]) {
+  test(`The owner connects a ${accountVersion.toUpperCase()} account on the deployment's Vaultwarden server`, async (t) => {
+    const { send, request, stop } = start(vaultwardenOrigin);
+    t.after(stop);
+    const { token, input, created } = await seed(send, accountVersion);
+    const { id } = created;
+    const userId = decodeJwt(token.access_token).sub;
+    await withOwner(
+      async ({ client, ops, search, mf }) => {
+        const tool = async (name, args) => {
+          const result = await client.callTool({ name, arguments: args });
+          assert.ok(!result.isError);
+          return JSON.parse(result.content[0].text);
+        };
+        const first = await tool("search_items", {});
+        assert.deepEqual(
+          first.items.map((item) => [item.id, item.hasTotp]),
+          [[id, true]],
+        );
+        const { item } = await tool("get_item", { id, snapshot: first.snapshot, totp: true });
+        assert.ok(/^[0-9]{6}$/u.test(item.totp.value));
+        // Pateat in the managed browser learns which server the items are from.
+        const browserHost = await hostOf(mf);
+        const { server, ...pinned } = await browserHost.session();
+        assert.equal(server, vaultwardenOrigin);
+        assert.equal(pinned.userId, userId);
+        const session = { launchId: crypto.randomUUID(), ...pinned };
+        const { catalog } = await scanThrough(browserHost, session);
+        assert.deepEqual(
+          catalog.items.map((entry) => entry.id),
+          [id],
+        );
+        // An edit on the server shows on the next read.
+        const edit = { ...input, favorite: true, lastKnownRevisionDate: created.revisionDate };
+        send("/api/ciphers/" + id, edit, token.access_token, "PUT");
+        assert.equal((await search({ snapshot: first.snapshot })).isError, true);
+        assert.ok((await tool("search_items", {})).items[0].favorite);
+        assert.ok(ops.slice(4).every((op) => op === "sync"));
+        // Changes use the same pinned server and the owner's own session.
+        let { snapshot } = await tool("search_items", {});
+        const change = async (name, args, ...sent) => {
+          const count = ops.length;
+          const result = await tool(name, { ...args, snapshot });
+          assert.equal(result.status, "done", name + " " + result.reason);
+          assert.deepEqual(ops.slice(count), ["sync", ...sent, "sync"]);
+          ({ snapshot } = result);
+          return result;
+        };
+        const visible = { id, name: "Region", value: "Example region" };
+        await change("add_field", visible, "read", "update");
+        const { item: extended } = await tool("get_item", { id, snapshot });
+        assert.equal(extended.fields.at(-1).value, "Example region");
+        const made = await change("create_login", { name: "Example shop" }, "create");
+        const { item: login } = await tool("get_item", { id: made.id, snapshot });
+        assert.equal(login.name, "Example shop");
+        await change("trash_item", { id: made.id }, "read", "trash");
+      },
+      { vaultwarden: request },
+    );
   });
 }

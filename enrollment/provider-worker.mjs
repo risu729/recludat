@@ -8,7 +8,7 @@ import { derivePasswordAuthentication } from "../packages/provider/src/auth-cryp
 import { bitwardenEmail } from "../packages/provider/src/email.ts";
 import { createLocalCryptoSession } from "../packages/provider/src/local-crypto.ts";
 import { createBitwardenTransport } from "../packages/provider/src/transport.ts";
-import { check, exact } from "../workers/wire.mjs";
+import { check, exact, serverEnvironment } from "../workers/wire.mjs";
 import {
   checkSize,
   enrollmentFetch,
@@ -200,24 +200,15 @@ async function enroll({ input, vaultwardenOrigin, hosted }) {
   const keys = ["module", "connectionId", "server", "email", "password"];
   if (Object.hasOwn(input, "userId")) keys.push("userId");
   exact(input, keys);
-  check(
-    module instanceof WebAssembly.Module &&
-      ["cloud-us", "cloud-eu", "vaultwarden"].includes(server),
-  );
+  check(module instanceof WebAssembly.Module);
   check(typeof password === "string" && password.length > 0 && password.isWellFormed());
   check(userId === undefined || v.is(uuid, userId));
   check(v.is(bitwardenEmail, input.email));
   const web = location.protocol === "https:";
-  if (hosted) check(web && !vaultwardenOrigin && server !== "vaultwarden");
-  else if (web) check(location.origin === vaultwardenOrigin && server === "vaultwarden");
+  if (hosted) check(web);
+  else if (web) check(location.origin === vaultwardenOrigin && server === vaultwardenOrigin);
   const profile = providerProfile(
-    {
-      connectionId,
-      environment:
-        server === "vaultwarden"
-          ? { kind: "self-hosted", baseUrl: vaultwardenOrigin }
-          : { kind: "cloud", region: server === "cloud-eu" ? "eu" : "us" },
-    },
+    { connectionId, environment: serverEnvironment(server) },
     vaultwardenOrigin,
   );
   const binding = {

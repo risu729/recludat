@@ -11,10 +11,7 @@ export async function enrollProvider(input, options = {}) {
   try {
     const { challenge, relay, vaultwardenOrigin } = options;
     const hosted = relay !== undefined;
-    if (hosted) {
-      check(typeof relay === "function" && vaultwardenOrigin === undefined);
-      check(location.protocol === "https:" && ["cloud-us", "cloud-eu"].includes(input.server));
-    }
+    if (hosted) check(typeof relay === "function" && location.protocol === "https:");
     check(
       typeof Window === "function" &&
         globalThis instanceof Window &&

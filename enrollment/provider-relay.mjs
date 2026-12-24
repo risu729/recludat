@@ -5,15 +5,15 @@
 import * as v from "valibot";
 import { tokenClaims, uuid } from "../packages/provider/src/account-response.ts";
 import { bitwardenEmail } from "../packages/provider/src/email.ts";
-import { bitwardenEndpoints } from "../packages/provider/src/environment.ts";
 import { createBitwardenTransport } from "../packages/provider/src/transport.ts";
-import { check, identifier } from "../workers/wire.mjs";
+import { check, identifier, serverEnvironment } from "../workers/wire.mjs";
 import {
   PROVIDER_REQUEST_LIMIT,
   PROVIDER_RESPONSE_LIMIT,
   checkSize,
   enrollmentFetch,
 } from "./provider-protocol.mjs";
+import { checkIssuer, providerProfile } from "./provider-session.mjs";
 
 export { PROVIDER_REQUEST_LIMIT, PROVIDER_RESPONSE_LIMIT };
 
@@ -62,11 +62,12 @@ export function admitRelayRequest(input) {
   }
 }
 
-function checkCloudToken(accessToken, issuer, email, userId, deviceIdentifier) {
+function checkToken(accessToken, profile, email, userId, deviceIdentifier) {
   // Correlation with the pinned grant only. A decoded JWT confers no
   // authority to call this relay. The provider verifies it on GET /sync.
   const claims = tokenClaims(accessToken, Math.floor(Date.now() / 1000));
-  check(claims.iss === issuer && [claims.aud].flat().includes("api") && claims.client_id === "web");
+  checkIssuer(claims, profile);
+  check(claims.client_id === "web");
   check(v.is(bitwardenEmail, claims.email) && v.is(uuid, claims.sub));
   if (email !== undefined) check(claims.email.toLowerCase() === email);
   if (userId !== undefined) check(claims.sub.toLowerCase() === userId);
@@ -83,15 +84,14 @@ export async function relayProvider(input, options) {
       fetch = globalThis.fetch.bind(globalThis),
       email,
       userId,
+      vaultwardenOrigin,
     } = options;
     identifier(connectionId);
-    check(server === "cloud-us" || server === "cloud-eu");
     const request = admitRelayRequest(input);
-    const profile = {
-      connectionId,
-      environment: { kind: "cloud", region: server === "cloud-eu" ? "eu" : "us" },
-    };
-    const { identityUrl } = bitwardenEndpoints(profile);
+    const profile = providerProfile(
+      { connectionId, environment: serverEnvironment(server) },
+      vaultwardenOrigin,
+    );
     const limit = request.op === "sync" ? PROVIDER_RESPONSE_LIMIT : 256 * 1024;
     const transport = createBitwardenTransport(profile, {
       fetch: enrollmentFetch(profile, "web", fetch, true),
@@ -124,16 +124,16 @@ export async function relayProvider(input, options) {
         signal,
       );
       if (result.ok && result.data.kind === "authenticated") {
-        checkCloudToken(
+        checkToken(
           result.data.tokens.accessToken,
-          identityUrl,
+          profile,
           request.email,
           userId,
           deviceIdentifier,
         );
       }
     } else {
-      checkCloudToken(request.accessToken, identityUrl, email, userId);
+      checkToken(request.accessToken, profile, email, userId);
       result = await transport.data.sync(
         { connectionId, accessToken: request.accessToken },
         signal,
