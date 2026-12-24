@@ -249,6 +249,10 @@ of completeness. The client could see the secure note, cardholder and
 expiry, document numbers and public passkey labels. Sensitive values
 placed in visible fields can still be returned.
 
+Since 2026-12-24 the card record holds an ordinary synthetic number instead
+of a marker. The test expects its first six and last four digits in the
+results and rejects the middle ones.
+
 Follow the [build and test instructions](../../README.md#build-and-test) with a
 local Docker daemon. Initial setup may need network access to fetch packages,
 the pinned Pateat reference and the Docker image. The Vaultwarden container

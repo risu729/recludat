@@ -182,7 +182,7 @@ test("Only safe links, public card details, identity numbers and secure notes ar
         expMonth: encode("02"),
         expYear: encode("2032"),
         brand: encode("Example"),
-        number: encode("Card sentinel"),
+        number: encode("4111 1122-3344 1234"),
         code: encode("Security sentinel"),
       },
       fields: [100, 300, 301, 302, 303, 304, 305, 412].map(linked),
@@ -217,6 +217,8 @@ test("Only safe links, public card details, identity numbers and secure notes ar
       expYear: "2032",
       brand: "Example",
     });
+    assert.deepEqual(c.cardNumber, { first6: "411111", last4: "1234" });
+    assert.deepEqual([n.cardNumber, i.cardNumber], [null, null]);
     assert.deepEqual(
       c.fields.map((f) => f.linkedId),
       [300, 301, 302, 304],
@@ -233,7 +235,58 @@ test("Only safe links, public card details, identity numbers and secure notes ar
       i.fields.map((f) => f.value),
       ["ID-1", "ID-2", "ID-3", "Dr Test Person"],
     );
-    exclude(details, ["Ignored alias", "Card sentinel", "Security sentinel"]);
+    exclude(details, ["Ignored alias", "112233", "4111 ", "Security sentinel"]);
+  }));
+
+test("Vault releases at most six leading and four trailing digits of a whole card number", () =>
+  compare("v1", async ({ prepared, enrollment }) => {
+    const digits = "4123456789012345678";
+    const cut = (length) => digits.slice(0, length);
+    const cases = [
+      [cut(19), { first6: "412345", last4: "5678" }],
+      [cut(16), { first6: "412345", last4: "2345" }],
+      [cut(15), { first6: "412345", last4: "1234" }],
+      [cut(14), { first6: "412345", last4: "0123" }],
+      [" 4123 4567-8901 23 ", { first6: "412345", last4: "0123" }],
+      [cut(13), { first6: null, last4: "9012" }],
+      [cut(12), { first6: null, last4: "8901" }],
+      [cut(11), null],
+      [digits + "9", null],
+      ["2345", null],
+      ["**** **** **** 2345", null],
+      ["4123x56789012345", null],
+      ["４１２３４５６７８９０１２３４５", null],
+      ["", null],
+      [null, null],
+    ];
+    const data = repeatCipher(prepared, cases.length);
+    const expected = new Map();
+    for (const [index, [number, parts]] of cases.entries()) {
+      const row = data.ciphers[index];
+      expected.set(row.id, parts);
+      Object.assign(row, {
+        type: 3,
+        login: null,
+        fields: null,
+        card: {
+          cardholderName: null,
+          expMonth: null,
+          expYear: null,
+          brand: null,
+          number: number === null ? null : seal(enrollment, number),
+          code: null,
+        },
+      });
+    }
+    const api = await service(data, enrollment);
+    const { items } = await readTool("search_items", { kind: "card" }, api, clock);
+    assert.equal(items.length, cases.length);
+    for (const row of items) assert.deepEqual(row.cardNumber, expected.get(row.id));
+    for (const { id } of [data.ciphers[1], data.ciphers[5], data.ciphers[7]]) {
+      const { item } = await readTool("get_item", { id }, api, clock);
+      assert.deepEqual(item.cardNumber, expected.get(id));
+      exclude(item, ["456789", "4567890"]);
+    }
   }));
 
 test("Only public passkey labels reach management", () =>

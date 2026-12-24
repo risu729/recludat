@@ -77,7 +77,7 @@ a URL to fetch, an identity selector, a provider token or a password.
 
 | Tool | Request and result |
 | --- | --- |
-| `search_items` | Browse active items or filter by state, kind, folder, favorite status and query. A null folder selects unfiled items. Return a summary, username and hosts. |
+| `search_items` | Browse active items or filter by state, kind, folder, favorite status and query. A null folder selects unfiled items. Return a summary, username, hosts and the [card number parts](#card-numbers). |
 | `get_item` | Select one ID. Include the search snapshot to detect a change. Request `totp: true` only when the owner explicitly wants a current numeric code. |
 | `list_folders` | List personal folders, including empty ones. |
 
@@ -111,11 +111,37 @@ Do not infer a unique item from an incomplete listing.
 | Login | Username and eligible URI strings, including their query and fragment. Strip user information from URL authorities. Omit OTP URIs. |
 | Notes | Ordinary notes and secure-note content. The supported schema has no independent hidden flag for the notes property. |
 | Custom fields | Visible text and Boolean values, and links resolved from the allowed fields of this same item. Never copy a stored linked value. Exclude hidden values, secret targets and recognized seed fields. |
-| Card | Cardholder, brand, expiry month and year. Withhold the card number and security code. |
+| Card | Cardholder, brand, expiry month and year, and the [card number parts](#card-numbers). Withhold the rest of the number and the security code. |
 | Identity | All supported identity properties, including document numbers. |
 | Passkeys | Relying party, user display information and creation date. No private key, signing capability or reusable assertion. |
 | One-time code | Current eligible numeric TOTP on explicit request, validity boundary and period. No seed, setup URI, future codes or caller-supplied clock. Archived and trashed items are ineligible. Respect organization and collection limitations. |
 | Other types | SSH keys and newer unsupported item types contribute only to the count. Passwords, history, raw attachments, private keys and unrecognized properties are excluded. |
+
+### Card numbers
+
+The owner asked on 2026-12-24 to read the last four digits, which tell cards
+apart, and as many leading digits as identify only the type of card.
+`search_items` and `get_item` return them for a card, for example
+`"cardNumber": { "first6": "411111", "last4": "1111" }`.
+
+| Digits in the stored number | `first6` | `last4` | Withheld |
+| --- | --- | --- | --- |
+| 14 to 19 | First six | Last four | 4 to 9 digits |
+| 12 or 13 | `null` | Last four | 8 or 9 digits |
+
+`cardNumber` is `null` for other items, a missing number, any other length and
+text other than digits, spaces and hyphens. Six leading digits are enough to
+identify the network and often identify the issuer as well. Issuer prefixes
+can have eight, but the extra two only narrow down the issuer. The first six
+and last four are also the baseline of the payment card industry's
+[truncation formats](https://www.pcisecuritystandards.org/faqs/1091/).
+
+Vault cuts the number, so the middle digits never reach the MCP Worker. A
+query does not match these digits, and a custom field linked to the number
+stays absent. Digits that a person typed after the number, such as a security
+code, can end up in `last4` while the total stays within 19 digits.
+
+### Untrusted values
 
 Visible values are untrusted data. A person can paste a credential into
 notes, a name, a query or any other readable field. No content filter can

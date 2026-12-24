@@ -271,10 +271,11 @@ publishes both packages at one semantic version through GitHub OIDC.
 The [management contract](management.md#tool-contract) implements three read
 tools and eight changes. The MCP Worker owns policy. Each binding serves one
 purpose, and the read binding cannot change anything. No client can select raw
-passwords, hidden values, secret links, history, TOTP seeds, card numbers,
-security codes or private keys. Notes, URL queries, identity documents and
-other ordinary values can contain sensitive data. Never search a secret as
-a yes/no oracle.
+passwords, hidden values, secret links, history, TOTP seeds, full card numbers,
+security codes or private keys. Cards show only the
+[first six and last four digits](management.md#card-numbers). Notes, URL
+queries, identity documents and other ordinary values can contain sensitive
+data. Never search a secret as a yes/no oracle.
 
 ### Changes to personal items
 

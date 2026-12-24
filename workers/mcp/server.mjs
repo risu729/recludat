@@ -7,9 +7,9 @@ import { inputs, readTool } from "./read.mjs";
 
 const descriptions = {
   search_items:
-    "Search names, usernames and HTTP(S) hostnames. By default match query as one literal substring or omit it to browse. With queryMode allTerms supply a nonblank query. Every whitespace-separated term must match one of those fields on the same item. Set favorite to true for favorites or false for other items. Use folderId null for unfiled items. State defaults to active and also accepts archived, trash or all. Continue even on an empty page if nextOffset is set, repeating filters and passing offset and snapshot. Each page scans up to 64 records.",
+    "Search names, usernames and HTTP(S) hostnames. By default match query as one literal substring or omit it to browse. With queryMode allTerms supply a nonblank query. Every whitespace-separated term must match one of those fields on the same item. Set favorite to true for favorites or false for other items. Use folderId null for unfiled items. State defaults to active and also accepts archived, trash or all. Continue even on an empty page if nextOffset is set, repeating filters and passing offset and snapshot. Each page scans up to 64 records. For a card, cardNumber gives the first six and last four digits to tell cards apart. The query does not match them.",
   get_item:
-    "Get one item's visible fields by id, optionally pinned to the snapshot from search_items. Notes, URL queries and identity details may be sensitive. Pass totp:true only for an explicit request for the current numeric code. No saved password, hidden value, card number, security code, history, seed or private key.",
+    "Get one item's visible fields by id, optionally pinned to the snapshot from search_items. Notes, URL queries and identity details may be sensitive. Pass totp:true only for an explicit request for the current numeric code. For a card, cardNumber gives only the first six and last four digits. A shorter number has a null first6. cardNumber is null if the number is missing or is not 12 to 19 digits. No saved password, hidden value, full card number, security code, history, seed or private key.",
   list_folders:
     "List personal folders, including empty ones. Pass the previous nextOffset as offset together with its snapshot for another page.",
 };
