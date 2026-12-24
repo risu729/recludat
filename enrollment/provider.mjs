@@ -9,7 +9,7 @@ export async function enrollProvider(input, options = {}) {
   let signal;
   let abort;
   try {
-    const { challenge, relay, vaultwardenOrigin } = options;
+    const { challenge, relay } = options;
     const hosted = relay !== undefined;
     if (hosted) check(typeof relay === "function" && location.protocol === "https:");
     check(
@@ -19,7 +19,7 @@ export async function enrollProvider(input, options = {}) {
         window.top === window &&
         (location.protocol === "chrome-extension:" ||
           (location.protocol === "https:" &&
-            (hosted || location.origin === vaultwardenOrigin) &&
+            (hosted || input.server === location.origin) &&
             !navigator.serviceWorker?.controller)),
     );
     signal = options.signal;
@@ -67,7 +67,7 @@ export async function enrollProvider(input, options = {}) {
         }
       };
       // The trusted host supplies the pin separately from all form data.
-      worker.postMessage({ input, vaultwardenOrigin, hosted });
+      worker.postMessage({ input, hosted });
     });
   } catch {
     throw new Error("unavailable");

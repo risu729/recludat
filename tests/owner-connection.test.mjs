@@ -20,7 +20,6 @@ import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
 import { rawFixture } from "./fixtures.mjs";
 import { owner } from "../workers/mcp/enroll.mjs";
 import { serve } from "../workers/mcp/server.mjs";
-import { newTicket } from "../workers/ticket.mjs";
 
 initSync({ module: new WebAssembly.Module(readFileSync(".build/credential_client_bg.wasm")) });
 const host = "owner.example.test";
@@ -175,6 +174,11 @@ function forward(request, ops) {
     const { origin: server, pathname, search } = new URL(req.url);
     const { op } = known.find(({ target }) => target === req.method + " " + pathname);
     const body = await req.text();
+    if (server === "https://other.example.test") {
+      ops.push(op + " elsewhere");
+      assert.deepEqual(JSON.parse(body), { email: serverEmail });
+      return new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } });
+    }
     assert.ok(server === vaultwardenOrigin && !search);
     assert.ok(!body.includes(v1Password));
     assert.ok(req.headers.get("device-type") === "9" && !req.headers.get("cookie"));
@@ -267,15 +271,7 @@ function cloud(base, records, vaultwarden) {
         }),
       ),
       output("vault", { PROTECTION_KEY: protectedKey() }),
-      output(
-        "sync",
-        {
-          PROTECTION_KEY: protectedKey(),
-          ...(vaultwarden ? { VAULTWARDEN_ORIGIN: text(vaultwardenOrigin) } : {}),
-        },
-        "recludat-sync",
-        runtime(provider),
-      ),
+      output("sync", { PROTECTION_KEY: protectedKey() }, "recludat-sync", runtime(provider)),
       fixture("tester", relayHost, {
         GUEST: service("recludat-sync", "Enrollment"),
         OWNER: {
@@ -469,25 +465,49 @@ async function withOwner(check, { records, revision, vaultwarden } = {}) {
     };
     await page.goto(base + "/enroll");
     await checkUi("#setup");
-    // Nobody can enroll another server, even past the page.
-    const { revision: seen, ...before } = await (await submit({ op: "state" })).json();
-    assert.deepEqual(before, {
-      state: "empty",
-      vaultwarden: vaultwarden ? vaultwardenOrigin : null,
-    });
+    const ownerState = async () => await (await submit({ op: "state" })).json();
+    const { revision: seen, ...before } = await ownerState();
+    assert.deepEqual(before, { state: "empty", server: null });
+    // Only the exact origin of a server is accepted, even past the page.
     const { id: unused } = await tester.OWNER.status();
-    const refuse = async (server) => {
+    for (const server of [
+      "http://vaultwarden.example.test",
+      vaultwardenOrigin + "/",
+      vaultwardenOrigin + "/path",
+    ]) {
       assert.equal((await submit({ op: "start", revision: seen, server })).status, 409);
       // Sync refuses it as well, without the check in MCP.
-      assert.equal(await tester.OWNER.begin(unused, newTicket(server)), null);
+      const ticket = { id: crypto.randomUUID(), expiresAt: Date.now() + 60_000, server };
+      assert.equal(await tester.OWNER.begin(unused, ticket), null);
+    }
+    const fillIn = async () => {
+      await page.fill("#email", email);
+      await page.fill("#password", v1Password);
+      await page.check("#consent");
+      await page.click("#enroll");
     };
-    await refuse("https://other.example.test");
-    if (!vaultwarden) await refuse(vaultwardenOrigin);
-    await page.selectOption("#server", vaultwarden ? vaultwardenOrigin : "cloud-eu");
-    await page.fill("#email", email);
-    await page.fill("#password", v1Password);
-    await page.check("#consent");
-    await page.click("#enroll");
+    if (vaultwarden) {
+      await page.selectOption("#server", "vaultwarden");
+      // A mistyped address gets the email only. The page then starts over
+      // without a revocation and keeps the address for a correction.
+      await page.fill("#address", "https://other.example.test");
+      await fillIn();
+      await checkUi("#error");
+      await checkUi("#setup");
+      assert.match(await page.innerText("#error"), /No usable answer from other\.example\.test/u);
+      assert.equal(await page.inputValue("#address"), "https://other.example.test");
+      assert.deepEqual(ops, ["prelogin elsewhere"]);
+      assert.deepEqual(history.splice(0), [
+        ["state", 200],
+        ["start", 200],
+        ["relay", 409],
+        ["revoke", 200],
+        ["state", 200],
+      ]);
+      ops.length = 0;
+      await page.fill("#address", vaultwardenOrigin + "/");
+    } else await page.selectOption("#server", "cloud-eu");
+    await fillIn();
     if (!vaultwarden) {
       await checkUi("#challenge");
       await page.fill("#code", "123456");
@@ -502,6 +522,8 @@ async function withOwner(check, { records, revision, vaultwarden } = {}) {
     assert.ok(history.every(([, status]) => status === 200));
     assert.ok(saved);
     assert.equal((await submit(saved)).status, 409);
+    const { state, server } = await ownerState();
+    assert.deepEqual([state, server], ["active", vaultwarden ? vaultwardenOrigin : "cloud-eu"]);
     // Read only structure/booleans from the synthetic SQLite rows. Evict
     // both isolates so the next read must reopen independent protected state.
     async function restart(empty = false) {
@@ -645,7 +667,7 @@ for (const revision of ["2025-11-25", "2026-07-28"]) {
 }
 
 for (const accountVersion of ["v1", "v2"]) {
-  test(`The owner connects a ${accountVersion.toUpperCase()} account on the deployment's Vaultwarden server`, async (t) => {
+  test(`The owner connects a ${accountVersion.toUpperCase()} account on a Vaultwarden server of the owner's choice`, async (t) => {
     const { send, request, stop } = start(vaultwardenOrigin);
     t.after(stop);
     const { token, input, created } = await seed(send, accountVersion);

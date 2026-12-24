@@ -11,7 +11,7 @@ import {
   normalizeBitwardenProfile,
 } from "../packages/provider/src/environment.ts";
 import { kdfSchema } from "../packages/provider/src/local-crypto-admission.ts";
-import { check, identifier } from "../workers/wire.mjs";
+import { check, identifier, serverEnvironment } from "../workers/wire.mjs";
 import { orderPrepared } from "./provider-order.mjs";
 
 const token = v.pipe(v.string(), v.maxLength(16384), v.regex(/^[A-Za-z0-9._~+/-]+=*$/u));
@@ -30,19 +30,13 @@ const sessionSchema = v.strictObject({
   kdf: kdfSchema,
 });
 
-// The deployment can supply one canonical HTTPS origin for Vaultwarden.
-// Neither enrollment input nor a persisted session can change that pin.
-// Bitwarden's cloud needs none and stays available beside it.
-export function providerProfile(input, vaultwardenOrigin) {
+// The normalizer also accepts loopback HTTP and a trailing slash for Pateat.
+// Here a Vaultwarden server has only the exact form that the ticket holds.
+export function providerProfile(input) {
   const result = normalizeBitwardenProfile(input);
   check(result.ok);
-  const { environment } = result.data;
-  if (environment.kind === "self-hosted")
-    check(
-      environment.baseUrl.startsWith("https://") &&
-        environment.baseUrl === vaultwardenOrigin &&
-        input.environment.baseUrl === vaultwardenOrigin,
-    );
+  if (result.data.environment.kind === "self-hosted")
+    check(serverEnvironment(input.environment.baseUrl).kind === "self-hosted");
   identifier(result.data.connectionId);
   return result.data;
 }
@@ -88,12 +82,12 @@ export function sessionTokens(tokens, binding, receivedAt) {
 
 // Expired access tokens can still identify the session due for renewal.
 // No caller can supply hostnames or a second, unrelated account binding.
-export function admitProviderSession(input, options = {}) {
+export function admitProviderSession(input) {
   try {
     const checked = v.safeParse(sessionSchema, structuredClone(input));
     check(checked.success);
     const session = checked.output;
-    session.profile = providerProfile(session.profile, options.vaultwardenOrigin);
+    session.profile = providerProfile(session.profile);
     check(session.email === session.email.toLowerCase());
     check(session.expiresAt <= expiry(session.accessToken, session));
     return session;

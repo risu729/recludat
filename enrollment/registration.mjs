@@ -37,14 +37,13 @@ export async function registrationState() {
   const current = ++version;
   observed = undefined;
   const result = await call({ op: "state" });
-  exact(result, ["state", "revision", "vaultwarden"]);
+  exact(result, ["state", "revision", "server"]);
   check(["empty", "active", "incomplete"].includes(result.state));
   check(typeof result.revision === "string" && /^[0-9a-f]{64}$/u.test(result.revision));
-  if (result.vaultwarden !== null)
-    check(serverEnvironment(result.vaultwarden).kind === "self-hosted");
+  if (result.server !== null) serverEnvironment(result.server);
   check(current === version);
   observed = result;
-  return { state: result.state, vaultwarden: result.vaultwarden };
+  return { state: result.state, server: result.server };
 }
 export async function revoke() {
   check(observed && observed.state !== "empty");
@@ -55,18 +54,19 @@ export async function revoke() {
   return result.ok === true;
 }
 
+// Rejects with "unreachable" if the server gave no usable first answer.
 export async function register(input, { signal, challenge, onCommit }) {
+  let pending;
+  let reason = "unavailable";
   try {
     trusted();
     check(observed?.state === "empty" && !signal.aborted);
-    const { revision, vaultwarden } = observed;
+    const { revision } = observed;
     const current = ++version;
     observed = undefined;
     exact(input, ["email", "password", "server"]);
     const { server } = input;
-    // Sync offers at most one Vaultwarden server and never one typed here.
-    const vaultwardenOrigin = vaultwarden ?? undefined;
-    check(serverEnvironment(server).kind === "cloud" || server === vaultwardenOrigin);
+    serverEnvironment(server);
     const response = await fetch("/enroll/provider.wasm", {
       cache: "no-store",
       mode: "same-origin",
@@ -78,7 +78,9 @@ export async function register(input, { signal, challenge, onCommit }) {
     check(response.status === 200);
     const module = await WebAssembly.compileStreaming(response);
     check(current === version && !signal.aborted);
-    const { ticket, syncKey, vaultKey } = await call({ op: "start", server, revision }, signal);
+    const started = await call({ op: "start", server, revision }, signal);
+    const { ticket, syncKey, vaultKey } = started;
+    ({ pending } = started);
     const { id } = ticket;
     live(ticket, id);
     check(ticket.server === server && syncKey.x !== vaultKey.x);
@@ -90,12 +92,15 @@ export async function register(input, { signal, challenge, onCommit }) {
         replyKey,
         request,
       });
+      if (index === 0) reason = "unreachable";
       const { packet } = await call({ op: "relay", id, index, payload }, abort);
-      return await unsealResponse(privateKey, binding(ticket, "response-" + index), packet);
+      const reply = await unsealResponse(privateKey, binding(ticket, "response-" + index), packet);
+      reason = "unavailable";
+      return reply;
     }
     const { enrollment, session, prepared } = await enrollProvider(
       { module, connectionId, server, email: input.email, password: input.password },
-      { challenge, signal, relay, vaultwardenOrigin },
+      { challenge, signal, relay },
     );
     input.password = "";
     const digest = await fingerprint(JSON.stringify(prepared));
@@ -107,6 +112,7 @@ export async function register(input, { signal, challenge, onCommit }) {
     live(ticket, id);
     check(current === version && !signal.aborted);
     onCommit?.();
+    pending = undefined;
     const result = await call({ op: "finish", id, sync, vault }, signal);
     return (
       current === version &&
@@ -115,7 +121,10 @@ export async function register(input, { signal, challenge, onCommit }) {
       result.revision === observed.revision
     );
   } catch {
-    throw new Error("unavailable");
+    // Nothing is stored before the commit. Clear this attempt, so that the
+    // owner can correct an entry. Otherwise it stays until it expires.
+    if (pending) await call({ op: "revoke", revision: pending }).catch(() => {});
+    throw new Error(reason);
   } finally {
     input.password = "";
   }

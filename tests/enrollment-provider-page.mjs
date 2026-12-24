@@ -19,7 +19,7 @@ async function relay(request, signal) {
   return response.json();
 }
 
-globalThis.providerProbe = async (input, answers, cancel, vaultwardenOrigin, host) => {
+globalThis.providerProbe = async (input, answers, cancel, host) => {
   const challenges = [];
   const controller = new AbortController();
   if (cancel === "before") controller.abort();
@@ -27,7 +27,6 @@ globalThis.providerProbe = async (input, answers, cancel, vaultwardenOrigin, hos
     const result = await enrollProvider(
       { ...input, module },
       {
-        vaultwardenOrigin,
         ...(host ? { relay } : {}),
         signal: controller.signal,
         challenge(prompt) {

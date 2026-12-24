@@ -16,7 +16,7 @@ export function identifier(value) {
   check(typeof value === "string" && /^[a-zA-Z0-9._:-]{1,128}$/u.test(value));
 }
 // The provider's server is a region of Bitwarden's cloud or the exact HTTPS
-// origin of a Vaultwarden server. Sync's deployment decides which origin.
+// origin of the owner's Vaultwarden server. The owner page alone names it.
 export function serverEnvironment(server) {
   if (server === "cloud-us") return { kind: "cloud", region: "us" };
   if (server === "cloud-eu") return { kind: "cloud", region: "eu" };

@@ -59,9 +59,9 @@ standalone owner comparison. The
 builds, browser and encrypted durable state with a simulated provider.
 
 1. Issue a fresh four-minute challenge for the server that the owner selects: a
-   region of Bitwarden's cloud or the one
-   [Vaultwarden origin](management.md#a-vaultwarden-server) that Sync's
-   deployment names. Sync refuses any other. Bind all requests to the same
+   region of Bitwarden's cloud or the exact HTTPS origin of a
+   [Vaultwarden server](management.md#a-vaultwarden-server). The ticket holds
+   that server, and nothing changes it later. Bind all requests to the same
    connection, grant ID, role, step and expiry. Each private Worker creates its
    own P-256 recipient. Store pending private material under separate keys. The
    [protection profiles](../workers/protection.mjs) use the maintained JOSE
