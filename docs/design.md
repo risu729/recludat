@@ -109,8 +109,8 @@ builds, browser and encrypted durable state with a simulated provider.
    items and unknown key ownership. Unsupported kinds contribute only to
    a coverage count.
    The managed Pateat path requires complete admission.
-6. For management, open one requested page of at most 64 supported items
-   or a selected record. A [managed scan](#managed-pateat) can prepare
+6. For management, open at most 2,000 supported items for one search, or a
+   selected record. A [managed scan](#managed-pateat) can prepare
    all metadata pages together. Recheck both generations, the exact digest
    and revocation before returning. Never serve a cached previous snapshot
    on failure. Vault retains no decrypted items across reads. Automatic
@@ -280,6 +280,15 @@ security codes or private keys. Cards show only the
 [first six and last four digits](management.md#card-numbers). Notes, URL
 queries, identity documents and other ordinary values can contain sensitive
 data. Never search a secret as a yes/no oracle.
+
+Vault runs the search, not the MCP Worker. One request reads the account once
+and opens its items once. The WASM module first reduces each item to what an
+item read shows, and the [search](../workers/vault/search.mjs) sees only that.
+Only matching items and the values that matched leave Vault. The MCP Worker and
+Vault check the request against the [same schema](../workers/filter.mjs). In a
+local test in Node, a search of 371 synthetic logins took about 0.1 seconds and
+one of 2,000 about 0.7 seconds, without network time. The limit of 2,000 bounds
+the CPU time and memory of one call.
 
 ### Changes to personal items
 

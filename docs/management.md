@@ -123,34 +123,74 @@ password.
 
 | Tool | Request and result |
 | --- | --- |
-| `search_items` | Browse active items or filter by state, kind, folder, favorite status and query. A null folder selects unfiled items. Return a summary, username, hosts and the [card number parts](#card-numbers). |
+| `search_items` | [Search](#search) every readable value, filter by custom field, state, kind, folder and favorite status, or browse. Return a summary, username, hosts, the [card number parts](#card-numbers) and the values that matched. |
 | `get_item` | Select one ID. Include the search snapshot to detect a change. Request `totp: true` only when the owner explicitly wants a current numeric code. |
 | `list_folders` | List personal folders, including empty ones. |
 
-Omit `query` to browse. The default `queryMode` is `literal`, which matches one
-substring, including spaces, within one field. With `queryMode: "allTerms"`,
-provide a nonblank query. Every whitespace-separated term must occur in the
-same item, possibly in different fields or in any order. Both modes normalize
-text with Unicode NFKC and lowercase it before matching. Recludat searches
-only the name, username and HTTP(S) hostnames. Its scope is narrower than
-[Bitwarden search](https://bitwarden.com/help/searching-vault/). Notes, custom
-fields, full URLs and secret values do not participate.
+### Search
 
-For example,
-`{"queryMode":"allTerms","query":"travel example.test","favorite":true}` can
-match a favorite named Travel with a login at `example.test`. Set `favorite` to
-`false` to exclude favorites, or omit it to include both. Search filters apply
-only in the MCP Worker and do not change the vault read.
+One call searches the whole vault, up to 2,000 items. The owner asked for this
+on 2026-12-24, to find with few calls which services hold an old address.
+`search_items` looks at every value that `get_item` shows. Passwords, hidden
+values, links to them, authenticator keys and [card numbers](#card-numbers) do
+not take part, not even as "found" or "not found".
 
-Pages scan at most 64 **source records**. If `nextOffset` is present and
-non-null, repeat the filters and pass that offset and the same snapshot.
-An empty page can have successors. On a stale snapshot, start at the
-beginning. The snapshot is opaque and never authorizes a future read.
-Empty results and unique matches apply only to the records received from
-the provider. `unsupportedCount` reports items of unsupported types across
-the entire received snapshot. A positive count means incomplete coverage.
-The provider might omit items before sync, which these tools cannot detect.
-Do not infer a unique item from an incomplete listing.
+| Argument | Meaning |
+| --- | --- |
+| `query` | Text to find within one value, or a list of up to ten texts to find any of, such as `["京都", "Kyoto"]`. Omit it to browse. |
+| `queryMode` | `literal` looks for the whole query in one value. With `allTerms`, every term between spaces must occur in the item, possibly in different values. |
+| `fields` | Up to five conditions on custom fields. All must hold. |
+| `favorite`, `folderId`, `state`, `kind` | Filters. A null folder selects unfiled items. The default state is `active`. |
+| `limit` | Items to return, 100 by default and at most 500 |
+
+A query searches the name, username, URIs without their scheme, each line of the
+notes, names and values of custom fields, card and identity details and passkey
+labels. `matches` lists up to five values in which a term was found, unless
+the row shows them anyway:
+
+```json
+{ "in": "field", "name": "住所", "value": "京都市" }
+```
+
+A condition in `fields` compares the whole name of a field and any part of its
+value. `name` and `value` can also be lists. Each row then has the fields found.
+
+| Condition | Items |
+| --- | --- |
+| `{"name": "住所"}` | With the field |
+| `{"name": "住所", "value": "京都"}` | With 京都 in that field, so 京都市 and 東京都 too |
+| `{"name": "住所", "match": "missing"}` | Without the field |
+| `{"name": "住所", "match": "any"}` | All, with the field where there is one |
+
+The owner chose to match parts of a value on 2026-12-24. The returned value
+tells 京都市 and 東京都 apart. A hidden field counts as missing, so adding a
+field of the same name can fail with `name-in-use`. A missing field does not
+show that the service has no address.
+
+[Spelling differences](../workers/spelling.mjs) do not matter for queries, names
+and values: width, case, hiragana and katakana, spaces, hyphens, サーバー and
+サーバ, common older kanji such as 髙 and 高, and the forms of a street address,
+such as 1丁目2番3号 and 1-2-3. Hyphens between digits matter in a number of
+fewer than seven digits, so that 12-3 does not find 1-23. Other words for the
+same thing, such as Kyoto for 京都, need a list.
+
+Values and field names over 300 characters are cut, and so are item names and
+usernames over 1,000. `truncated` marks a cut value. The whole value takes part
+in the search. A row shows at most 20 fields and 100 hosts. A Boolean field that
+is neither true nor false has the value null.
+
+If `nextOffset` is present and non-null, repeat all arguments and pass that
+offset and the same snapshot. This happens after `limit` items, about 200 KiB
+or 2,000 searched items, so an empty page can have successors. `list_folders`
+has pages of 64. On a stale snapshot, start at the beginning. The snapshot is
+opaque and never authorizes a future read. Empty results and unique matches
+apply only to the records received from the provider. `unsupportedCount` reports
+items of unsupported types across the entire received snapshot. A positive count
+means incomplete coverage. The provider might omit items before sync, which
+these tools cannot detect. Do not infer a unique item from an incomplete
+listing.
+
+### Item details
 
 | Detail data | Disclosure |
 | --- | --- |

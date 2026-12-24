@@ -1,7 +1,11 @@
 // Only the named management binding supplies a connection. Neither Pateat
 // actions nor raw field selectors are part of this protocol.
+import * as v from "valibot";
+import { searchFilter } from "../filter.mjs";
+import { scanLimit } from "../provider.mjs";
 import { check, exact, fingerprint, identifier, stampOf } from "../wire.mjs";
 import { openVerified, validateRecord } from "./operations.mjs";
+import { search } from "./search.mjs";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 
@@ -14,8 +18,13 @@ function validateRequest(request) {
     check(typeof request.totp === "boolean");
     return;
   }
-  exact(request, ["op", "snapshot", "offset"]);
-  check(op === "items" || op === "folders");
+  if (op === "search") {
+    exact(request, ["op", "snapshot", "offset", "filter"]);
+    v.parse(searchFilter, request.filter);
+  } else {
+    exact(request, ["op", "snapshot", "offset"]);
+    check(op === "folders");
+  }
   check(Number.isSafeInteger(offset) && offset >= 0 && offset < 10000);
   check(offset === 0 || snapshot !== null);
 }
@@ -33,11 +42,15 @@ function makeReply(snapshot, request, data, items) {
   const source = request.op === "folders" ? data.encryptedMetadata.folders : data.ciphers;
   const total = source.length;
   check(offset < total || (offset === 0 && total === 0));
-  check(items.length === Math.min(64, total - offset));
+  const scan = request.op === "search" ? scanLimit : 64;
+  check(items.length === Math.min(scan, total - offset));
   for (const [index, item] of items.entries()) {
     check(item.id === source[offset + index].id.toLowerCase());
   }
-  return { snapshot, unsupportedCount, offset, total, items };
+  const page = { snapshot, unsupportedCount, offset, total };
+  if (request.op === "folders") return { ...page, items };
+  const { rows, scanned } = search(items, request.filter);
+  return { ...page, next: offset + scanned, items: rows };
 }
 
 function checkCode(code, now) {

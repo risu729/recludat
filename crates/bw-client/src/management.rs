@@ -22,7 +22,9 @@ use super::{CurrentCode, current_code, denied, seed};
     deny_unknown_fields
 )]
 pub(super) enum Read {
-    Items {
+    /// Every value that `Item` shows except a code. The host searches them
+    /// and releases only what matches.
+    Search {
         collections: HashMap<String, String>,
     },
     Item {
@@ -189,7 +191,8 @@ struct CustomField<'a> {
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 enum FieldValue<'a> {
     Text(Option<&'a str>),
-    Boolean(bool),
+    /// Null in a search if the stored value is neither true nor false.
+    Boolean(Option<bool>),
     Linked(Option<String>),
 }
 
@@ -267,7 +270,7 @@ impl Detail<'_> {
 impl Read {
     pub(super) fn start(&self, client: &Client, count: usize) -> Result<Vec<Value>, JsValue> {
         match self {
-            Self::Items { .. } if count <= 64 => Ok(Vec::with_capacity(count)),
+            Self::Search { .. } if count <= 2000 => Ok(Vec::with_capacity(count)),
             Self::Item { .. } if count == 1 => Ok(Vec::with_capacity(1)),
             Self::Folders { folders } if count == 0 && folders.len() <= 64 => {
                 let mut seen = HashSet::new();
@@ -297,7 +300,7 @@ impl Read {
 
     pub(super) fn project(&self, item: &CipherView, check: &Function) -> Result<Value, JsValue> {
         let collections = match self {
-            Self::Items { collections } | Self::Item { collections, .. } => collections,
+            Self::Search { collections } | Self::Item { collections, .. } => collections,
             Self::Folders { .. } => return Err(denied()),
         };
         let login = match item.r#type {
@@ -355,17 +358,18 @@ impl Read {
                 .and_then(|view| view.number.as_deref())
                 .and_then(CardNumber::new),
         };
-        let Self::Item {
-            totp,
-            now_ms,
-            repeated,
-            ..
-        } = self
-        else {
-            return serde_json::to_value(summary).map_err(|_| denied());
+        // One unusual field must not stop the search of all other items.
+        let (totp, now_ms, repeated, searching) = match self {
+            Self::Item {
+                totp,
+                now_ms,
+                repeated,
+                ..
+            } => (*totp, *now_ms, *repeated, false),
+            _ => (false, 0, false, true),
         };
-        let code = if *totp && let Some(secret) = secret {
-            let code = current_code(secret, *now_ms as f64)?;
+        let code = if totp && let Some(secret) = secret {
+            let code = current_code(secret, now_ms as f64)?;
             if !(6..=10).contains(&code.value.len())
                 || code.period > 86_400
                 || !code.value.bytes().all(|b| b.is_ascii_digit())
@@ -383,7 +387,11 @@ impl Read {
             exp_year: view.exp_year.as_deref(),
         });
         let identity = if item.r#type == CipherType::Identity {
-            Some(Identity::from(item.identity.as_ref().ok_or_else(denied)?))
+            let identity = item.identity.as_ref().map(Identity::from);
+            if identity.is_none() && !searching {
+                return Err(denied());
+            }
+            identity
         } else {
             None
         };
@@ -418,7 +426,8 @@ impl Read {
         };
         // A tiny stored link can repeat a large target. Bound its expansion
         // before collecting a response, independently of the final wire cap.
-        let mut link_budget = 2_usize * 1024 * 1024;
+        // A search needs no copy of a value that it reads in its own place.
+        let mut link_budget = if searching { 32 } else { 2048_usize } * 1024;
         for field in item.fields.iter().flatten() {
             let value = match (field.r#type, field.linked_id) {
                 (FieldType::Text, None) => {
@@ -429,18 +438,23 @@ impl Read {
                     FieldValue::Text(field.value.as_deref())
                 }
                 (FieldType::Boolean, None) => FieldValue::Boolean(match field.value.as_deref() {
-                    None | Some("false") => false,
-                    Some("true") => true,
+                    None | Some("false") => Some(false),
+                    Some("true") => Some(true),
+                    _ if searching => None,
                     _ => return Err(denied()),
                 }),
                 (FieldType::Linked, Some(target)) => {
                     let Some(value) = detail.linked(target.into()) else {
                         continue;
                     };
-                    link_budget = link_budget
-                        .checked_sub(value.as_ref().map_or(0, String::len))
-                        .ok_or_else(denied)?;
-                    FieldValue::Linked(value)
+                    match link_budget.checked_sub(value.as_ref().map_or(0, String::len)) {
+                        Some(rest) => {
+                            link_budget = rest;
+                            FieldValue::Linked(value)
+                        }
+                        None if searching => FieldValue::Linked(None),
+                        None => return Err(denied()),
+                    }
                 }
                 _ => continue,
             };

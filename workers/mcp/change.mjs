@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { slotNames } from "../values.mjs";
 import { check } from "../wire.mjs";
-import { visibleField } from "./read.mjs";
+import { visibleField } from "../visible.mjs";
 
 const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
 const snapshot = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
