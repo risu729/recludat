@@ -93,7 +93,9 @@ these tests or the deployment dry runs.
 
 ## Deployment
 
-Pull requests validate all three builds and run CodeQL. The
+Pull requests validate all three builds and run CodeQL. They reuse the Rust
+dependencies that a check on main compiled. A release compiles everything
+itself. The
 [CI workflow](.github/workflows/ci.yml) can publish only the current protected
 main head through the production environment. It rebuilds without a shared tool
 cache, checks all three Workers and deploys Vault, Sync and MCP in that order.
