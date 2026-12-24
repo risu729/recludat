@@ -158,6 +158,34 @@ test("Before and after release, private services and SQLite exports must match t
   }
 });
 
+test("Only Sync may carry the text binding of one Vaultwarden server", async () => {
+  const pin = {
+    type: "plain_text",
+    name: "VAULTWARDEN_ORIGIN",
+    text: "https://vaultwarden.example.test",
+  };
+  const check = (worker, ...bindings) =>
+    checkDeployment(
+      account,
+      "synthetic",
+      fixture(({ result }, path) => {
+        if (path === "/versions/latest") result.bindings.push(...bindings);
+      }, worker).request,
+    );
+  await check("sync", pin);
+  for (const [worker, ...bindings] of [
+    ["vault", pin],
+    ["mcp", pin],
+    ["sync", pin, pin],
+    ["sync", { ...pin, name: "OTHER_ORIGIN" }],
+    ["sync", { ...pin, type: "service" }],
+  ])
+    await assert.rejects(
+      check(worker, ...bindings),
+      new RegExp("configuration for " + worker, "u"),
+    );
+});
+
 test("The active deployment and version must match the action outputs at each stage", async () => {
   const release = { version: id, deployment: deployment.id };
   const { request, paths } = fixture();

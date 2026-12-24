@@ -30,37 +30,43 @@ const sessionSchema = v.strictObject({
   kdf: kdfSchema,
 });
 
-// The deployment supplies one canonical HTTPS origin for Vaultwarden.
+// The deployment can supply one canonical HTTPS origin for Vaultwarden.
 // Neither enrollment input nor a persisted session can change that pin.
+// Bitwarden's cloud needs none and stays available beside it.
 export function providerProfile(input, vaultwardenOrigin) {
   const result = normalizeBitwardenProfile(input);
   check(result.ok);
   const { environment } = result.data;
-  if (environment.kind === "self-hosted") {
+  if (environment.kind === "self-hosted")
     check(
       environment.baseUrl.startsWith("https://") &&
         environment.baseUrl === vaultwardenOrigin &&
         input.environment.baseUrl === vaultwardenOrigin,
     );
-  } else check(vaultwardenOrigin === undefined);
   identifier(result.data.connectionId);
   return result.data;
+}
+
+export function checkIssuer(claims, profile) {
+  if (profile.environment.kind === "self-hosted") {
+    // Vaultwarden 1.38.0 src/auth.rs LoginJwtClaims has scope, no aud.
+    check(claims.iss === profile.environment.baseUrl + "|login");
+    check(claims.aud === undefined && same(claims.scope, ["api", "offline_access"]));
+  } else {
+    check(claims.iss === bitwardenEndpoints(profile).identityUrl);
+    check([claims.aud].flat().includes("api"));
+  }
 }
 
 // The trusted provider's HTTPS response and stored session establish the
 // source. Unverified claims only constrain reuse and detect mix-ups.
 function expiry(accessToken, { profile, email, userId, deviceIdentifier, clientId }) {
   const claims = tokenClaims(accessToken, 0);
-  if (profile.environment.kind === "self-hosted") {
-    // Vaultwarden 1.37.5 src/auth.rs LoginJwtClaims has scope, no aud.
-    check(claims.iss === profile.environment.baseUrl + "|login");
-    check(claims.aud === undefined && same(claims.scope, ["api", "offline_access"]));
-    check(["browser", "web"].includes(claims.client_id) && claims.device === deviceIdentifier);
-  } else {
-    check(claims.iss === bitwardenEndpoints(profile).identityUrl);
-    check(["web", "browser"].includes(claims.client_id) && [claims.aud].flat().includes("api"));
-    check(claims.device === undefined || claims.device === deviceIdentifier);
-  }
+  checkIssuer(claims, profile);
+  check(["web", "browser"].includes(claims.client_id));
+  // Vaultwarden always names the device.
+  if (profile.environment.kind === "self-hosted" || claims.device !== undefined)
+    check(claims.device === deviceIdentifier);
   if (clientId) check(claims.client_id === clientId);
   check(v.is(uuid, claims.sub) && (!userId || claims.sub.toLowerCase() === userId));
   check(v.is(bitwardenEmail, claims.email) && claims.email.toLowerCase() === email);

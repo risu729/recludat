@@ -29,6 +29,16 @@ Password sign-in to one needs
 [client version](https://github.com/dani-garcia/vaultwarden/blob/d9c15a57f626348db121e48341e2a4c6b56b5547/src/api/identity.rs#L613-L670)
 2026.10.1 or later. The MCP reads and the item edits still use a V1 account.
 
+The same day the owner page gained the deployment's Vaultwarden server. The
+[browser test](../../tests/owner-connection.test.mjs) now also connects a V1 and
+a V2 account to the isolated 1.38.0 container through the three packaged
+Workers. Chromium submits the owner page over loopback HTTPS. Sync passes on
+sign-in and every read, Vault decrypts, and MCP finds the item and returns its
+current code. The browser host's binding returns the server's origin and a
+catalog. An edit on the server retires the old snapshot. Access is simulated,
+the container has no second factor, and no request left the machine. It shows
+nothing about reaching a real server from Cloudflare's network.
+
 ## December 21 JST · npm migration
 
 Production builds now load [the local provider](../../packages/provider).

@@ -65,26 +65,35 @@ function connected(message) {
   show("Vault connected", message, "connected");
 }
 
+// The deployment alone names a Vaultwarden server. The page never takes a URL.
+function offer(vaultwarden) {
+  const option = byId("vaultwarden");
+  option.hidden = option.disabled = vaultwarden === null;
+  option.value = vaultwarden ?? "";
+  option.textContent = vaultwarden ? "Vaultwarden · " + new URL(vaultwarden).host : "";
+}
+
 async function refresh(failure, revoked = false) {
   if (!trusted()) return lock();
   const current = ++generation;
   show("Checking connection…", "Please wait while Recludat checks the stored connection.");
   try {
-    const state = await registrationState();
+    const { state, vaultwarden } = await registrationState();
     if (current !== generation) return;
     if (!trusted()) return lock();
     if (state === "empty") {
       if (revoked) {
         show(
           "Connection revoked",
-          "End the session in Bitwarden separately. You can now enroll again.",
+          "End the session on your Bitwarden or Vaultwarden server separately. You can now enroll again.",
           "reconnect",
         );
       } else {
-        show("Connect Bitwarden", "Choose the region where your account is hosted.", "setup");
+        offer(vaultwarden);
+        show("Connect your vault", "Choose the server where your account is hosted.", "setup");
       }
     } else if (state === "active") {
-      connected("Recludat has a stored Bitwarden connection.");
+      connected("Recludat has a stored connection.");
     } else if (state === "incomplete") {
       byId("updates").hidden = true;
       show(
@@ -110,7 +119,7 @@ function method() {
   const email = byId("provider").value === "1";
   byId("send").hidden = !email || sentEmail;
   byId("status").textContent = email
-    ? "Enter the code from your Bitwarden email."
+    ? "Enter the code from the email your server sent."
     : "Enter the current code from your authenticator app.";
   byId("code").value = "";
   byId("error").hidden = true;
@@ -133,7 +142,7 @@ function challenge(request, signal) {
 
   show(
     device ? "Verify this device" : "Two-step login",
-    "Enter the new-device code Bitwarden sent by email.",
+    "Enter the new-device code your server sent by email.",
     "challenge",
     "cancel",
   );
@@ -174,7 +183,7 @@ function takeInput() {
     email: byId("email").value.trim(),
     password: byId("password").value,
   };
-  show("Connecting…", "Keep this page open while Bitwarden verifies your sign-in.", "cancel");
+  show("Connecting…", "Keep this page open while your server verifies your sign-in.", "cancel");
   return input;
 }
 
@@ -183,8 +192,7 @@ async function enroll() {
   if (byId("setup").hidden || !byId("consent").checked || attempt) return;
   byId("consent").checked = false;
   byId("enroll").disabled = true;
-  if (!["cloud-us", "cloud-eu"].includes(byId("server").value))
-    return problem("Select a Bitwarden region.", "server");
+  if (!byId("server").value) return problem("Select a server.", "server");
   if (!byId("email").validity.valid) return problem("Enter a valid email address.", "email");
   if (!byId("password").value) return problem("Enter your master password.", "password");
   const current = ++generation;
@@ -248,7 +256,7 @@ byId("revoke").onclick = () => {
   if (!trusted()) return lock();
   show(
     "Revoke connection?",
-    "This removes the stored session from Sync and the protected key from Vault. End the Bitwarden session separately in Bitwarden.",
+    "This removes the stored session from Sync and the protected key from Vault. End the session on your Bitwarden or Vaultwarden server separately.",
     "confirmation",
   );
   byId("keep").focus();

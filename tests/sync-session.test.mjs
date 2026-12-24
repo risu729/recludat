@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
 import { seal } from "../workers/protection.mjs";
 import { AccountStore } from "../workers/state.mjs";
-import { stage, relay, pull, confirm } from "../workers/sync/session.mjs";
+import { begin, stage, relay, pull, confirm } from "../workers/sync/session.mjs";
 import { activate as activateVault } from "../workers/vault/account.mjs";
 import { openSnapshot } from "../.build/bw_client.js";
 import { binding, connectionId, newTicket } from "../workers/ticket.mjs";
@@ -14,6 +14,41 @@ import { database, masterPasswordHash, prelogin, setup } from "./registered.mjs"
 import { compare } from "./setup.mjs";
 
 const denied = { name: "Error", message: "unavailable" };
+test("Sync starts a connection to the cloud or to the deployment's Vaultwarden server only", async (t) => {
+  const vaultwardenOrigin = "https://vaultwarden.example.test";
+  for (const pin of [undefined, vaultwardenOrigin]) {
+    for (const [server, admitted] of [
+      ["cloud-us", true],
+      ["cloud-eu", true],
+      [vaultwardenOrigin, pin !== undefined],
+      ["https://other.example.test", false],
+    ]) {
+      const store = database(t);
+      store.vaultwardenOrigin = pin;
+      const ticket = newTicket(server);
+      const attempt = begin(store, store.status().id, ticket);
+      if (admitted) {
+        await attempt;
+        assert.equal((await store.load()).value.ticket.server, server);
+      } else {
+        await assert.rejects(attempt, denied);
+        assert.equal(store.status().phase, "empty");
+      }
+    }
+  }
+  for (const server of [
+    "vaultwarden",
+    "http://vaultwarden.example.test",
+    vaultwardenOrigin + "/",
+    vaultwardenOrigin + "/path",
+    "https://user@vaultwarden.example.test",
+    "https://*.example.test",
+    "HTTPS://vaultwarden.example.test",
+    undefined,
+  ])
+    assert.throws(() => newTicket(server), denied);
+});
+
 test("Expiry clears a pending key and a delayed alarm cannot revoke a newer account", async (t) => {
   const store = database(t);
   const ticket = newTicket("cloud-us");

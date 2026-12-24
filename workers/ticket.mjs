@@ -1,4 +1,4 @@
-import { check, exact } from "./wire.mjs";
+import { check, exact, serverEnvironment } from "./wire.mjs";
 
 export const connectionId = "primary";
 const lifetime = 240000;
@@ -9,13 +9,14 @@ export function generation(id) {
   );
 }
 export function newTicket(server) {
-  check(server === "cloud-us" || server === "cloud-eu");
+  serverEnvironment(server);
   return { id: crypto.randomUUID(), expiresAt: Date.now() + lifetime, server };
 }
 export function live(ticket, id) {
   exact(ticket, ["id", "expiresAt", "server"]);
   generation(id);
-  check(ticket.id === id && (ticket.server === "cloud-us" || ticket.server === "cloud-eu"));
+  serverEnvironment(ticket.server);
+  check(ticket.id === id);
   const now = Date.now();
   check(
     Number.isSafeInteger(ticket.expiresAt) &&
