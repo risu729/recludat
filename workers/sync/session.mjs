@@ -21,12 +21,13 @@ function profile(ticket) {
   return { connectionId, environment: serverEnvironment(ticket.server) };
 }
 
-// The server that the owner chose for the active connection, if there is one.
-export async function server(store) {
+// The email and server of the active connection, if there is one.
+export async function account(store) {
   const { phase, value } = await store.load();
   check(phase === "active");
-  const { kind, region, baseUrl } = value.session.profile.environment;
-  return kind === "cloud" ? "cloud-" + region : baseUrl;
+  const { email, profile } = value.session;
+  const { kind, region, baseUrl } = profile.environment;
+  return { email, server: kind === "cloud" ? "cloud-" + region : baseUrl };
 }
 
 async function pending(store, id) {

@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { seal } from "../workers/protection.mjs";
 import { AccountStore } from "../workers/state.mjs";
-import { server, stage, relay, pull, confirm } from "../workers/sync/session.mjs";
+import { account, stage, relay, pull, confirm } from "../workers/sync/session.mjs";
 import { activate as activateVault } from "../workers/vault/account.mjs";
 import { openSnapshot } from "../.build/bw_client.js";
 import { binding, connectionId, newTicket } from "../workers/ticket.mjs";
@@ -20,7 +20,7 @@ test("Sync starts a connection to the server of the ticket, in its exact form on
     const store = database(t);
     await store.begin(store.status().id, newTicket(chosen));
     assert.equal((await store.load()).value.ticket.server, chosen);
-    await assert.rejects(server(store), denied);
+    await assert.rejects(account(store), denied);
   }
   for (const other of [
     "vaultwarden",
@@ -178,7 +178,7 @@ test("Sync consumes ordered sealed ceremonies and stages only the provider's bou
   const saved = (await store.load()).value;
   assert.ok(!saved.privateKey && !saved.ticket && !saved.flow && !saved.prepared);
   assert.ok(isDeepStrictEqual(saved.session, session));
-  assert.equal(await server(store), "cloud-us");
+  assert.deepEqual(await account(store), { email: session.email, server: "cloud-us" });
   assert.ok((await pull(store, id)) === ciphertext);
   assert.ok(await confirm(store, id, digest));
   assert.equal(await confirm(store, id, "0".repeat(64)), false);
