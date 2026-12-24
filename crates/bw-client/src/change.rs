@@ -1,8 +1,11 @@
 //! Encrypt one typed change. The caller receives ciphertext for a fixed
 //! provider request. A generated password never leaves this module in clear.
 
-use bitwarden_core::{Client, key_management::SymmetricKeySlotId};
-use bitwarden_crypto::{CompositeEncryptable, PrimitiveEncryptable};
+use bitwarden_core::{
+    Client,
+    key_management::{KeySlotIds, SymmetricKeySlotId},
+};
+use bitwarden_crypto::{CompositeEncryptable, KeyStoreContext, PrimitiveEncryptable};
 use bitwarden_vault::{
     Cipher, CipherRepromptType, CipherType, CipherView, FieldType, FieldView, Folder, FolderId,
     FolderView, LoginUriView, LoginView, VaultClientExt,
@@ -14,7 +17,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wasm_bindgen::JsValue;
 
-use super::{denied, seed, verify};
+use super::{
+    denied,
+    overwrite::{self, Assignment, Target},
+    seed, verify,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -61,15 +68,35 @@ pub(super) enum Change {
         r#type: VisibleField,
         value: String,
     },
+    SetValues {
+        values: Vec<Assignment>,
+        overwrite: bool,
+        now: DateTime<Utc>,
+    },
+    EditUris {
+        add: Vec<String>,
+        remove: Vec<String>,
+        now: DateTime<Utc>,
+    },
+    // `old` is the copy that Sync kept before an earlier change.
+    RestoreValues {
+        targets: Vec<Target>,
+        old: Value,
+        now: DateTime<Utc>,
+    },
+    RestoreUris {
+        old: Value,
+        now: DateTime<Utc>,
+    },
 }
 
-fn refused(reason: &str) -> Value {
+pub(super) fn refused(reason: &str) -> Value {
     json!({ "refused": reason })
 }
 
 /// Use the characters of Bitwarden's own generator, with the SDK's random
 /// source. The SDK's generator would add a parser and its terminal output.
-fn generate(policy: &Policy) -> Result<String, JsValue> {
+pub(super) fn generate(policy: &Policy) -> Result<String, JsValue> {
     let classes: Vec<&[u8]> = [
         (policy.uppercase, &b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"[..]),
         (policy.lowercase, b"abcdefghijklmnopqrstuvwxyz"),
@@ -116,6 +143,12 @@ fn comparable(view: &CipherView) -> CipherView {
     // `verify` has refused an item with any such failure.
     view.attachment_decryption_failures = None;
     view.generate_checksums();
+    // The sealed format stores this flag as false where the view has none, and
+    // an empty list of URIs as an absent one.
+    if let Some(login) = &mut view.login {
+        login.http_authentication_enabled = login.http_authentication_enabled.or(Some(false));
+        login.uris = login.uris.take().filter(|uris| !uris.is_empty());
+    }
     if view.fields.as_ref().is_some_and(Vec::is_empty) {
         view.fields = None;
     }
@@ -250,9 +283,50 @@ impl Change {
                 };
                 add_field(client, cipher, field, check).await
             }
+            Self::SetValues {
+                values,
+                overwrite,
+                now,
+            } => overwrite::set_values(client, ciphers, values, overwrite, now, check).await,
+            Self::EditUris { add, remove, now } => {
+                overwrite::edit_uris(client, ciphers, add, remove, now).await
+            }
+            Self::RestoreValues { targets, old, now } => {
+                overwrite::restore_values(client, ciphers, old, targets, now).await
+            }
+            Self::RestoreUris { old, now } => {
+                overwrite::restore_uris(client, ciphers, old, now).await
+            }
             _ => Err(denied()),
         }
     }
+}
+
+/// The key that the values of this item are encrypted with.
+pub(super) fn item_key(
+    context: &mut KeyStoreContext<KeySlotIds>,
+    cipher: &Cipher,
+) -> Result<SymmetricKeySlotId, JsValue> {
+    let user = SymmetricKeySlotId::User;
+    match &cipher.key {
+        Some(wrapped) => context
+            .unwrap_symmetric_key(user, wrapped)
+            .map_err(|_| denied()),
+        None => Ok(user),
+    }
+}
+
+/// A sealed item has a single ciphertext, so the SDK must encrypt all of it
+/// again. Accept that only if everything else survives unchanged.
+pub(super) async fn reseal(client: &Client, changed: &CipherView) -> Result<Value, JsValue> {
+    let (sealed, key_id) = seal(client, changed.clone()).await?;
+    if sealed.data.is_none() || comparable(&verify(client, &sealed).await?) != comparable(changed) {
+        return Ok(refused("unsupported-item"));
+    }
+    Ok(json!({
+        "sealed": { "data": sealed.data, "key": sealed.key, "attachments": sealed.attachments },
+        "encryptedByKeyId": key_id,
+    }))
 }
 
 async fn add_field(
@@ -278,35 +352,20 @@ async fn add_field(
     {
         return Ok(refused("name-in-use"));
     }
-    let store = client.internal.get_key_store();
-    let user = SymmetricKeySlotId::User;
     if cipher.data.is_none() {
         // Encrypt the new field alone, under the key that the item uses.
         // Every other ciphertext of the item stays exactly as it was.
-        let mut context = store.context();
-        let key = match &cipher.key {
-            Some(wrapped) => context
-                .unwrap_symmetric_key(user, wrapped)
-                .map_err(|_| denied())?,
-            None => user,
-        };
+        let mut context = client.internal.get_key_store().context();
+        let key = item_key(&mut context, &cipher)?;
         let sealed = field
             .encrypt_composite(&mut context, key)
             .map_err(|_| denied())?;
-        let key_id = context.get_symmetric_key_id(user).map(|id| id.to_string());
+        let key_id = context
+            .get_symmetric_key_id(SymmetricKeySlotId::User)
+            .map(|id| id.to_string());
         return Ok(json!({ "field": sealed, "encryptedByKeyId": key_id }));
     }
-    // A sealed item has a single ciphertext, so the SDK must encrypt all of
-    // it again. Accept that only if everything else survives unchanged.
     let mut changed = view.clone();
     changed.fields.get_or_insert_default().push(field);
-    let (sealed, key_id) = seal(client, changed.clone()).await?;
-    if sealed.data.is_none() || comparable(&verify(client, &sealed).await?) != comparable(&changed)
-    {
-        return Ok(refused("unsupported-item"));
-    }
-    Ok(json!({
-        "sealed": { "data": sealed.data, "key": sealed.key, "attachments": sealed.attachments },
-        "encryptedByKeyId": key_id,
-    }))
+    reseal(client, &changed).await
 }

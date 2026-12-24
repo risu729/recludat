@@ -165,7 +165,7 @@ fn has_scheme(value: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
-fn otp_uri(value: &str) -> bool {
+pub(super) fn otp_uri(value: &str) -> bool {
     ["otpauth:", "otpauth-migration:", "steam:"]
         .iter()
         .any(|prefix| has_scheme(value, prefix))

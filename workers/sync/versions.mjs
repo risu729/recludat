@@ -65,12 +65,21 @@ export class VersionStore {
     const value = await unprotectVersion(this.#key, this.#purpose(row), body);
     return { id: row.id, savedAt: row.saved, ...value };
   }
-  /** Newest first. `before` is the savedAt and ID of the last version already read. */
+  /** Newest first. `before` is the ID of the last version already read. */
   async list(userId, itemId, before = null) {
     owned(userId, itemId);
+    let last = { saved: Number.MAX_SAFE_INTEGER, id: "" };
     if (before !== null) {
-      check(Number.isSafeInteger(before.savedAt));
-      generation(before.id);
+      generation(before);
+      [last] = this.#sql
+        .exec(
+          "SELECT id, saved FROM version WHERE id=? AND user=? AND item=?",
+          before,
+          userId,
+          itemId,
+        )
+        .toArray();
+      check(last);
     }
     const rows = this.#sql
       .exec(
@@ -80,9 +89,9 @@ export class VersionStore {
         userId,
         itemId,
         Date.now() - retention,
-        before?.savedAt ?? Number.MAX_SAFE_INTEGER,
-        before?.savedAt ?? 0,
-        before?.id ?? "",
+        last.saved,
+        last.saved,
+        last.id,
         pageSize + 1,
       )
       .toArray();

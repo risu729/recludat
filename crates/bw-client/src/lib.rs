@@ -21,6 +21,7 @@ use wasm_bindgen::prelude::*;
 mod assertion;
 mod change;
 mod management;
+mod overwrite;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

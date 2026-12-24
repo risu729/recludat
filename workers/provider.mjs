@@ -82,6 +82,33 @@ export async function encryptChange(prepareChange, envelope, enrollment, change,
   return JSON.parse(await prepareChange(JSON.stringify(args), isTotpSeed));
 }
 
+// Project copies of one personal item as a client may read them. The caller
+// has tied each copy to this enrollment. A copy that cannot be opened, such as
+// one from before a change of the account key, yields null.
+export async function openCopies(openSnapshot, envelope, enrollment, copies) {
+  const data = admit(envelope, enrollment, true);
+  const shared = {
+    ...unlockInput(data, enrollment),
+    organizations: { organizationKeys: {} },
+    management: { op: "item", collections: {}, totp: false, nowMs: 0 },
+  };
+  const views = [];
+  for (const copy of copies) {
+    if (copy.organizationId) throw new Error("unavailable");
+    let opened;
+    try {
+      opened = await openSnapshot(JSON.stringify({ ...shared, ciphers: [copy] }), isTotpSeed);
+      const { items } = JSON.parse(opened.describe());
+      views.push(items.length === 1 ? items[0] : null);
+    } catch {
+      views.push(null);
+    } finally {
+      opened?.free();
+    }
+  }
+  return views;
+}
+
 export async function openProvider(openSnapshot, envelope, enrollment, selection) {
   const verifyManagement = selection?.op === "verify-management";
   const managementReadOnly = ["folders", "items", "item"].includes(selection?.op);

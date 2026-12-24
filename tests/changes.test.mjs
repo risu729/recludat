@@ -1,19 +1,10 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
-import { openSnapshot, prepareChange } from "../.build/bw_client.js";
 import { submit } from "../workers/sync/session.mjs";
-import { readAccount } from "../workers/vault/account.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
-import { Journal } from "../workers/vault/journal.mjs";
-import { register } from "./account.mjs";
-import { rawFixture } from "./fixtures.mjs";
-import { database } from "./registered.mjs";
+import { api, decrypt, folder, open } from "./changes.mjs";
 import { compare } from "./setup.mjs";
 
-const api = "https://api.bitwarden.com";
-const folder = "60000000-0000-4000-8000-000000000001";
 const absent = "60000000-0000-4000-8000-000000000009";
 const allClasses = { uppercase: true, lowercase: true, digits: true, symbols: true };
 const login = {
@@ -24,137 +15,6 @@ const login = {
   folderId: null,
   password: { length: 24, ...allClasses },
 };
-
-const actions = {
-  archive: (item, date) => ({ ...item, archivedDate: date }),
-  unarchive: (item) => ({ ...item, archivedDate: null }),
-  delete: (item, date) => ({ ...item, deletedDate: date }),
-  restore: (item) => ({ ...item, deletedDate: null }),
-};
-
-// The provider's documented behavior for the fixed routes, over the same
-// encrypted account that Sync reads. Every other request fails the test.
-function provider(sync) {
-  const state = { requests: [], before: null, answer: null, violations: [] };
-  const { raw } = sync;
-  const read = sync.store.fetch;
-  let tick = 0;
-  const date = () => new Date(Date.UTC(2026, 0, 1) + ++tick * 1000).toISOString();
-
-  function apply(method, path, body) {
-    const { ciphers, folders } = raw.sync;
-    if (method === "POST" && path === "/ciphers") {
-      const { encryptedFor, encryptedByKeyId: _key, ...stored } = body;
-      assert.equal(encryptedFor, sync.session.userId);
-      ciphers.push({
-        ...rawFixture("v1").sync.ciphers[0],
-        ...stored,
-        id: crypto.randomUUID(),
-        data: stored.data ?? null,
-        creationDate: date(),
-        revisionDate: date(),
-      });
-      return true;
-    }
-    if (method === "POST" && path === "/folders") {
-      assert.deepEqual(Object.keys(body), ["name"]);
-      folders.push({ id: crypto.randomUUID(), name: body.name, revisionDate: date() });
-      return true;
-    }
-    if (method !== "PUT") return false;
-    if (path === "/ciphers/move") {
-      const found = ciphers.find(({ id }) => id === body.ids[0]);
-      assert.equal(body.ids.length, 1);
-      found.folderId = body.folderId;
-      return true;
-    }
-    const [, id, action] = /^\/ciphers\/([0-9a-f-]{36})(?:\/([a-z]+))?$/u.exec(path) ?? [];
-    const index = ciphers.findIndex((item) => item.id === id);
-    if (index < 0) return false;
-    const item = ciphers[index];
-    if (action) {
-      if (!Object.hasOwn(actions, action) || body !== undefined) return false;
-      ciphers[index] = { ...actions[action](item, date()), revisionDate: date() };
-      return true;
-    }
-    const { encryptedFor, encryptedByKeyId: _key, lastKnownRevisionDate, ...stored } = body;
-    assert.equal(encryptedFor, sync.session.userId);
-    assert.equal(lastKnownRevisionDate, item.revisionDate);
-    ciphers[index] = { ...item, ...stored, data: stored.data ?? null, revisionDate: date() };
-    return true;
-  }
-
-  sync.store.fetch = async (url, init) => {
-    if (url === api + "/sync" || !url.startsWith(api + "/")) return read(url, init);
-    const { value } = await sync.store.load();
-    assert.ok(!value.ready && value.readUntil > Date.now());
-    assert.equal(init.headers.Authorization, "Bearer " + value.session.accessToken);
-    assert.equal(init.redirect, "manual");
-    const path = url.slice(api.length);
-    if (init.method === "GET") {
-      const id = /^\/ciphers\/([0-9a-f-]{36})$/u.exec(path)?.[1];
-      const found = raw.sync.ciphers.find((item) => item.id === id);
-      return found ? Response.json(found) : new Response(null, { status: 404 });
-    }
-    const body = init.body === undefined ? undefined : JSON.parse(init.body);
-    state.requests.push({ method: init.method, path, body });
-    const response = await state.before?.(path, body);
-    if (response) return response;
-    if (!apply(init.method, path, body)) {
-      state.violations.push(init.method + " " + path);
-      return new Response(null, { status: 500 });
-    }
-    return state.answer ? state.answer() : new Response(null, { status: 200 });
-  };
-  return state;
-}
-
-async function open(t, name, enrollment, edit) {
-  const account = await register(t, name, enrollment);
-  const { sync, deps } = account;
-  let sql;
-  database(t, "vault", (value) => {
-    sql = value;
-  });
-  const key = randomBytes(32).toString("base64url");
-  const journal = new Journal({ sql }, key);
-  const upstream = provider(sync);
-  sync.raw.sync.folders.push({
-    id: folder,
-    name: sync.raw.sync.ciphers[0].name,
-    revisionDate: "2024-01-30T17:55:36.150Z",
-  });
-  edit?.(sync.raw.sync);
-  const source = {
-    ...deps.source,
-    submit: (...args) => submit(sync.store, ...args),
-  };
-  const all = { ...deps, source, openSnapshot, prepareChange, journal };
-  const read = (request) => readAccount(deps.store, source, openSnapshot, request);
-  const snapshot = async () => (await read({ op: "items", offset: 0, snapshot: null })).snapshot;
-  const change = async (op, args, expected) =>
-    changeAccount(all, { op, args, snapshot: expected ?? (await snapshot()) });
-  const detail = async (id) => (await read({ op: "item", id, snapshot: null, totp: false })).item;
-  const { id } = sync.raw.sync.ciphers[0];
-  return {
-    ...account,
-    all,
-    upstream,
-    read,
-    snapshot,
-    change,
-    detail,
-    id,
-    raw: sync.raw.sync,
-    source,
-  };
-}
-
-function decrypt(enrollment, wrapped, text) {
-  const user = Uint8Array.fromBase64(enrollment.userKey);
-  const key = wrapped ? nodeSdk.PureCrypto.unwrap_symmetric_key(wrapped, user) : user;
-  return nodeSdk.PureCrypto.symmetric_decrypt_string(text, key);
-}
 
 // Only a wait can turn a lost request into a definite answer.
 function later(t, ms) {

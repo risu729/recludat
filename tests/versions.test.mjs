@@ -68,7 +68,7 @@ test("Versions list newest first across pages and expire after one year", async 
   do {
     const page = await store.list(userId, itemId, before);
     seen.push(...page.versions);
-    before = page.versions.at(-1);
+    before = page.versions.at(-1).id;
     ({ more } = page);
   } while (more);
   assert.equal(new Set(seen.map(({ record }) => record)).size, 23);

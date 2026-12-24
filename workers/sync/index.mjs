@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authorized, ownerEntry, registration } from "../owner.mjs";
 import { AccountStore } from "../state.mjs";
-import { relay, stage, pull, confirm, submit } from "./session.mjs";
+import { relay, stage, pull, confirm, submit, replace, owner } from "./session.mjs";
 import { VersionStore } from "./versions.mjs";
 import { envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
 
@@ -74,6 +74,22 @@ export class SyncState extends DurableObject {
   async submit(id, digest, sourceId, change) {
     return await submit(this.#store, id, digest, sourceId, change);
   }
+  async replace(id, digest, sourceId, change, version) {
+    const save = async (row) => {
+      await this.#versions.save(row);
+      await this.#expireVersions();
+    };
+    return await replace(this.#store, save, id, digest, sourceId, change, version);
+  }
+  async versions(id, itemId, before) {
+    return await this.#versions.list(await owner(this.#store, id), itemId, before);
+  }
+  async version(id, itemId, versionId) {
+    return await this.#versions.read(await owner(this.#store, id), itemId, versionId);
+  }
+  async discard(id, itemId, versionId) {
+    this.#versions.discard(await owner(this.#store, id), itemId, versionId);
+  }
 }
 export class Enrollment extends ownerEntry("sync") {
   // Saved versions outlive a revoke, so the owner needs a way to delete them.
@@ -125,6 +141,35 @@ export class Refresh extends WorkerEntrypoint {
     } catch {
       // The request may have left before the failure.
       return "unknown";
+    }
+  }
+  async replace(id, digest, sourceId, change, version) {
+    try {
+      return await this.#state().replace(id, digest, sourceId, change, version);
+    } catch {
+      return "unknown";
+    }
+  }
+  async versions(id, itemId, before) {
+    try {
+      return await this.#state().versions(id, itemId, before);
+    } catch {
+      return null;
+    }
+  }
+  async version(id, itemId, versionId) {
+    try {
+      return await this.#state().version(id, itemId, versionId);
+    } catch {
+      return null;
+    }
+  }
+  async discard(id, itemId, versionId) {
+    try {
+      await this.#state().discard(id, itemId, versionId);
+      return true;
+    } catch {
+      return false;
     }
   }
   async refresh(connectionId) {
