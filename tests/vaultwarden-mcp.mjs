@@ -55,7 +55,7 @@ async function examples(input) {
           brand: seal("Example"),
           expMonth: seal("11"),
           expYear: seal("2030"),
-          number: hidden("number"),
+          number: seal("4111 1122 3344 1234"),
           code: hidden("code"),
         },
         fields: [300, 301, 302, 303, 304, 305].map((id) => field(3, null, id)),
@@ -119,6 +119,14 @@ async function checkKinds(tool, create, data) {
   const get = async ({ id }) => (await tool("get_item", { id, snapshot: active.snapshot })).item;
   assert.ok((await get(note)).notes === "Secure note");
   const payment = await get(card);
+  const parts = { first6: "411111", last4: "1234" };
+  const listed = active.items.find(({ id }) => id === card.id);
+  assert.ok(
+    isDeepStrictEqual(listed.cardNumber, parts) && isDeepStrictEqual(payment.cardNumber, parts),
+  );
+  // Random IDs and dates could contain the middle digits by chance.
+  const visible = [listed, payment].map((row) => ({ ...row, id: null, revisionDate: null }));
+  assert.ok(!/112233|1122 33/u.test(JSON.stringify(visible)));
   assert.ok(
     isDeepStrictEqual(payment.card, {
       cardholderName: "Example holder",

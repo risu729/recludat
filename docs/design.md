@@ -268,12 +268,13 @@ publishes both packages at one semantic version through GitHub OIDC.
 ## Recludat MCP and changes
 
 The [management contract](management.md#tool-contract) implements
-`search_items`, `get_item` and `list_folders`. The MCP Worker owns policy.
-Use read-only schemas and a dedicated binding. No client can select raw
-passwords, hidden values, secret links, history, TOTP seeds, card numbers,
-security codes or private keys. Notes, URL queries, identity documents and
-other ordinary values can contain sensitive data. Never search a secret as
-a yes/no oracle.
+`search_items`, `get_item` and `list_folders`. The MCP Worker owns policy. Use
+read-only schemas and a dedicated binding. No client can select raw passwords,
+hidden values, secret links, history, TOTP seeds, full card numbers, security
+codes or private keys. Cards show only the
+[first six and last four digits](management.md#card-numbers). Notes, URL
+queries, identity documents and other ordinary values can contain sensitive
+data. Never search a secret as a yes/no oracle.
 
 A separate write path is proposed. No management tool can mutate an item.
 Automatic synchronization of Bitwarden changes is a read operation.

@@ -59,6 +59,35 @@ struct Summary<'a> {
     username: Option<&'a str>,
     uris: Vec<&'a str>,
     has_totp: bool,
+    card_number: Option<CardNumber>,
+}
+
+/// The parts of a card number that may leave Vault. Never add the middle
+/// digits, their count or a check result.
+#[derive(Serialize)]
+struct CardNumber {
+    first6: Option<String>,
+    last4: String,
+}
+
+impl CardNumber {
+    /// Six digits identify the network, and four tell cards apart. At least
+    /// four digits stay withheld, so 12 or 13 digits give only the last four.
+    /// Text that is not a whole card number gives nothing.
+    fn new(number: &str) -> Option<Self> {
+        let digits: String = number
+            .trim()
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '-'))
+            .collect();
+        if !(12..=19).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(Self {
+            first6: (digits.len() >= 14).then(|| digits[..6].to_owned()),
+            last4: digits[digits.len() - 4..].to_owned(),
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -270,6 +299,10 @@ impl Read {
             CipherType::Identity | CipherType::Card | CipherType::SecureNote => None,
             _ => return Err(denied()),
         };
+        let card = match item.r#type {
+            CipherType::Card => Some(item.card.as_ref().ok_or_else(denied)?),
+            _ => None,
+        };
         let organization_id = item.organization_id.map(|id| id.to_string());
         let collection_ids: Vec<_> = item
             .collection_ids
@@ -312,6 +345,9 @@ impl Read {
                 .filter(|uri| !otp_uri(uri))
                 .collect(),
             has_totp: secret.is_some(),
+            card_number: card
+                .and_then(|view| view.number.as_deref())
+                .and_then(CardNumber::new),
         };
         let Self::Item { totp, now_ms, .. } = self else {
             return serde_json::to_value(summary).map_err(|_| denied());
@@ -328,17 +364,12 @@ impl Read {
         } else {
             None
         };
-        let card = if item.r#type == CipherType::Card {
-            let card = item.card.as_ref().ok_or_else(denied)?;
-            Some(Card {
-                cardholder_name: card.cardholder_name.as_deref(),
-                brand: card.brand.as_deref(),
-                exp_month: card.exp_month.as_deref(),
-                exp_year: card.exp_year.as_deref(),
-            })
-        } else {
-            None
-        };
+        let card = card.map(|view| Card {
+            cardholder_name: view.cardholder_name.as_deref(),
+            brand: view.brand.as_deref(),
+            exp_month: view.exp_month.as_deref(),
+            exp_year: view.exp_year.as_deref(),
+        });
         let identity = if item.r#type == CipherType::Identity {
             Some(Identity::from(item.identity.as_ref().ok_or_else(denied)?))
         } else {
