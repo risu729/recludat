@@ -252,12 +252,17 @@ date of another app's edit after Recludat changed it, and the reverse.
 Recludat does not log arguments. A value given to `set_item_values` still
 passes through the MCP client, its model provider and the Portal. The
 [Portal's log fields](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/mcp_portal_logs/)
-name the tool and not its arguments. Before using the tool for passwords or
-authenticator keys, leave
-[Gateway routing](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/#route-portal-traffic-through-gateway)
-off for this server, because it adds HTTP logging and payload scanning, and
-check the retention of the client. Use `generate` for a new
-password where possible.
+name the tool and not its arguments. If the Portal
+[routes its traffic through Gateway](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/#route-portal-traffic-through-gateway),
+Gateway decrypts each call. It
+[logs no bodies](https://developers.cloudflare.com/cloudflare-one/insights/logs/dashboard-logs/gateway-logs/#http-logs),
+except that Cloudflare keeps the first 512 bytes of a request that ends in an
+error for 30 days. A written value can be among them. Exclude this server's host
+from every Gateway policy with
+[payload logging, prompt logging or forensic copies](https://developers.cloudflare.com/cloudflare-one/data-loss-prevention/dlp-policies/logging-options/),
+which would store more. Check the retention of the client before using the tool
+for passwords or authenticator keys, and use `generate` for a new password where
+possible.
 
 ## Deployment and recovery
 
