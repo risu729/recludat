@@ -464,10 +464,9 @@ test("An MCP client can list and call the packaged tools through authenticated W
       const bad = await invoke("get_item", { ...args, slot: "synthetic_private_argument" });
       assert.equal(bad.isError, true);
       assert.ok(!JSON.stringify(bad).includes("synthetic_private_argument"));
-      // No account is enrolled here. A change that got no answer is never
-      // reported as refused or done.
-      const change = await invoke("trash_item", args);
-      assert.equal(JSON.parse(change.content[0].text).status, "unknown");
+      // No account is enrolled here, so nothing can have been sent.
+      const change = JSON.parse((await invoke("trash_item", args)).content[0].text);
+      assert.deepEqual([change.status, change.reason], ["refused", "unavailable"]);
       await env.AUTH.revoke();
       assert.equal((await invoke("get_item", args)).isError, true);
     } finally {
@@ -530,6 +529,10 @@ test("Each change tool sends one closed, typed request without a password", asyn
   }
   for (const password of ["chosen", { value: "chosen" }, { length: 7 }, { length: 129 }])
     await assert.rejects(changeTool("create_login", { name: "A", password, snapshot }, target));
+  for (const uri of ["shop.example.test", "androidapp://example", "https://user@example.test/"])
+    await assert.rejects(changeTool("create_login", { name: "A", uris: [uri], snapshot }, target));
+  const hidden = { id, name: "A", value: "https://user:@example.test/", snapshot };
+  assert.equal((await changeTool("add_field", hidden, target)).reason, "unsupported-value");
   await assert.rejects(changeTool("delete_item", { id, snapshot }, target));
   assert.deepEqual(sent, []);
   const unknown = { status: "unknown", reason: null, id: null, snapshot: null };

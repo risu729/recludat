@@ -1,163 +1,17 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
-import { openSnapshot, prepareChange } from "../.build/bw_client.js";
 import { submit } from "../workers/sync/session.mjs";
-import { readAccount } from "../workers/vault/account.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
+import { api, decrypt, folder, login, open } from "./changes.mjs";
 import { Journal } from "../workers/vault/journal.mjs";
-import { register } from "./account.mjs";
-import { rawFixture } from "./fixtures.mjs";
 import { database } from "./registered.mjs";
+import { newTicket } from "../workers/ticket.mjs";
 import { compare } from "./setup.mjs";
 
-const api = "https://api.bitwarden.com";
-const folder = "60000000-0000-4000-8000-000000000001";
 const absent = "60000000-0000-4000-8000-000000000009";
-const allClasses = { uppercase: true, lowercase: true, digits: true, symbols: true };
-const login = {
-  name: "Synthetic shop",
-  username: "synthetic@example.test",
-  uris: ["https://shop.example.test/login"],
-  notes: null,
-  folderId: null,
-  password: { length: 24, ...allClasses },
-};
-
-const actions = {
-  archive: (item, date) => ({ ...item, archivedDate: date }),
-  unarchive: (item) => ({ ...item, archivedDate: null }),
-  delete: (item, date) => ({ ...item, deletedDate: date }),
-  restore: (item) => ({ ...item, deletedDate: null }),
-};
-
-// The provider's documented behavior for the fixed routes, over the same
-// encrypted account that Sync reads. Every other request fails the test.
-function provider(sync) {
-  const state = { requests: [], before: null, answer: null, violations: [] };
-  const { raw } = sync;
-  const read = sync.store.fetch;
-  let tick = 0;
-  const date = () => new Date(Date.UTC(2026, 0, 1) + ++tick * 1000).toISOString();
-
-  function apply(method, path, body) {
-    const { ciphers, folders } = raw.sync;
-    if (method === "POST" && path === "/ciphers") {
-      const { encryptedFor, encryptedByKeyId: _key, ...stored } = body;
-      assert.equal(encryptedFor, sync.session.userId);
-      ciphers.push({
-        ...rawFixture("v1").sync.ciphers[0],
-        ...stored,
-        id: crypto.randomUUID(),
-        data: stored.data ?? null,
-        creationDate: date(),
-        revisionDate: date(),
-      });
-      return true;
-    }
-    if (method === "POST" && path === "/folders") {
-      assert.deepEqual(Object.keys(body), ["name"]);
-      folders.push({ id: crypto.randomUUID(), name: body.name, revisionDate: date() });
-      return true;
-    }
-    if (method !== "PUT") return false;
-    if (path === "/ciphers/move") {
-      const found = ciphers.find(({ id }) => id === body.ids[0]);
-      assert.equal(body.ids.length, 1);
-      found.folderId = body.folderId;
-      return true;
-    }
-    const [, id, action] = /^\/ciphers\/([0-9a-f-]{36})(?:\/([a-z]+))?$/u.exec(path) ?? [];
-    const index = ciphers.findIndex((item) => item.id === id);
-    if (index < 0) return false;
-    const item = ciphers[index];
-    if (action) {
-      if (!Object.hasOwn(actions, action) || body !== undefined) return false;
-      ciphers[index] = { ...actions[action](item, date()), revisionDate: date() };
-      return true;
-    }
-    const { encryptedFor, encryptedByKeyId: _key, lastKnownRevisionDate, ...stored } = body;
-    assert.equal(encryptedFor, sync.session.userId);
-    assert.equal(lastKnownRevisionDate, item.revisionDate);
-    ciphers[index] = { ...item, ...stored, data: stored.data ?? null, revisionDate: date() };
-    return true;
-  }
-
-  sync.store.fetch = async (url, init) => {
-    if (url === api + "/sync" || !url.startsWith(api + "/")) return read(url, init);
-    const { value } = await sync.store.load();
-    assert.ok(!value.ready && value.readUntil > Date.now());
-    assert.equal(init.headers.Authorization, "Bearer " + value.session.accessToken);
-    assert.equal(init.redirect, "manual");
-    const path = url.slice(api.length);
-    if (init.method === "GET") {
-      const id = /^\/ciphers\/([0-9a-f-]{36})$/u.exec(path)?.[1];
-      const found = raw.sync.ciphers.find((item) => item.id === id);
-      return found ? Response.json(found) : new Response(null, { status: 404 });
-    }
-    const body = init.body === undefined ? undefined : JSON.parse(init.body);
-    state.requests.push({ method: init.method, path, body });
-    const response = await state.before?.(path, body);
-    if (response) return response;
-    if (!apply(init.method, path, body)) {
-      state.violations.push(init.method + " " + path);
-      return new Response(null, { status: 500 });
-    }
-    return state.answer ? state.answer() : new Response(null, { status: 200 });
-  };
-  return state;
-}
-
-async function open(t, name, enrollment) {
-  const account = await register(t, name, enrollment);
-  const { sync, deps } = account;
-  let sql;
-  database(t, "vault", (value) => {
-    sql = value;
-  });
-  const key = randomBytes(32).toString("base64url");
-  const journal = new Journal({ sql }, key);
-  const upstream = provider(sync);
-  // A sealed item has no separate encrypted name to borrow.
-  const [{ name: label }] = sync.raw.sync.ciphers;
-  if (label)
-    sync.raw.sync.folders.push({
-      id: folder,
-      name: label,
-      revisionDate: "2024-01-30T17:55:36.150Z",
-    });
-  const source = {
-    ...deps.source,
-    submit: (...args) => submit(sync.store, ...args),
-  };
-  const all = { ...deps, source, openSnapshot, prepareChange, journal };
-  const read = (request) => readAccount(deps.store, source, openSnapshot, request);
-  const snapshot = async () => (await read({ op: "items", offset: 0, snapshot: null })).snapshot;
-  const change = async (op, args, expected) =>
-    changeAccount(all, { op, args, snapshot: expected ?? (await snapshot()) });
-  const detail = async (id) => (await read({ op: "item", id, snapshot: null, totp: false })).item;
-  const { id } = sync.raw.sync.ciphers[0];
-  return {
-    ...account,
-    all,
-    upstream,
-    read,
-    snapshot,
-    change,
-    detail,
-    id,
-    raw: sync.raw.sync,
-    source,
-  };
-}
-
-function decrypt(enrollment, wrapped, text) {
-  const user = Uint8Array.fromBase64(enrollment.userKey);
-  const key = wrapped ? nodeSdk.PureCrypto.unwrap_symmetric_key(wrapped, user) : user;
-  return nodeSdk.PureCrypto.symmetric_decrypt_string(text, key);
-}
-
 // Only a wait can turn a lost request into a definite answer.
 function later(t, ms) {
   const now = Date.now();
@@ -210,7 +64,10 @@ test("The password policy selects exactly the requested characters", (t) =>
       { ...policy, length: 129 },
       { ...policy, minimum: 1 },
     ])
-      await assert.rejects(change("create-login", { ...login, password }));
+      assert.equal(
+        (await change("create-login", { ...login, password })).reason,
+        "invalid-request",
+      );
     assert.equal(raw.ciphers.length, 2);
   }));
 
@@ -220,12 +77,14 @@ test("A repeated call reports the first result and never sends again", (t) =>
     const expected = await snapshot();
     const first = await change("create-login", login, expected);
     const second = await change("create-login", login, expected);
-    assert.deepEqual(second, first);
+    // The client has not read the state that is current now.
+    assert.deepEqual(second, { ...first, snapshot: null });
     assert.equal(upstream.requests.length, 1);
     // Another request with the retired snapshot is stale.
     const other = await change("create-folder", { name: "Other" }, expected);
     assert.equal(other.status, "refused");
     assert.equal(other.reason, "stale-snapshot");
+    assert.equal(other.snapshot, null);
     // A new read makes the same arguments a new, deliberate request.
     const third = await change("create-login", login);
     assert.equal(third.status, "done");
@@ -264,6 +123,7 @@ test("A request without a trace stays unknown before it counts as not applied", 
     later(t, 61_000);
     assert.equal((await change("archive", { id }, expected)).status, "not-applied");
     assert.equal(raw.ciphers[0].archivedDate, undefined);
+    assert.notEqual(await snapshot(), expected);
     assert.equal((await change("archive", { id })).status, "done");
     assert.equal(upstream.requests.length, 2);
   }));
@@ -382,8 +242,14 @@ for (const name of ["uri-totp", "uri-passkey"])
       const flag = { id, name: "Verified", type: "boolean", value: "true" };
       assert.equal((await change("add-field", flag)).status, "done");
       assert.equal((await detail(id)).fields.at(-1).value, true);
-      const seed = { ...field, name: "Code", value: "otpauth://totp/demo?secret=JBSWY3DPEHPK3PXP" };
-      assert.equal((await change("add-field", seed)).reason, "unsupported-value");
+      for (const value of [
+        "otpauth://totp/demo?secret=JBSWY3DPEHPK3PXP",
+        "otpauth-migration://offline?data=example",
+        "steam://example",
+      ]) {
+        const seed = { ...field, name: "Code", value };
+        assert.equal((await change("add-field", seed)).reason, "unsupported-value");
+      }
       assert.equal(upstream.requests.length, 2);
     }));
 
@@ -449,9 +315,10 @@ test("Revocation during a change stores nothing and reports nothing as done", (t
       assert.ok(deps.store.revoke(sync.id));
       all.journal.clear();
     };
-    await assert.rejects(change("archive", { id }));
+    assert.equal((await change("archive", { id })).status, "unknown");
     assert.deepEqual(await all.journal.load(sync.id), []);
-    await assert.rejects(change("archive", { id }, "0".repeat(64)));
+    const after = await change("archive", { id }, "0".repeat(64));
+    assert.deepEqual([after.status, after.reason], ["refused", "unavailable"]);
     assert.equal(upstream.requests.length, 1);
   }));
 
@@ -474,12 +341,14 @@ test("Vault rejects requests outside the typed operations", (t) =>
       ["add-field", { id, name: "Region", type: "hidden", value: "Tokyo" }],
       ["add-field", { id, name: "Region", type: "boolean", value: "yes" }],
     ])
-      await assert.rejects(change(op, args), undefined, op);
+      assert.equal((await change(op, args)).reason, "invalid-request", op);
     const expected = await snapshot();
-    await assert.rejects(changeAccount(all, { op: "trash", args: { id }, snapshot: null }));
-    await assert.rejects(
-      changeAccount(all, { op: "trash", args: { id }, snapshot: expected, route: "/accounts" }),
-    );
+    for (const request of [
+      { op: "trash", args: { id }, snapshot: null },
+      { op: "trash", args: { id }, snapshot: expected, route: "/accounts" },
+      null,
+    ])
+      assert.equal((await changeAccount(all, request)).reason, "invalid-request");
     assert.deepEqual(upstream.requests, []);
   }));
 
@@ -538,4 +407,131 @@ test("An account with sealed items keeps their format", (t) =>
     assert.equal(created.status, "done");
     assert.equal((await detail(created.id)).username, login.username);
     assert.equal(upstream.requests.length, 2);
+  }));
+
+test("Unknown content of a sealed item survives a new field", (t) =>
+  compare("v2", async ({ enrollment }) => {
+    const { raw, change, detail, id } = await open(t, "v2", enrollment);
+    // The same synthetic item as a newer client could write it, with
+    // 2048 characters in a property that no released client reads.
+    const { data } = JSON.parse(readFileSync("tests/sealed-item.json", "utf8"));
+    const envelope = (text) => Uint8Array.fromBase64(JSON.parse(text).envelope).length;
+    raw.ciphers[0].data = data;
+    assert.ok(envelope(data) > 2048);
+    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    assert.equal((await change("add-field", field)).status, "done");
+    assert.notEqual(raw.ciphers[0].data, data);
+    assert.ok(envelope(raw.ciphers[0].data) >= envelope(data));
+    assert.deepEqual((await detail(id)).fields.at(-1), {
+      type: "text",
+      name: "Region",
+      value: "Tokyo",
+    });
+  }));
+
+test("A change that fails before Sync takes it can be tried again", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, snapshot, all, source, upstream, id } = await open(t, "v1", enrollment);
+    const { submit: send } = source;
+    source.submit = () => {
+      throw new Error("Worker stopped");
+    };
+    const expected = await snapshot();
+    assert.equal((await change("archive", { id }, expected)).status, "unknown");
+    // The account and its source generation are unchanged.
+    assert.equal(await snapshot(), expected);
+    source.submit = send;
+    later(t, 61_000);
+    const first = await change("archive", { id }, expected);
+    assert.deepEqual([first.status, first.snapshot], ["not-applied", null]);
+    assert.equal((await change("archive", { id }, expected)).status, "not-applied");
+    assert.equal(upstream.requests.length, 0);
+    assert.equal((await change("archive", { id })).status, "done");
+    assert.equal(all.source, source);
+  }));
+
+test("A failure before the journal reports that nothing was sent", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, snapshot, upstream, id, sync } = await open(t, "v1", enrollment);
+    const expected = await snapshot();
+    const { fetch } = sync.store;
+    sync.store.fetch = async () => new Response(null, { status: 503 });
+    const refused = await change("archive", { id }, expected);
+    assert.deepEqual([refused.status, refused.reason], ["refused", "unavailable"]);
+    // After the change itself has left, the same outage leaves it unknown.
+    sync.store.fetch = fetch;
+    upstream.before = () => {
+      sync.store.fetch = async () => new Response(null, { status: 503 });
+    };
+    assert.equal((await change("archive", { id })).status, "unknown");
+    assert.equal(upstream.requests.length, 1);
+  }));
+
+async function emptyJournal(t) {
+  let sql;
+  const store = database(t, "vault", (value) => {
+    sql = value;
+  });
+  const ticket = newTicket("cloud-us");
+  await store.begin(store.status().id, ticket);
+  await store.swap(await store.load(), "active", { enrollment: true });
+  return {
+    journal: new Journal({ sql }, randomBytes(32).toString("base64url")),
+    store,
+    id: ticket.id,
+  };
+}
+
+test("The journal keeps the newest results and every open entry", async (t) => {
+  const { journal, store, id } = await emptyJournal(t);
+  const entry = (index, status = "done") => ({ intent: String(index), status, sentAt: 1000 });
+  let entries = [entry("open", "unknown")];
+  for (let index = 0; index < 250; index++)
+    entries = await journal.save(store, id, [entry(index), ...entries], 1000);
+  const kept = (await journal.load(id)).map(({ intent }) => intent);
+  assert.equal(kept.length, 200);
+  assert.deepEqual(kept.slice(0, 2), ["open", "249"]);
+  assert.equal(kept.at(-1), "51");
+  const day = 24 * 60 * 60 * 1000;
+  assert.equal((await journal.save(store, id, entries, 1000 + day)).length, 1);
+});
+
+test("Text that the hosted provider would reject is refused before sending", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, upstream, id } = await open(t, "v1", enrollment);
+    const long = "\u6771".repeat(2000);
+    const field = await change("add-field", { id, name: "Region", type: "text", value: long });
+    assert.deepEqual([field.status, field.reason], ["refused", "too-long"]);
+    const notes = long.repeat(2);
+    assert.equal((await change("create-login", { ...login, notes })).reason, "too-long");
+    assert.deepEqual(upstream.requests, []);
+    assert.equal(
+      (await change("create-login", { ...login, notes: "a".repeat(5000) })).status,
+      "done",
+    );
+  }));
+
+test("A new field names each file with its own key and leaves older files alone", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, upstream, id } = await open(t, "v1", enrollment);
+    const [item] = raw.ciphers;
+    const { name } = item;
+    const user = Uint8Array.fromBase64(enrollment.userKey);
+    const key = nodeSdk.PureCrypto.wrap_symmetric_key(user, user);
+    const file = {
+      url: "https://files.invalid/link",
+      fileName: name,
+      size: "16",
+      sizeName: "16 B",
+    };
+    item.attachments = [
+      { ...file, id: "with-key", key },
+      { ...file, id: "without-key", key: null },
+    ];
+    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    const result = await change("add-field", field);
+    assert.equal(result.status, "done", result.reason);
+    assert.deepEqual(upstream.requests[0].body.attachments2, {
+      "with-key": { fileName: name, key },
+    });
   }));
