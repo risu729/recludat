@@ -3,7 +3,7 @@
 Recludat gives a trusted, managed browser access to a connected vault while
 keeping the master password in the owner's enrollment browser. Two private
 Workers separate synchronization from decryption. A third Worker provides an
-owner enrollment page for Bitwarden cloud or the deployment's
+owner enrollment page for Bitwarden cloud or the owner's
 [Vaultwarden server](docs/management.md#a-vaultwarden-server) and MCP tools
 behind separate Cloudflare Access applications. The local
 [Pateat](https://github.com/risu729/pateat) backend remains independent.
@@ -98,18 +98,17 @@ these tests or the deployment dry runs.
 ## Deployment
 
 Pull requests validate all three builds and run CodeQL. The
-[CI workflow](.github/workflows/ci.yml) can publish only the current
-protected main head through the production environment. It rebuilds
-without a shared tool cache, checks all three Workers and deploys Vault,
-Sync and MCP in that order. It verifies the release IDs, bindings and
-active traffic after each stage.
+[CI workflow](.github/workflows/ci.yml) can publish only the current protected
+main head through the production environment. It rebuilds without a shared tool
+cache, checks all three Workers and deploys Vault, Sync and MCP in that order.
+It verifies the release IDs, bindings and active traffic after each stage.
 Prepare the [protected deployment](docs/management.md#deployment-and-recovery)
-before enabling the release. Vault and Sync need their secret bindings
-installed beforehand. The first MCP release installs its own from the
-production environment. The shared action verifies each version at full
-traffic and leaves hostnames and triggers unchanged. Preserve compatibility
-between adjacent versions. Verify each deployment after an interrupted
-release.
+before enabling the release. Vault and Sync need their secret bindings installed
+beforehand. The first MCP release installs its own from the production
+environment. The shared action verifies each version at full traffic. Only the
+MCP release applies a hostname, which the build takes from the production
+environment. Preserve compatibility between adjacent versions. Verify each
+deployment after an interrupted release.
 
 ## License
 

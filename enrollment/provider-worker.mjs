@@ -195,7 +195,7 @@ async function unlock(prepared, password) {
   }
 }
 
-async function enroll({ input, vaultwardenOrigin, hosted }) {
+async function enroll({ input, hosted }) {
   const { module, connectionId, server, password, userId } = input;
   const keys = ["module", "connectionId", "server", "email", "password"];
   if (Object.hasOwn(input, "userId")) keys.push("userId");
@@ -206,11 +206,8 @@ async function enroll({ input, vaultwardenOrigin, hosted }) {
   check(v.is(bitwardenEmail, input.email));
   const web = location.protocol === "https:";
   if (hosted) check(web);
-  else if (web) check(location.origin === vaultwardenOrigin && server === vaultwardenOrigin);
-  const profile = providerProfile(
-    { connectionId, environment: serverEnvironment(server) },
-    vaultwardenOrigin,
-  );
+  else if (web) check(server === location.origin);
+  const profile = providerProfile({ connectionId, environment: serverEnvironment(server) });
   const binding = {
     profile,
     email: input.email.toLowerCase(),
@@ -238,16 +235,13 @@ async function enroll({ input, vaultwardenOrigin, hosted }) {
   const prepared = prepareAccount(binding, authenticated, synced.data);
   const enrollment = await unlock(prepared, password);
   prepared.minimumSecurityVersion = enrollment.metadata.securityVersion;
-  const session = admitProviderSession(
-    {
-      ...prepared.binding,
-      ...tokens,
-      minimumSecurityVersion: prepared.minimumSecurityVersion,
-      kdf: prepared.kdf,
-      deviceIdentifier: binding.deviceIdentifier,
-    },
-    { vaultwardenOrigin },
-  );
+  const session = admitProviderSession({
+    ...prepared.binding,
+    ...tokens,
+    minimumSecurityVersion: prepared.minimumSecurityVersion,
+    kdf: prepared.kdf,
+    deviceIdentifier: binding.deviceIdentifier,
+  });
   check(session.expiresAt > Date.now());
   return { enrollment, session, prepared };
 }

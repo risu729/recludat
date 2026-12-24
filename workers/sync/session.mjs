@@ -2,11 +2,7 @@
 // state transitions below. No snapshot, grant verifier or OTP is persisted.
 import { same, tokenClaims } from "../../packages/provider/src/account-response.ts";
 import { admitRelayRequest, relayProvider } from "../../enrollment/provider-relay.mjs";
-import {
-  prepareAccount,
-  providerProfile,
-  sessionTokens,
-} from "../../enrollment/provider-session.mjs";
+import { prepareAccount, sessionTokens } from "../../enrollment/provider-session.mjs";
 import {
   admitProviderSession,
   refreshProvider,
@@ -29,10 +25,12 @@ function profile(ticket) {
   return { connectionId, environment: serverEnvironment(ticket.server) };
 }
 
-// Only the deployment can admit a Vaultwarden server.
-export async function begin(store, expected, ticket) {
-  providerProfile(profile(ticket), store.vaultwardenOrigin);
-  return await store.begin(expected, ticket);
+// The server that the owner chose for the active connection, if there is one.
+export async function server(store) {
+  const { phase, value } = await store.load();
+  check(phase === "active");
+  const { kind, region, baseUrl } = value.session.profile.environment;
+  return kind === "cloud" ? "cloud-" + region : baseUrl;
 }
 
 async function pending(store, id) {
@@ -187,7 +185,6 @@ export async function relay(store, id, index, payload) {
       email: flow.email,
       userId: flow.userId,
       fetch: store.fetch,
-      vaultwardenOrigin: store.vaultwardenOrigin,
     });
     const progress = await advance(ticket, flow, request, result);
     const response = await sealResponse(packet.replyKey, context, result);
@@ -197,8 +194,8 @@ export async function relay(store, id, index, payload) {
   });
 }
 
-function webSession({ vaultwardenOrigin }, input) {
-  const session = admitProviderSession(input, { vaultwardenOrigin });
+function webSession(input) {
+  const session = admitProviderSession(input);
   check(session.profile.connectionId === connectionId);
   check(tokenClaims(session.accessToken, 0).client_id === "web");
   return session;
@@ -217,7 +214,7 @@ export async function stage(store, id, payload) {
     exact(packet, ["session", "digest"]);
     const { digest } = packet;
     validDigest(digest);
-    const session = webSession(store, packet.session);
+    const session = webSession(packet.session);
     check(same(session.profile, profile(ticket)) && session.email === flow.email);
     check(session.userId === flow.userId && session.deviceIdentifier === flow.deviceIdentifier);
     check(session.accountVersion === flow.accountVersion && same(session.kdf, flow.kdf));
@@ -252,7 +249,7 @@ async function active(store, id) {
   const { digest, session, ready, readUntil } = record.value;
   validDigest(digest);
   check(typeof ready === "boolean" && Number.isSafeInteger(readUntil) && readUntil >= 0);
-  webSession(store, session);
+  webSession(session);
   return record;
 }
 
@@ -293,7 +290,6 @@ export async function pull(store, id, format) {
     let received = false;
     try {
       const result = await refreshProvider(session, {
-        vaultwardenOrigin: store.vaultwardenOrigin,
         async fetch(url, init) {
           if (init.method === "POST") {
             // Remove the single-use credential before the grant leaves
@@ -366,8 +362,7 @@ export async function submit(store, id, digest, sourceId, change, keep) {
     return "refused";
   }
   const fetch = store.fetch ?? globalThis.fetch.bind(globalThis);
-  const { vaultwardenOrigin } = store;
-  const result = await sendChange(claim.value.session, change, { fetch, vaultwardenOrigin, keep });
+  const result = await sendChange(claim.value.session, change, { fetch, keep });
   try {
     // Even a change that is undone before the next read retires every
     // selection made before it.

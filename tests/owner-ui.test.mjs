@@ -17,16 +17,18 @@ const pages = new Map([
 const fixture = `
   const mock = globalThis.mock = {
     state: INITIAL_STATE, reads: 0, enrolls: 0, aborts: 0, revocations: 0,
-    steps: [], replies: 0, versions: INITIAL_VERSIONS, deletions: 0, checked: true, server: "cloud-us"
+    steps: [], replies: 0, versions: INITIAL_VERSIONS, deletions: 0, checked: true, server: "cloud-us",
+    connected: CONNECTED
   };
   const refuse = () => { throw new Error("private test diagnostic"); };
   export async function registrationState() {
     mock.reads++;
     if (mock.state === "error") refuse();
-    return { state: mock.state, vaultwarden: VAULTWARDEN };
+    return { state: mock.state, server: mock.state === "active" ? mock.connected : null };
   }
   export async function register(input, { challenge, signal, onCommit }) {
     mock.enrolls++;
+    if (mock.unreachable) throw new Error("unreachable");
     mock.checked &&= input.password === "synthetic input &?#" &&
       input.email === "example@example.test" && input.server === mock.server &&
       !document.querySelector("#password").value && !document.querySelector("#email").value;
@@ -74,7 +76,7 @@ async function probe(
   {
     initial = "empty",
     versions = 0,
-    vaultwarden = null,
+    connected = null,
     path = "/enroll",
     host = origin,
     js = true,
@@ -96,7 +98,7 @@ async function probe(
               fixture
                 .replace("INITIAL_STATE", JSON.stringify(initial))
                 .replace("INITIAL_VERSIONS", JSON.stringify(versions))
-                .replace("VAULTWARDEN", JSON.stringify(vaultwarden)),
+                .replace("CONNECTED", JSON.stringify(connected)),
             ]
           : pages.get(url.pathname);
       if (
@@ -170,7 +172,7 @@ const click = (page, name) => page.getByRole("button", { name, exact: true }).cl
 const mfa = (providers) => ({ kind: "mfa-required", providers });
 const code = "001234";
 
-async function begin(page, steps, server = "cloud-us") {
+async function begin(page, steps, server = "cloud-us", address) {
   await heading(page, "Connect your vault");
   await page.evaluate(
     ({ steps, server }) => {
@@ -178,7 +180,10 @@ async function begin(page, steps, server = "cloud-us") {
     },
     { steps, server },
   );
-  await page.getByLabel("Server", { exact: true }).selectOption(server);
+  await page
+    .getByLabel("Server", { exact: true })
+    .selectOption(address === undefined ? server : "vaultwarden");
+  if (address !== undefined) await page.getByLabel("Vaultwarden address").fill(address);
   await page.getByLabel("Email address").fill("example@example.test");
   await page.getByLabel("Master password").fill("synthetic input &?#");
   await page.getByLabel("Master password").press("Enter");
@@ -227,35 +232,92 @@ test("Owner UI requests an email code once, handles device verification and clea
     { path: "/enroll/" },
   ));
 
-test("Owner UI offers only the Vaultwarden server that the deployment names", async () => {
-  const listed = (page) =>
-    page
-      .locator("#server option:not([disabled])")
-      .evaluateAll((options) =>
-        options.filter(({ hidden }) => !hidden).map(({ value, text }) => [value, text]),
-      );
-  const cloud = [
-    ["cloud-us", "Bitwarden US · bitwarden.com"],
-    ["cloud-eu", "Bitwarden EU · bitwarden.eu"],
-  ];
-  await probe(async (page) => {
+test("Owner UI takes the address of a Vaultwarden server and names the server in the consent", () =>
+  probe(async (page) => {
     await heading(page, "Connect your vault");
-    assert.deepEqual(await listed(page), cloud);
-  });
-  const vaultwarden = "https://vault.example.test";
-  await probe(
+    const consent = page.getByRole("checkbox");
+    const address = page.getByLabel("Vaultwarden address");
+    const named = async (name) =>
+      assert.equal(await page.locator("#destination").innerText(), name);
+    const choose = (label) =>
+      page.getByLabel("Server", { exact: true }).selectOption({ label: label });
+    await named("the selected server");
+    await choose("Bitwarden US · bitwarden.com");
+    await named("bitwarden.com");
+    assert.equal(await address.isVisible(), false);
+    await consent.check();
+    await choose("Vaultwarden · your own server");
+    // Consent never carries over to another server.
+    assert.equal(await consent.isChecked(), false);
+    await named("the selected server");
+    for (const [typed, reason] of [
+      ["", /full HTTPS address/u],
+      ["vault.example.test", /full HTTPS address/u],
+      ["http://vault.example.test", /full HTTPS address/u],
+      ["https://*.example.test", /full HTTPS address/u],
+      ["https://vault.example.test/vault", /without a path/u],
+      ["https://vault.example.test/?a", /without a path/u],
+      ["https://vault.example.test/#a", /without a path/u],
+      ["https://user@vault.example.test", /without a path/u],
+      ["https://vault.bitwarden.com", /Choose Bitwarden US or Bitwarden EU/u],
+      ["https://bitwarden.eu", /Choose Bitwarden US or Bitwarden EU/u],
+    ]) {
+      await address.fill(typed);
+      await named("the selected server");
+      await consent.check();
+      await click(page, "Enroll vault");
+      assert.match(await page.getByRole("alert").innerText(), reason);
+      assert.equal(await consent.isChecked(), false);
+      assert.equal(await address.inputValue(), typed);
+    }
+    await address.fill("https://vault.example.test");
+    await named("vault.example.test");
+    await consent.check();
+    await address.press("End");
+    await address.press("s");
+    assert.equal(await consent.isChecked(), false);
+    await named("vault.example.tests");
+    // A script can change the field without an event.
+    await consent.check();
+    await page.evaluate(() => {
+      document.querySelector("#address").value = "https://changed.example.test";
+    });
+    await click(page, "Enroll vault");
+    assert.match(await page.getByRole("alert").innerText(), /server changed/u);
+    assert.equal(await consent.isChecked(), false);
+    await named("changed.example.test");
+    assert.equal(await page.evaluate(() => globalThis.mock.enrolls), 0);
+    // A failed attempt keeps the address, but nothing that signs in.
+    await page.evaluate(() => {
+      globalThis.mock.unreachable = true;
+    });
+    const server = "https://xn--vlt-qla.example.test:8443";
+    await begin(page, [], server, "HTTPS://Vält.example.test:8443/");
+    await page.getByRole("alert").waitFor();
+    assert.match(
+      await page.getByRole("alert").innerText(),
+      /No usable answer from xn--vlt-qla\.example\.test:8443/u,
+    );
+    assert.equal(await address.inputValue(), "HTTPS://Vält.example.test:8443/");
+    await named("xn--vlt-qla.example.test:8443");
+    assert.equal(await page.getByLabel("Email address").inputValue(), "");
+    await page.evaluate(() => {
+      globalThis.mock.unreachable = false;
+    });
+    await begin(page, [], server, server);
+    await heading(page, "Vault connected");
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+    assert.equal(await page.evaluate(() => document.querySelector("#address").value), "");
+  }));
+
+test("Owner UI names the connected server", () =>
+  probe(
     async (page) => {
-      await heading(page, "Connect your vault");
-      assert.deepEqual(await listed(page), [
-        ...cloud,
-        [vaultwarden, "Vaultwarden · vault.example.test"],
-      ]);
-      await begin(page, [], vaultwarden);
       await heading(page, "Vault connected");
+      assert.match(await page.getByRole("status").innerText(), /to vault\.example\.test\./u);
     },
-    { vaultwarden },
-  );
-});
+    { initial: "active", connected: "https://vault.example.test" },
+  ));
 
 test("Owner UI cancels an unanswered challenge and resets the next enrollment", () =>
   probe(async (page) => {

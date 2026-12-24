@@ -20,7 +20,6 @@ import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
 import { rawFixture } from "./fixtures.mjs";
 import { owner } from "../workers/mcp/enroll.mjs";
 import { serve } from "../workers/mcp/server.mjs";
-import { newTicket } from "../workers/ticket.mjs";
 
 initSync({ module: new WebAssembly.Module(readFileSync(".build/credential_client_bg.wasm")) });
 const host = "owner.example.test";
@@ -181,6 +180,11 @@ function forward(request, ops) {
     const route = req.method + " " + pathname.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4,12}){4}/u, "ID");
     const { op } = known.find(({ target }) => target === route);
     const body = await req.text();
+    if (server === "https://other.example.test") {
+      ops.push(op + " elsewhere");
+      assert.deepEqual(JSON.parse(body), { email: serverEmail });
+      return new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } });
+    }
     assert.ok(server === vaultwardenOrigin && !search);
     assert.ok(!body.includes(v1Password));
     assert.ok(req.headers.get("device-type") === "9" && !req.headers.get("cookie"));
@@ -215,7 +219,8 @@ function cloud(base, { records, forwarding, vaultwarden }) {
         ops.push("password");
         const form = new URLSearchParams(body);
         assert.ok(form.get("grant_type") === "password" && form.get("client_id") === "web");
-        if (!device) {
+        // Each attempt is a new device and needs its own code.
+        if (!form.has("twoFactorToken")) {
           device = form.get("deviceIdentifier");
           return Response.json(
             { error: "invalid_grant", TwoFactorProviders: [0], TwoFactorProviders2: { 0: null } },
@@ -278,15 +283,7 @@ function cloud(base, { records, forwarding, vaultwarden }) {
         }),
       ),
       output("vault", { PROTECTION_KEY: protectedKey() }),
-      output(
-        "sync",
-        {
-          PROTECTION_KEY: protectedKey(),
-          ...(vaultwarden ? { VAULTWARDEN_ORIGIN: text(vaultwardenOrigin) } : {}),
-        },
-        "recludat-sync",
-        runtime(provider),
-      ),
+      output("sync", { PROTECTION_KEY: protectedKey() }, "recludat-sync", runtime(provider)),
       fixture("tester", relayHost, {
         GUEST: service("recludat-sync", "Enrollment"),
         OWNER: {
@@ -359,7 +356,7 @@ async function scanThrough(binding, session) {
 }
 
 async function withOwner(check, { revision, ...upstream } = {}) {
-  const { vaultwarden } = upstream;
+  const { records, vaultwarden } = upstream;
   // Real HTTPS exercises browser-generated Origin and Fetch Metadata.
   // The one-use test certificate never touches disk or the system trust store.
   const pem = execFileSync(
@@ -397,6 +394,7 @@ async function withOwner(check, { revision, ...upstream } = {}) {
   const email = vaultwarden ? serverEmail : v1Email;
   const history = [];
   let saved;
+  let loseFinish = false;
   const submit = (message) =>
     mf.dispatchFetch(base + "/enroll/api", {
       method: "POST",
@@ -430,11 +428,20 @@ async function withOwner(check, { revision, ...upstream } = {}) {
         assert.ok(!/masterPasswordHash|deviceIdentifier|accessToken|userKey|twoFactor/u.test(raw));
         const message = JSON.parse(raw);
         action = message.op;
-        if (action === "finish") saved = message;
+        if (action === "finish") {
+          saved = message;
+          if (loseFinish) {
+            loseFinish = false;
+            history.push([action, 409]);
+            return reply.writeHead(409).end();
+          }
+        }
         init.body = raw;
       }
       const res = await mf.dispatchFetch(url.href, init);
-      if (action) history.push([action, res.status]);
+      // The page counts saved versions after it has shown the state.
+      if (action === "versions") assert.equal(res.status, 200);
+      else if (action) history.push([action, res.status]);
       reply
         .writeHead(res.status, Object.fromEntries(res.headers))
         .end(Buffer.from(await res.arrayBuffer()));
@@ -490,25 +497,81 @@ async function withOwner(check, { revision, ...upstream } = {}) {
     };
     await page.goto(base + "/enroll");
     await checkUi("#setup");
-    // Nobody can enroll another server, even past the page.
-    const { revision: seen, ...before } = await (await submit({ op: "state" })).json();
-    assert.deepEqual(before, {
-      state: "empty",
-      vaultwarden: vaultwarden ? vaultwardenOrigin : null,
-    });
+    const ownerState = async () => await (await submit({ op: "state" })).json();
+    const { revision: seen, ...before } = await ownerState();
+    assert.deepEqual(before, { state: "empty", server: null });
+    // Only the exact origin of a server is accepted, even past the page.
     const { id: unused } = await tester.OWNER.status();
-    const refuse = async (server) => {
+    for (const server of [
+      "http://vaultwarden.example.test",
+      vaultwardenOrigin + "/",
+      vaultwardenOrigin + "/path",
+    ]) {
       assert.equal((await submit({ op: "start", revision: seen, server })).status, 409);
       // Sync refuses it as well, without the check in MCP.
-      assert.equal(await tester.OWNER.begin(unused, newTicket(server)), null);
+      const ticket = { id: crypto.randomUUID(), expiresAt: Date.now() + 60_000, server };
+      assert.equal(await tester.OWNER.begin(unused, ticket), null);
+    }
+    const fillIn = async () => {
+      await page.fill("#email", email);
+      await page.fill("#password", v1Password);
+      await page.check("#consent");
+      await page.click("#enroll");
     };
-    await refuse("https://other.example.test");
-    if (!vaultwarden) await refuse(vaultwardenOrigin);
-    await page.selectOption("#server", vaultwarden ? vaultwardenOrigin : "cloud-eu");
-    await page.fill("#email", email);
-    await page.fill("#password", v1Password);
-    await page.check("#consent");
-    await page.click("#enroll");
+    if (vaultwarden) {
+      await page.selectOption("#server", "vaultwarden");
+      // A mistyped address gets the email only. The page then starts over
+      // without a revocation and keeps the address for a correction.
+      await page.fill("#address", "https://other.example.test");
+      await fillIn();
+      await checkUi("#error");
+      await checkUi("#setup");
+      assert.match(await page.innerText("#error"), /No usable answer from other\.example\.test/u);
+      assert.equal(await page.inputValue("#address"), "https://other.example.test");
+      assert.deepEqual(ops, ["prelogin elsewhere"]);
+      assert.deepEqual(history.splice(0), [
+        ["state", 200],
+        ["start", 200],
+        ["relay", 409],
+        ["revoke", 200],
+        ["state", 200],
+      ]);
+      ops.length = 0;
+      await page.fill("#address", vaultwardenOrigin + "/");
+    } else {
+      await page.selectOption("#server", "cloud-eu");
+      if (!records) {
+        // Canceling clears the attempt, so that a new one can start.
+        await fillIn();
+        await checkUi("#challenge");
+        await page.click("#cancel");
+        await checkUi("#setup");
+        assert.match(await page.innerText("#error"), /Enrollment canceled/u);
+        assert.deepEqual(history.splice(0).slice(-2), [
+          ["revoke", 200],
+          ["state", 200],
+        ]);
+        // From the last step on, only the owner can clear an attempt.
+        loseFinish = true;
+        await fillIn();
+        await checkUi("#challenge");
+        await page.fill("#code", "123456");
+        await page.click("#verify");
+        await checkUi("#connected");
+        assert.match(await page.innerText("#error"), /could not confirm the result/u);
+        assert.deepEqual(history.splice(0).slice(-2), [
+          ["finish", 409],
+          ["state", 200],
+        ]);
+        await page.click("#revoke");
+        await page.click("#confirm");
+        await page.click("#reconnect");
+        await checkUi("#setup");
+        ops.length = 0;
+        history.length = 0;
+      }
+    }
+    await fillIn();
     if (!vaultwarden) {
       await checkUi("#challenge");
       await page.fill("#code", "123456");
@@ -523,6 +586,8 @@ async function withOwner(check, { revision, ...upstream } = {}) {
     assert.ok(history.every(([, status]) => status === 200));
     assert.ok(saved);
     assert.equal((await submit(saved)).status, 409);
+    const { state, server } = await ownerState();
+    assert.deepEqual([state, server], ["active", vaultwarden ? vaultwardenOrigin : "cloud-eu"]);
     // Read only structure/booleans from the synthetic SQLite rows. Evict
     // both isolates so the next read must reopen independent protected state.
     async function restart(empty = false) {
@@ -680,7 +745,7 @@ for (const revision of ["2025-11-25", "2026-07-28"]) {
 }
 
 for (const accountVersion of ["v1", "v2"]) {
-  test(`The owner connects a ${accountVersion.toUpperCase()} account on the deployment's Vaultwarden server`, async (t) => {
+  test(`The owner connects a ${accountVersion.toUpperCase()} account on a Vaultwarden server of the owner's choice`, async (t) => {
     const { send, request, stop } = start(vaultwardenOrigin);
     t.after(stop);
     const { token, input, created } = await seed(send, accountVersion);
@@ -717,7 +782,7 @@ for (const accountVersion of ["v1", "v2"]) {
         assert.equal((await search({ snapshot: first.snapshot })).isError, true);
         assert.ok((await tool("search_items", {})).items[0].favorite);
         assert.ok(ops.slice(4).every((op) => op === "sync"));
-        // Changes use the same pinned server and the owner's own session.
+        // Changes use the same server and the owner's own session.
         let { snapshot } = await tool("search_items", {});
         const change = async (name, args, ...sent) => {
           const count = ops.length;

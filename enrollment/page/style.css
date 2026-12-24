@@ -169,6 +169,12 @@ input[type="checkbox"] {
   accent-color: var(--accent);
 }
 
+.help {
+  margin-top: 0.35rem;
+  color: #455d64;
+  font-size: 0.9375rem;
+}
+
 #code {
   letter-spacing: 0.32em;
 }

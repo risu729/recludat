@@ -66,8 +66,24 @@
             <option value="" disabled selected>Select your server</option>
             <option value="cloud-us">Bitwarden US · bitwarden.com</option>
             <option value="cloud-eu">Bitwarden EU · bitwarden.eu</option>
-            <option id="vaultwarden" value="" hidden disabled></option>
+            <option value="vaultwarden">Vaultwarden · your own server</option>
           </select>
+          <div id="own" hidden>
+            <label for="address">Vaultwarden address</label>
+            <input
+              id="address"
+              type="url"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="https://vault.example.com"
+              aria-describedby="address-help"
+            />
+            <p id="address-help" class="help">
+              Use the address in the server's DOMAIN setting. Cloudflare must reach it over HTTPS
+              without a login page in front.
+            </p>
+          </div>
           <label for="email">Email address</label>
           <input
             id="email"
@@ -81,7 +97,11 @@
           <input id="password" type="password" autocomplete="off" spellcheck="false" required />
           <label class="consent">
             <input id="consent" type="checkbox" autocomplete="off" />
-            I authorize Recludat to sync and unlock my vault for ongoing use.
+            <span>
+              I authorize Recludat to sync and unlock my vault on
+              <strong id="destination">the selected server</strong> for ongoing use. That server
+              receives my email, my codes and a password verifier that can sign in as me.
+            </span>
           </label>
           <button id="enroll" type="button" disabled>Enroll vault</button>
         </fieldset>

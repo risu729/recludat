@@ -36,11 +36,8 @@ jobs:
         run: mise run ci
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          # Test the binding that only a build with a Vaultwarden server has.
-          VAULTWARDEN_ORIGIN: https://vaultwarden.example.test
-      # The builds below are validated as production makes them today.
-      - name: Build the Workers without a Vaultwarden server
-        run: mise run check:output
+          # Test the host declaration that only the production build uses.
+          MCP_HOST: mcp.example.test
       - name: Validate the Vault Worker
         uses: risu729/wrangler-deploy-action@v4.2.0
         with:
@@ -104,20 +101,13 @@ jobs:
       - name: Install locked dependencies
         run: mise deps
       # The deploy action uploads the Build Output; it does not build.
-      # cf prints a shortened binding, which the secret's own mask would miss.
-      - name: Mask every start of the Vaultwarden origin
-        env:
-          VAULTWARDEN_ORIGIN: ${{ secrets.VAULTWARDEN_ORIGIN }}
-        run: |-
-          for ((n = ${#VAULTWARDEN_ORIGIN}; n > 12; n--)); do
-            start="${VAULTWARDEN_ORIGIN:0:n}"
-            echo "::add-mask::${start}"
-          done
-      # Unset, the Sync build pins no Vaultwarden server.
+      # The MCP build declares the host. A build without it would skip it.
       - name: Build and validate the production Workers
         env:
-          VAULTWARDEN_ORIGIN: ${{ secrets.VAULTWARDEN_ORIGIN }}
-        run: mise run check:output
+          MCP_HOST: ${{ secrets.MCP_HOST }}
+        run: |-
+          : "${MCP_HOST:?Missing the protected host}"
+          mise run check:output
       - name: Release only the current main head
         id: current
         env:
@@ -139,6 +129,7 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MCP_HOST: ${{ secrets.MCP_HOST }}
         run: node scripts/check-deployment.mjs
       - name: Deploy the Vault Worker
         id: vault
@@ -157,6 +148,7 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MCP_HOST: ${{ secrets.MCP_HOST }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
         run: node scripts/check-deployment.mjs vault
@@ -177,6 +169,7 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MCP_HOST: ${{ secrets.MCP_HOST }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
           SYNC_VERSION: ${{ steps.sync.outputs.version-id }}
@@ -205,13 +198,15 @@ jobs:
           worker: recludat-mcp
           build-mode: production
           production-strategy: versions
+          deploy-triggers: 'true'
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Verify subdomains, bindings and active versions after release
+      - name: Verify hosts, bindings and active versions after release
         if: ${{ steps.current.outputs.release == 'true' }}
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MCP_HOST: ${{ secrets.MCP_HOST }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
           SYNC_VERSION: ${{ steps.sync.outputs.version-id }}

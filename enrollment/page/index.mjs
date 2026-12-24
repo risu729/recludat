@@ -25,6 +25,7 @@ let attempt;
 let prompt;
 let sentEmail = false;
 let committing = false;
+let named;
 
 function trusted() {
   return (
@@ -38,13 +39,49 @@ function trusted() {
   );
 }
 
+const hosts = { "cloud-us": "bitwarden.com", "cloud-eu": "bitwarden.eu" };
+function hostOf(server) {
+  return hosts[server] ?? new URL(server).host;
+}
+
+// Returns the server's exact origin or throws the reason to show the owner.
+function vaultwarden() {
+  const url = URL.parse(byId("address").value.trim());
+  if (url?.protocol !== "https:" || /[%*]/u.test(url.hostname))
+    throw new Error("Enter the full HTTPS address, such as https://vault.example.com.");
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash)
+    throw new Error("Enter only the server's address, without a path or anything after it.");
+  if (/(?:^|\.)bitwarden\.(?:com|eu)\.?$/u.test(url.hostname))
+    throw new Error("Choose Bitwarden US or Bitwarden EU from the server list instead.");
+  return url.origin;
+}
+function chosen() {
+  const { value } = byId("server");
+  return value === "vaultwarden" ? vaultwarden() : value;
+}
+
+// Consent covers one server. Every change of the server needs a new one.
+function withdraw() {
+  byId("consent").checked = false;
+  byId("enroll").disabled = true;
+}
+function choose() {
+  withdraw();
+  byId("own").hidden = byId("server").value !== "vaultwarden";
+  try {
+    named = chosen();
+  } catch {
+    // The owner may still be typing. Enrolling reports the reason.
+    named = "";
+  }
+  byId("destination").textContent = named ? hostOf(named) : "the selected server";
+}
+
 function show(title, message, ...visible) {
   byId("password").value = "";
   byId("email").value = "";
-  byId("server").value = "";
   byId("code").value = "";
-  byId("consent").checked = false;
-  byId("enroll").disabled = true;
+  withdraw();
   byId("error").hidden = true;
   byId("title").textContent = title;
   byId("status").textContent = message;
@@ -73,6 +110,9 @@ function lock() {
   generation++;
   if (!committing) attempt?.abort();
   clearPrompt();
+  byId("server").value = "";
+  byId("address").value = "";
+  choose();
   show("Enrollment unavailable", "Open this page directly in a trusted browser over HTTPS.");
 }
 
@@ -97,20 +137,12 @@ async function showSaved(current) {
   byId("saved").disabled = false;
 }
 
-// The deployment alone names a Vaultwarden server. The page never takes a URL.
-function offer(vaultwarden) {
-  const option = byId("vaultwarden");
-  option.hidden = option.disabled = vaultwarden === null;
-  option.value = vaultwarden ?? "";
-  option.textContent = vaultwarden ? "Vaultwarden · " + new URL(vaultwarden).host : "";
-}
-
 async function refresh(failure, revoked = false) {
   if (!trusted()) return lock();
   const current = ++generation;
   show("Checking connection…", "Please wait while Recludat checks the stored connection.");
   try {
-    const { state, vaultwarden } = await registrationState();
+    const { state, server } = await registrationState();
     if (current !== generation) return;
     if (!trusted()) return lock();
     if (state === "empty") {
@@ -121,11 +153,10 @@ async function refresh(failure, revoked = false) {
           "reconnect",
         );
       } else {
-        offer(vaultwarden);
         show("Connect your vault", "Choose the server where your account is hosted.", "setup");
       }
     } else if (state === "active") {
-      connected("Recludat has a stored connection.");
+      connected("Recludat has a stored connection" + (server ? " to " + hostOf(server) : "") + ".");
     } else if (state === "incomplete") {
       byId("updates").hidden = true;
       show(
@@ -210,9 +241,9 @@ function answer(send) {
   show(send ? "Sending code…" : "Checking code…", "Keep this page open.", "cancel");
 }
 
-function takeInput() {
+function takeInput(server) {
   const input = {
-    server: byId("server").value,
+    server,
     email: byId("email").value.trim(),
     password: byId("password").value,
   };
@@ -223,9 +254,19 @@ function takeInput() {
 async function enroll() {
   if (!trusted()) return lock();
   if (byId("setup").hidden || !byId("consent").checked || attempt) return;
-  byId("consent").checked = false;
-  byId("enroll").disabled = true;
-  if (!byId("server").value) return problem("Select a server.", "server");
+  withdraw();
+  let server;
+  try {
+    server = chosen();
+  } catch ({ message }) {
+    return problem(message, "address");
+  }
+  if (!server) return problem("Select a server.", "server");
+  // A script or an extension can change a field without an event.
+  if (server !== named) {
+    choose();
+    return problem("The server changed. Check it and agree again.", "consent");
+  }
   if (!byId("email").validity.valid) return problem("Enter a valid email address.", "email");
   if (!byId("password").value) return problem("Enter your master password.", "password");
   const current = ++generation;
@@ -233,9 +274,11 @@ async function enroll() {
   const { signal } = attempt;
   sentEmail = false;
   let success = false;
+  let unreachable = false;
+  const own = !hosts[server];
   try {
     success =
-      (await register(takeInput(), {
+      (await register(takeInput(server), {
         challenge: (request) => challenge(request, signal),
         signal,
         onCommit() {
@@ -248,8 +291,9 @@ async function enroll() {
           );
         },
       })) === true;
-  } catch {
+  } catch ({ message }) {
     // An interrupted attempt can have left part of the connection in place.
+    unreachable = message === "unreachable";
   } finally {
     if (current === generation) {
       const submitted = committing;
@@ -264,7 +308,11 @@ async function enroll() {
         await refresh(
           signal.aborted
             ? "Enrollment canceled."
-            : "Enrollment failed. Check the connection and your sign-in details.",
+            : unreachable
+              ? "No usable answer from " + hostOf(server) + ". Check the server and its address."
+              : own
+                ? "Enrollment failed. Check your sign-in details and that the address matches the server's DOMAIN setting."
+                : "Enrollment failed. Check the connection and your sign-in details.",
         );
       }
     }
@@ -274,6 +322,8 @@ async function enroll() {
 byId("consent").onchange = () => {
   byId("enroll").disabled = !byId("consent").checked;
 };
+byId("server").onchange = choose;
+byId("address").oninput = choose;
 byId("enroll").onclick = enroll;
 byId("provider").onchange = method;
 byId("send").onclick = () => answer(true);
