@@ -305,15 +305,15 @@ a password. Changes apply to personal items only.
 2. **Prepare.** [Vault](../workers/vault/changes.mjs) reads the account again
    and checks the item in its latest state. The
    [WASM module](../crates/bw-client/src/change.rs) generates the password from
-   the characters of Bitwarden's own generator, encrypts and proves that the
-   result opens to the intended item. The password leaves it only as ciphertext.
-   An appended field is encrypted alone under the item's key. All other
-   ciphertext of that item stays byte for byte the same. An item in the sealed
-   format has one ciphertext for everything. Vault adds the field to the
-   decrypted content as it is, including properties that the SDK does not know,
-   and encrypts that content again. The SDK must then read the same item with
-   one more field. Text that the hosted provider would reject as too long after
-   encryption is refused.
+   the characters of Bitwarden's own generator and encrypts. It opens a new
+   login or a sealed item again and proves that it is the intended one. The
+   password leaves it only as ciphertext. An appended field is encrypted alone
+   under the item's key. All other ciphertext of that item stays byte for byte
+   the same. An item in the sealed format has one ciphertext for everything.
+   Vault adds the field to the decrypted content as it is, including properties
+   that the SDK does not know, and encrypts that content again. The SDK must
+   then read the same item with one more field. Text that the hosted provider
+   would reject as too long after encryption is refused.
 3. **Record.** Before it sends, Vault writes the intent to its
    [journal](../workers/vault/journal.mjs), protected like the account row. An
    entry holds IDs, fingerprints and the result, and no value or name. Results
@@ -327,15 +327,19 @@ a password. Changes apply to personal items only.
    record has a property that the update would drop. It sends once. A provider
    token could do more than these routes, so this limit rests on Sync's code.
 5. **Reconcile.** A fresh sync decides the result, whatever the provider
-   answered. A new item is recognized by its own ciphertext.
+   answered. A new item is recognized by its own ciphertext. Another client's
+   edit encrypts it anew and erases that trace. A lost change therefore counts
+   as not applied only if the item is untouched, or if no item or folder was
+   added or removed. The result carries the new snapshot only if nothing else in
+   the account changed since the client's read.
 
 | Status | Meaning |
 | --- | --- |
 | `done` | The fresh read shows the change and nothing else changed in the item. |
 | `unchanged` | The item already was in that state. Nothing was sent. |
 | `refused` | This call sent nothing. The reason comes from a fixed list. `name-in-use` can reveal the name of a hidden field, never its value. |
-| `not-applied` | The provider rejected the change, or it left no trace for 60 seconds. |
-| `conflict` | The change arrived and something else in the item changed too, or an accepted change is missing. |
+| `not-applied` | The change did not happen. The provider rejected it, or everything it could have changed was untouched after 60 seconds. |
+| `conflict` | Another edit came in between, or an accepted change is missing. The change may or may not be there. Read before trying again. |
 | `unknown` | No fresh read could settle it yet. Another change of the same item waits. |
 
 Repeating a call with the same arguments, including the old snapshot, reports

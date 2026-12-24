@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createDecipheriv, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
@@ -307,6 +307,67 @@ test("Another edit during a change is reported as a conflict", (t) =>
     assert.ok(raw.ciphers[0].archivedDate);
   }));
 
+test("A lost creation is never denied after another client edited its result", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, snapshot, upstream, sync, id } = await open(t, "v1", enrollment);
+    const { fetch } = sync.store;
+    // The provider applies the change. Its answer and all later reads fail.
+    const lose = () => {
+      let sent = false;
+      sync.store.fetch = async (url, init) => {
+        if (sent) return new Response(null, { status: 503 });
+        const response = await fetch(url, init);
+        sent = !["GET", undefined].includes(init.method) && url.startsWith(api + "/");
+        if (sent) throw new Error("Connection lost");
+        return response;
+      };
+    };
+    // Any text of the same key stands for a fresh encryption.
+    const other = raw.ciphers[0].notes ?? raw.ciphers[0].name;
+    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    let waited = 0;
+    for (const [op, args, edit] of [
+      ["create-login", login, () => (raw.ciphers.at(-1).name = raw.ciphers.at(-1).login.username)],
+      ["create-folder", { name: "Travel" }, () => (raw.folders.at(-1).name = other)],
+      ["add-field", field, () => (raw.ciphers[0].fields.at(-1).value = other)],
+      [
+        "archive",
+        { id },
+        () => Object.assign(raw.ciphers[0], { archivedDate: null, notes: other, favorite: true }),
+      ],
+    ]) {
+      const expected = await snapshot();
+      const sent = upstream.requests.length;
+      lose();
+      assert.equal((await change(op, args, expected)).status, "unknown", op);
+      sync.store.fetch = fetch;
+      edit();
+      later(t, 61_000 * ++waited);
+      const result = await change(op, args, expected);
+      assert.deepEqual([result.status, result.snapshot], ["conflict", null], op);
+      assert.equal(upstream.requests.length, sent + 1, op);
+    }
+    assert.equal(raw.ciphers.length, 2);
+  }));
+
+test("A result has no snapshot if anything else changed in the meantime", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { raw, change, upstream, id } = await open(t, "v1", enrollment);
+    const { id: second } = await change("create-login", login);
+    const edits = [
+      () => (raw.ciphers.find((item) => item.id === second).favorite = true),
+      () => raw.folders.pop(),
+      () => raw.ciphers.pop(),
+    ];
+    for (const [index, edit] of edits.entries()) {
+      upstream.before = () => void edit();
+      const result = await change(index % 2 ? "unarchive" : "archive", { id });
+      assert.deepEqual([result.status, result.snapshot], ["done", null]);
+    }
+    upstream.before = null;
+    assert.ok((await change("unarchive", { id })).snapshot);
+  }));
+
 test("Revocation during a change stores nothing and reports nothing as done", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { change, upstream, id, deps, sync, all } = await open(t, "v1", enrollment);
@@ -409,19 +470,54 @@ test("An account with sealed items keeps their format", (t) =>
     assert.equal(upstream.requests.length, 2);
   }));
 
+// Open a sealed item without the SDK, which hides what it does not know.
+function unseal(enrollment, { key, data }) {
+  const user = Uint8Array.fromBase64(enrollment.userKey);
+  const { unwrap_symmetric_key: unwrap } = nodeSdk.PureCrypto;
+  const { wrapped_cek, envelope } = JSON.parse(data);
+  // Both are COSE structures with fixed layouts for this algorithm.
+  const cose = Buffer.from(unwrap(wrapped_cek, unwrap(key, user)));
+  const marker = Buffer.from("5820", "hex");
+  const secret = cose.subarray(cose.indexOf(marker) + 2).subarray(0, 32);
+  const bytes = Buffer.from(envelope, "base64");
+  assert.equal(bytes.subarray(0, 2).toString("hex"), "8358");
+  const header = bytes.subarray(1, 3 + bytes[2]);
+  const rest = bytes.subarray(3 + bytes[2]);
+  assert.equal(rest.subarray(0, 3).toString("hex"), "a1054c");
+  assert.equal(rest[15], 0x59);
+  const text = rest.subarray(18, 18 + rest.readUInt16BE(16));
+  const decipher = createDecipheriv("aes-256-gcm", secret, rest.subarray(3, 15));
+  decipher.setAAD(
+    Buffer.concat([Buffer.from("\x83\x68Encrypt0", "latin1"), header, Buffer.of(0x40)]),
+  );
+  decipher.setAuthTag(text.subarray(-16));
+  const padded = Buffer.concat([decipher.update(text.subarray(0, -16)), decipher.final()]);
+  // The last byte counts the padding.
+  return padded.subarray(0, -padded.at(-1));
+}
+
 test("Unknown content of a sealed item survives a new field", (t) =>
   compare("v2", async ({ enrollment }) => {
     const { raw, change, detail, id } = await open(t, "v2", enrollment);
     // The same synthetic item as a newer client could write it, with
     // 2048 characters in a property that no released client reads.
     const { data } = JSON.parse(readFileSync("tests/sealed-item.json", "utf8"));
-    const envelope = (text) => Uint8Array.fromBase64(JSON.parse(text).envelope).length;
     raw.ciphers[0].data = data;
-    assert.ok(envelope(data) > 2048);
+    const before = unseal(enrollment, raw.ciphers[0]);
+    assert.ok(before.includes("futureProperty") && before.includes("x".repeat(2048)));
     const field = { id, name: "Region", type: "text", value: "Tokyo" };
     assert.equal((await change("add-field", field)).status, "done");
     assert.notEqual(raw.ciphers[0].data, data);
-    assert.ok(envelope(raw.ciphers[0].data) >= envelope(data));
+    // Nothing but one entry and the length of the list may differ.
+    const after = unseal(enrollment, raw.ciphers[0]);
+    const start = before.findIndex((byte, index) => byte !== after[index]);
+    assert.equal(after[start], before[start] + 1);
+    const tail = before.subarray(start + 1);
+    const added = after.length - before.length;
+    let kept = 0;
+    while (kept < tail.length && tail[kept] === after[start + 1 + kept]) kept++;
+    assert.ok(added > 0);
+    assert.deepEqual(after.subarray(start + 1 + kept + added), tail.subarray(kept));
     assert.deepEqual((await detail(id)).fields.at(-1), {
       type: "text",
       name: "Region",
