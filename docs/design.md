@@ -443,10 +443,11 @@ to offer the read tool `list_changes`, also through the MCP Portal.
   revokes the account stays `unknown`, because its journal entry is gone.
 - **Attribution.** `changedBy` is `recludat` only for a `done` change if the
   provider accepted the request, or if the fresh read found new ciphertext that
-  Vault had produced. Archiving, moving, clearing a value and removing a URI
-  produce none, so another client can cause the same state. If the provider's
-  answer to one of these was lost, `changedBy` is `unknown` although the result
-  is `done`. An accepted request does not exclude that another client set the
+  Vault had produced. Archiving and moving produce none. In an item without
+  the sealed format neither does removing a URI or clearing a value that has no
+  history. Another client can cause the same state. If the provider's answer
+  to such a change was lost, `changedBy` is `unknown` although the result is
+  `done`. An accepted request does not exclude that another client set the
   same state a moment earlier, between Sync's comparison and the write.
 - **No conclusion about others.** The tool never names another editor, and a
   revision date does not identify one. Not every change advances the date. A

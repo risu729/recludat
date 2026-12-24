@@ -153,6 +153,19 @@ test("A lost answer never claims a state that another client could have set", (t
     assert.deepEqual(await set(null), ["set-values", made.id, "done", "unknown"]);
   }));
 
+test("A sealed item found after a lost answer is always Recludat's own", (t) =>
+  compare("v2", async ({ enrollment }) => {
+    const { change, list, raw, upstream } = await start(t, "v2", enrollment);
+    const { id } = await change("create-login", login);
+    assert.ok(raw.ciphers.at(-1).data);
+    upstream.answer = lose;
+    for (const value of ["other", null]) {
+      const values = [{ field: "username", name: null, value, generate: null }];
+      assert.equal((await change("set-values", { id, values, overwrite: true })).status, "done");
+      assert.deepEqual(brief((await list())[0]), ["set-values", id, "done", "recludat"]);
+    }
+  }));
+
 test("A result found by a later call does not name a later revision", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { change, list, upstream, raw, source } = await start(t, "v1", enrollment);

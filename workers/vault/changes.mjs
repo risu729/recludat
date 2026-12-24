@@ -319,7 +319,8 @@ async function prepareOverwrite(input, found, base, encrypt, copies) {
       id: args.id,
       base,
       after: await rest({ ...found, ...next }, []),
-      unique: isUnique(next, found),
+      // A sealed item is encrypted anew as a whole.
+      unique: Boolean(result.sealed) || isUnique(next, found),
     },
   };
 }
