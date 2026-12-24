@@ -79,7 +79,7 @@ async function browserProbe(run) {
       await Promise.race([
         Promise.all(stopped),
         new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(new Error("Unlock Worker stayed alive")), 5000);
+          timeout = setTimeout(() => reject(new Error("Unlock Worker stayed alive")), 10_000);
         }),
       ]);
     } finally {

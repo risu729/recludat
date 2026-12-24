@@ -43,9 +43,12 @@ jobs:
             ~/.cargo/git/db
             target
           key: >-
-            cargo-${{ runner.os }}-${{ hashFiles('mise.toml', 'Cargo.toml',
-            'Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+            cargo-${{ runner.os }}-${{ hashFiles('mise.toml', '**/Cargo.toml',
+            'Cargo.lock', 'scripts/wasm.mjs') }}
+          # Cargo never removes old builds, so main starts each new cache empty.
+          restore-keys: >-
+            ${{ github.ref != 'refs/heads/main'
+            && format('cargo-{0}-', runner.os) || '' }}
       # The runner image already has every library that Chromium links.
       - name: Install the extension test browser
         run: mise run browser:install
