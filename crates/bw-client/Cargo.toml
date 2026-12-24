@@ -10,23 +10,23 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-base64 = "0.23.1"
+base64 = "=0.23.1"
 bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "69320d32075c0dc27a893e35ecaecbc7671b3e7e", features = ["internal", "wasm"] }
 bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "69320d32075c0dc27a893e35ecaecbc7671b3e7e" }
 bitwarden-random = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "69320d32075c0dc27a893e35ecaecbc7671b3e7e" }
 bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "69320d32075c0dc27a893e35ecaecbc7671b3e7e" }
-chrono = { version = "0.4.46", default-features = false }
-ciborium = { version = "0.2", default-features = false }
+chrono = { version = "=0.4.46", default-features = false }
+ciborium = { version = "=0.2.2", default-features = false }
 js-sys = "=0.3.107"
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
-rand = { version = "0.10.3", default-features = false }
+rand = { version = "=0.10.3", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.11.1"
-url = "2.5.9"
+sha2 = "=0.11.1"
+url = "=2.5.9"
 wasm-bindgen.workspace = true
 wasm-bindgen-futures = "=0.4.80"
-zeroize = "1.9.1"
+zeroize = "=1.9.1"
 
 [lints]
 workspace = true
