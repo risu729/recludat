@@ -23,7 +23,7 @@ const fixture = `
   export async function registrationState() {
     mock.reads++;
     if (mock.state === "error") refuse();
-    return mock.state;
+    return { state: mock.state, vaultwarden: VAULTWARDEN };
   }
   export async function register(input, { challenge, signal, onCommit }) {
     mock.enrolls++;
@@ -74,6 +74,7 @@ async function probe(
   {
     initial = "empty",
     versions = 0,
+    vaultwarden = null,
     path = "/enroll",
     host = origin,
     js = true,
@@ -94,7 +95,8 @@ async function probe(
               "text/javascript",
               fixture
                 .replace("INITIAL_STATE", JSON.stringify(initial))
-                .replace("INITIAL_VERSIONS", JSON.stringify(versions)),
+                .replace("INITIAL_VERSIONS", JSON.stringify(versions))
+                .replace("VAULTWARDEN", JSON.stringify(vaultwarden)),
             ]
           : pages.get(url.pathname);
       if (
@@ -169,14 +171,14 @@ const mfa = (providers) => ({ kind: "mfa-required", providers });
 const code = "001234";
 
 async function begin(page, steps, server = "cloud-us") {
-  await heading(page, "Connect Bitwarden");
+  await heading(page, "Connect your vault");
   await page.evaluate(
     ({ steps, server }) => {
       Object.assign(globalThis.mock, { steps, server });
     },
     { steps, server },
   );
-  await page.getByLabel("Bitwarden region").selectOption(server);
+  await page.getByLabel("Server", { exact: true }).selectOption(server);
   await page.getByLabel("Email address").fill("example@example.test");
   await page.getByLabel("Master password").fill("synthetic input &?#");
   await page.getByLabel("Master password").press("Enter");
@@ -225,6 +227,36 @@ test("Owner UI requests an email code once, handles device verification and clea
     { path: "/enroll/" },
   ));
 
+test("Owner UI offers only the Vaultwarden server that the deployment names", async () => {
+  const listed = (page) =>
+    page
+      .locator("#server option:not([disabled])")
+      .evaluateAll((options) =>
+        options.filter(({ hidden }) => !hidden).map(({ value, text }) => [value, text]),
+      );
+  const cloud = [
+    ["cloud-us", "Bitwarden US · bitwarden.com"],
+    ["cloud-eu", "Bitwarden EU · bitwarden.eu"],
+  ];
+  await probe(async (page) => {
+    await heading(page, "Connect your vault");
+    assert.deepEqual(await listed(page), cloud);
+  });
+  const vaultwarden = "https://vault.example.test";
+  await probe(
+    async (page) => {
+      await heading(page, "Connect your vault");
+      assert.deepEqual(await listed(page), [
+        ...cloud,
+        [vaultwarden, "Vaultwarden · vault.example.test"],
+      ]);
+      await begin(page, [], vaultwarden);
+      await heading(page, "Vault connected");
+    },
+    { vaultwarden },
+  );
+});
+
 test("Owner UI cancels an unanswered challenge and resets the next enrollment", () =>
   probe(async (page) => {
     await begin(page, [
@@ -235,7 +267,7 @@ test("Owner UI cancels an unanswered challenge and resets the next enrollment", 
     await page.waitForFunction(() => globalThis.mock.replies === 1);
     await page.getByLabel("Six-digit code").fill(code);
     await click(page, "Cancel enrollment");
-    await heading(page, "Connect Bitwarden");
+    await heading(page, "Connect your vault");
     assert.equal(
       await page.evaluate(
         () =>
@@ -257,7 +289,7 @@ test("Owner UI cancels an unanswered challenge and resets the next enrollment", 
 
 test("Owner UI clears invalid submissions, cancels pending sign-in and locks on page exit", () =>
   probe(async (page) => {
-    await heading(page, "Connect Bitwarden");
+    await heading(page, "Connect your vault");
     await page.getByLabel("Master password").fill("synthetic input &?#");
     await page.getByRole("checkbox").check();
     await click(page, "Enroll vault");
@@ -273,7 +305,7 @@ test("Owner UI clears invalid submissions, cancels pending sign-in and locks on 
     });
     await begin(page, []);
     await click(page, "Cancel enrollment");
-    await heading(page, "Connect Bitwarden");
+    await heading(page, "Connect your vault");
     assert.equal(await page.evaluate(() => globalThis.mock.aborts === 1), true);
     await page.getByLabel("Master password").fill("synthetic input &?#");
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
@@ -282,7 +314,7 @@ test("Owner UI clears invalid submissions, cancels pending sign-in and locks on 
     await page.evaluate(() =>
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
     );
-    await heading(page, "Connect Bitwarden");
+    await heading(page, "Connect your vault");
     assert.equal(await page.evaluate(() => globalThis.mock.reads), 3);
   }));
 
@@ -328,7 +360,7 @@ test("Owner UI stops cancellation at commit and rechecks interrupted finishes", 
 test("Owner UI refuses unknown challenges and rechecks partial enrollment after a failure", () =>
   probe(async (page) => {
     await begin(page, [[mfa([9]), null]]);
-    await heading(page, "Connect Bitwarden");
+    await heading(page, "Connect your vault");
     await page.getByRole("alert").waitFor();
     await page.evaluate(() => {
       globalThis.mock.fail = true;
@@ -369,7 +401,7 @@ test("Owner UI blocks replacement and requires a separate confirmation and resta
         await heading(page, "Connection revoked");
         assert.equal(await page.locator("#setup").isVisible(), false);
         await click(page, "Start new enrollment");
-        await heading(page, "Connect Bitwarden");
+        await heading(page, "Connect your vault");
         assert.equal(
           await page.evaluate(() => globalThis.mock.revocations === 2 && !globalThis.mock.enrolls),
           true,
@@ -383,7 +415,7 @@ test("Owner UI blocks replacement and requires a separate confirmation and resta
 test("Owner UI deletes saved item versions separately from the connection", async () => {
   for (const [initial, title] of [
     ["active", "Vault connected"],
-    ["empty", "Connect Bitwarden"],
+    ["empty", "Connect your vault"],
   ]) {
     await probe(
       async (page) => {
@@ -448,7 +480,7 @@ test("Owner UI stays inert without JavaScript, trusted top-level HTTPS or a know
           globalThis.mock.state = "empty";
         });
         await click(page, "Check again");
-        await heading(page, "Connect Bitwarden");
+        await heading(page, "Connect your vault");
       } else if (options.js !== false) {
         await heading(page, "Enrollment unavailable");
         assert.equal(await page.evaluate(() => globalThis.mock.reads), 0);

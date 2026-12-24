@@ -41,7 +41,7 @@
           <dd>Your master password stays here. Your browser unlocks the account key.</dd>
           <dt>Sync</dt>
           <dd>
-            Sync relays your email, password verifier and one-time codes to Bitwarden only during
+            Sync relays your email, password verifier and one-time codes to your server only during
             enrollment. It keeps the protected session, the latest digest and, for one year, an
             encrypted copy of each item that Recludat overwrites. It cannot decrypt them.
           </dd>
@@ -61,11 +61,12 @@
         <p id="error" role="alert" hidden></p>
         <!-- No form, named inputs or submit buttons, even if the script fails. -->
         <fieldset id="setup" aria-labelledby="title" hidden disabled>
-          <label for="server">Bitwarden region</label>
+          <label for="server">Server</label>
           <select id="server" required autocomplete="off">
-            <option value="" disabled selected>Select your account region</option>
-            <option value="cloud-us">US · bitwarden.com</option>
-            <option value="cloud-eu">EU · bitwarden.eu</option>
+            <option value="" disabled selected>Select your server</option>
+            <option value="cloud-us">Bitwarden US · bitwarden.com</option>
+            <option value="cloud-eu">Bitwarden EU · bitwarden.eu</option>
+            <option id="vaultwarden" value="" hidden disabled></option>
           </select>
           <label for="email">Email address</label>
           <input

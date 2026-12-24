@@ -174,7 +174,12 @@ export function createHost(deps, turns = createTurns()) {
       const { id, phase, value } = await deps.store.load();
       if (phase !== "active" || !value.enrollment) return null;
       const { metadata, profile } = value.enrollment;
-      return { userId: metadata.userId, keyGeneration: id, region: profile.environment.region };
+      const { kind, region, baseUrl } = profile.environment;
+      return {
+        userId: metadata.userId,
+        keyGeneration: id,
+        ...(kind === "cloud" ? { region } : { server: baseUrl }),
+      };
     },
     async request(session, body) {
       const { launchId, account } = pinned(session);

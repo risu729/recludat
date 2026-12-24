@@ -26,6 +26,10 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
   // Check the release contract before substituting synthetic local bindings.
   // The private protocol fixtures run without any connected owner account.
   const env = { ...config.env };
+  // Only a build with a Vaultwarden server pins one, and only in Sync.
+  const { VAULTWARDEN_ORIGIN: pinned } = process.env;
+  assert.deepEqual(env.VAULTWARDEN_ORIGIN, worker === "sync" && pinned ? text(pinned) : undefined);
+  delete env.VAULTWARDEN_ORIGIN;
   const required =
     worker === "mcp"
       ? ["MCP_HOST", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE", "OWNER_SUBJECT"]

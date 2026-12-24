@@ -1,5 +1,5 @@
 import { authorize } from "./access.mjs";
-import { check, exact, fingerprint } from "../wire.mjs";
+import { check, exact, fingerprint, serverEnvironment } from "../wire.mjs";
 import { generation, newTicket } from "../ticket.mjs";
 
 const base = "/enroll";
@@ -83,6 +83,12 @@ async function inspect(sync, vault) {
   const revision = await fingerprint(JSON.stringify([s.id, v.id]));
   return { syncId: s.id, vaultId: v.id, visible: { state, revision } };
 }
+// Sync's deployment pins the server. It also refuses any other one itself.
+async function vaultwarden(sync) {
+  const origin = await sync.vaultwarden();
+  check(origin === null || serverEnvironment(origin).kind === "self-hosted");
+  return origin;
+}
 async function operation(request, env) {
   const input = await json(request);
   const sync = env.OWNER_SYNC;
@@ -90,7 +96,12 @@ async function operation(request, env) {
   const { op, id } = input;
   if (op === "state") {
     exact(input, ["op"]);
-    return (await inspect(sync, vault)).visible;
+    const [{ visible }, offered] = await Promise.all([
+      inspect(sync, vault),
+      // Without this answer the owner can still see and revoke the connection.
+      vaultwarden(sync).catch(() => null),
+    ]);
+    return { ...visible, vaultwarden: offered };
   }
   if (op === "versions") {
     exact(input, ["op"]);
@@ -115,6 +126,8 @@ async function operation(request, env) {
     }
     check(visible.state === "empty");
     const ticket = newTicket(input.server);
+    if (serverEnvironment(ticket.server).kind === "self-hosted")
+      check(ticket.server === (await vaultwarden(sync)));
     const [syncKey, vaultKey] = await Promise.all([
       sync.begin(syncId, ticket),
       vault.begin(vaultId, ticket),

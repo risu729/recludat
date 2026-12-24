@@ -1,5 +1,13 @@
 import { unseal } from "../protection.mjs";
-import { check, exact, sameStamp, stampOf, fingerprint, parse } from "../wire.mjs";
+import {
+  check,
+  exact,
+  sameStamp,
+  serverEnvironment,
+  stampOf,
+  fingerprint,
+  parse,
+} from "../wire.mjs";
 import { binding, connectionId, generation, live } from "../ticket.mjs";
 import { manage } from "./management.mjs";
 import { catalogInput, openVerified, validateRecord } from "./operations.mjs";
@@ -9,12 +17,10 @@ function admit(enrollment, ticket) {
   const { metadata, profile, userKey } = enrollment;
   exact(metadata, ["userId", "connectionId", "accountVersion", "securityVersion"]);
   exact(profile, ["connectionId", "environment"]);
-  exact(profile.environment, ["kind", "region"]);
+  const environment = serverEnvironment(ticket.server);
+  exact(profile.environment, Object.keys(environment));
   check(profile.connectionId === connectionId && metadata.connectionId === connectionId);
-  check(
-    profile.environment.kind === "cloud" &&
-      profile.environment.region === (ticket.server === "cloud-us" ? "us" : "eu"),
-  );
+  for (const name in environment) check(profile.environment[name] === environment[name]);
   check(typeof enrollment.email === "string" && enrollment.email.length <= 320);
   check(typeof userKey === "string" && userKey.length > 0 && userKey.length <= 4096);
   check(

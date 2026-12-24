@@ -1,6 +1,6 @@
 import { enrollProvider } from "./provider.mjs";
 import { binding, connectionId, live } from "../workers/ticket.mjs";
-import { check, exact, fingerprint } from "../workers/wire.mjs";
+import { check, exact, fingerprint, serverEnvironment } from "../workers/wire.mjs";
 import { recipient, seal } from "../workers/protection.mjs";
 import { unsealResponse } from "../workers/response-packet.mjs";
 
@@ -37,12 +37,14 @@ export async function registrationState() {
   const current = ++version;
   observed = undefined;
   const result = await call({ op: "state" });
-  exact(result, ["state", "revision"]);
+  exact(result, ["state", "revision", "vaultwarden"]);
   check(["empty", "active", "incomplete"].includes(result.state));
   check(typeof result.revision === "string" && /^[0-9a-f]{64}$/u.test(result.revision));
+  if (result.vaultwarden !== null)
+    check(serverEnvironment(result.vaultwarden).kind === "self-hosted");
   check(current === version);
   observed = result;
-  return result.state;
+  return { state: result.state, vaultwarden: result.vaultwarden };
 }
 export async function revoke() {
   check(observed && observed.state !== "empty");
@@ -66,12 +68,14 @@ export async function register(input, { signal, challenge, onCommit }) {
   try {
     trusted();
     check(observed?.state === "empty" && !signal.aborted);
-    const { revision } = observed;
+    const { revision, vaultwarden } = observed;
     const current = ++version;
     observed = undefined;
     exact(input, ["email", "password", "server"]);
     const { server } = input;
-    check(["cloud-us", "cloud-eu"].includes(server));
+    // Sync offers at most one Vaultwarden server and never one typed here.
+    const vaultwardenOrigin = vaultwarden ?? undefined;
+    check(serverEnvironment(server).kind === "cloud" || server === vaultwardenOrigin);
     const response = await fetch("/enroll/provider.wasm", {
       cache: "no-store",
       mode: "same-origin",
@@ -100,7 +104,7 @@ export async function register(input, { signal, challenge, onCommit }) {
     }
     const { enrollment, session, prepared } = await enrollProvider(
       { module, connectionId, server, email: input.email, password: input.password },
-      { challenge, signal, relay },
+      { challenge, signal, relay, vaultwardenOrigin },
     );
     input.password = "";
     const digest = await fingerprint(JSON.stringify(prepared));
@@ -116,7 +120,7 @@ export async function register(input, { signal, challenge, onCommit }) {
     return (
       current === version &&
       result.ok === true &&
-      (await registrationState()) === "active" &&
+      (await registrationState()).state === "active" &&
       result.revision === observed.revision
     );
   } catch {

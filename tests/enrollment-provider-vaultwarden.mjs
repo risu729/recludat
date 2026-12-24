@@ -129,7 +129,7 @@ async function probe(context, start, request, { email, password }, web) {
   await tab.waitForFunction(() => typeof globalThis.providerProbe === "function", undefined, {
     timeout: 10_000,
   });
-  const input = { connectionId: "isolated", server: "vaultwarden", email, password };
+  const input = { connectionId: "isolated", server: vaultwardenOrigin, email, password };
   const run = (pin) =>
     tab.evaluate((args) => globalThis.providerProbe(...args), [input, [], undefined, pin]);
   assert.ok((await run(undefined)).rejected);
