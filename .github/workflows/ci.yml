@@ -29,7 +29,7 @@ jobs:
       - name: Install tools
         uses: jdx/mise-action@v5.6.2
         with:
-          version: 2026.12.13
+          version: 2026.12.15
       # Only a main run writes the cache, so that every pull request can read it
       # and none fills the storage with a copy of its own. The jobs that release
       # never restore it.
@@ -128,7 +128,7 @@ jobs:
       - name: Install locked tools
         uses: jdx/mise-action@v5.6.2
         with:
-          version: 2026.12.13
+          version: 2026.12.15
           cache: 'false'
       # Install the locked dependencies before any step that holds the token.
       - name: Install locked dependencies
