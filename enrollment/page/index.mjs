@@ -1,9 +1,9 @@
 import {
-  deleteVersions,
+  deleteHistory,
   registrationState,
   register,
   revoke,
-  savedVersions,
+  savedHistory,
 } from "../registration.mjs";
 
 const byId = (id) => document.getElementById(id);
@@ -123,16 +123,20 @@ function connected(message) {
 
 // Shown beside the connection state. Failing to count them must not hide it.
 async function showSaved(current) {
-  let count = 0;
+  let saved;
   try {
-    count = await savedVersions();
+    saved = await savedHistory();
   } catch {
     return;
   }
-  if (current !== generation || !trusted() || count === 0) return;
+  const { versions, changes } = saved;
+  if (current !== generation || !trusted() || versions + changes === 0) return;
   byId("saved-title").textContent =
-    (count === 1 ? "1 earlier item version is" : count + " earlier item versions are") +
-    " saved, encrypted, from before Recludat overwrote a value. Revoking keeps them so that they can still be restored after a new enrollment.";
+    "Saved for up to one year: encrypted earlier versions of items from before Recludat overwrote a value (" +
+    versions +
+    ") and records of its changes (" +
+    changes +
+    "). Revoking keeps them for a new enrollment of the same account.";
   byId("saved").hidden = false;
   byId("saved").disabled = false;
 }
@@ -363,8 +367,8 @@ byId("clear").onclick = () => {
   if (!trusted()) return lock();
   generation++;
   show(
-    "Delete saved versions?",
-    "Recludat will no longer be able to restore values it has overwritten. Your Bitwarden vault does not change.",
+    "Delete saved history?",
+    "Recludat will no longer be able to restore values it has overwritten or list its past changes. Your Bitwarden vault does not change.",
     "clearing",
   );
   byId("keep-saved").focus();
@@ -373,15 +377,15 @@ byId("confirm-clear").onclick = async () => {
   if (byId("clearing").hidden) return;
   if (!trusted()) return lock();
   const current = ++generation;
-  show("Deleting…", "Please wait while Recludat deletes the saved versions.");
+  show("Deleting…", "Please wait while Recludat deletes the saved history.");
   let deleted = false;
   try {
-    deleted = (await deleteVersions()) === true;
+    deleted = (await deleteHistory()) === true;
   } catch {
-    // Count again below. The panel stays if any version remains.
+    // Count again below. The panel stays if anything remains.
   }
   if (current === generation)
-    await refresh(deleted ? "" : "Deletion of the saved versions could not be confirmed.");
+    await refresh(deleted ? "" : "Deletion of the saved history could not be confirmed.");
 };
 for (const id of ["keep", "keep-saved", "reconnect", "retry"]) byId(id).onclick = () => refresh();
 window.addEventListener("pagehide", lock);

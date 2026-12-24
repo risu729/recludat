@@ -14,6 +14,8 @@ const descriptions = {
     "List personal folders, including empty ones. Pass the previous nextOffset as offset together with its snapshot for another page.",
   list_item_history:
     "List the versions of one personal item that Recludat kept before it replaced values, newest first, for one year. Each names the fields that were then written and, only for fields that get_item shows, their old value. withheld means that an old value exists only as a secret or cannot be shown. A listed field may have been written with the same value. A version may also belong to a change whose result was conflict or unknown. Changes made in other apps are not listed. Pass nextBefore as before for older versions.",
+  list_changes:
+    "List the changes that Recludat sent for this account, newest first, for one year. Pass id for one item or folder, or omit it for all. Each entry has the operation, the ID of the item or folder, the time and the result, but no name or value. changedBy is recludat only if the provider accepted Recludat's request or its own ciphertext was found. client is always unknown, because all clients share one grant. revisionBefore and revisionAfter are the provider's revision dates that Recludat saw just before and just after the change, or null. Some changes do not advance that date, so never infer an item's editor from equal or different dates. Edits made in other apps are not listed. An empty list does not mean that nothing changed. A later change call can settle an entry with status unknown. For a replaced value, operationId is also the version in list_item_history. Pass nextBefore as before for older entries.",
 };
 // Return a generic diagnostic even when a validator would echo a supplied input.
 function inputSchema(schema) {

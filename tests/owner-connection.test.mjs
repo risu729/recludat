@@ -355,7 +355,7 @@ async function scanThrough(binding, session) {
   return { catalog, revision };
 }
 
-async function withOwner(check, { revision, ...upstream } = {}) {
+async function withOwner(check, { revision, changed = false, ...upstream } = {}) {
   const { records, vaultwarden } = upstream;
   // Real HTTPS exercises browser-generated Origin and Fetch Metadata.
   // The one-use test certificate never touches disk or the system trust store.
@@ -439,8 +439,8 @@ async function withOwner(check, { revision, ...upstream } = {}) {
         init.body = raw;
       }
       const res = await mf.dispatchFetch(url.href, init);
-      // The page counts saved versions after it has shown the state.
-      if (action === "versions") assert.equal(res.status, 200);
+      // The page counts the saved history after it has shown the state.
+      if (action === "saved") assert.equal(res.status, 200);
       else if (action) history.push([action, res.status]);
       reply
         .writeHead(res.status, Object.fromEntries(res.headers))
@@ -633,6 +633,12 @@ async function withOwner(check, { revision, ...upstream } = {}) {
     assert.equal((await submit(saved)).status, 409);
     assert.equal((await search()).isError, true);
     assert.equal(ops.length, count);
+    // The history outlives the connection until the owner deletes it.
+    const kept = async (op) => await (await submit({ op })).json();
+    const { versions, changes } = await kept("saved");
+    assert.deepEqual([versions > 0, changes > 0], [changed, changed]);
+    assert.deepEqual(await kept("clear-saved"), { ok: true });
+    assert.deepEqual(await kept("saved"), { versions: 0, changes: 0 });
     assert.deepEqual(events, []);
   } finally {
     listener.closeAllConnections();
@@ -740,7 +746,7 @@ test("Only the browser host's binding serves a managed launch", () =>
 for (const revision of ["2025-11-25", "2026-07-28"]) {
   test(`MCP ${revision} observes edits in isolated Vaultwarden through the packaged Workers`, async (t) => {
     const { check, upstream } = await mcpFixture(t);
-    await withOwner(check, { ...upstream, revision });
+    await withOwner(check, { ...upstream, revision, changed: true });
   });
 }
 
@@ -821,7 +827,7 @@ for (const accountVersion of ["v1", "v2"]) {
         assert.equal(login.name, "Example shop");
         await change("trash_item", { id: made.id }, "read", "trash");
       },
-      { vaultwarden: request },
+      { vaultwarden: request, changed: true },
     );
   });
 }

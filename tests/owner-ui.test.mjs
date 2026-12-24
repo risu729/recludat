@@ -53,11 +53,11 @@ const fixture = `
     if (mock.lostReply) refuse();
     return true;
   }
-  export async function savedVersions() {
+  export async function savedHistory() {
     if (mock.versions === "error") refuse();
-    return mock.versions;
+    return { versions: mock.versions, changes: mock.versions * 2 };
   }
-  export async function deleteVersions() {
+  export async function deleteHistory() {
     mock.deletions++;
     if (mock.failDelete) refuse();
     mock.versions = 0;
@@ -474,7 +474,7 @@ test("Owner UI blocks replacement and requires a separate confirmation and resta
   }
 });
 
-test("Owner UI deletes saved item versions separately from the connection", async () => {
+test("Owner UI deletes the saved history separately from the connection", async () => {
   for (const [initial, title] of [
     ["active", "Vault connected"],
     ["empty", "Connect your vault"],
@@ -482,24 +482,24 @@ test("Owner UI deletes saved item versions separately from the connection", asyn
     await probe(
       async (page) => {
         await heading(page, title);
-        await page.getByText("3 earlier item versions are saved").waitFor();
-        await click(page, "Delete saved versions");
-        await heading(page, "Delete saved versions?");
+        await page.getByText("overwrote a value (3) and records of its changes (6)").waitFor();
+        await click(page, "Delete saved history");
+        await heading(page, "Delete saved history?");
         assert.equal(await page.locator("#setup, #connected").locator("visible=true").count(), 0);
-        await click(page, "Keep saved versions");
+        await click(page, "Keep saved history");
         await heading(page, title);
         assert.equal(await page.evaluate(() => globalThis.mock.deletions), 0);
         await page.evaluate(() => {
           globalThis.mock.failDelete = true;
         });
-        await click(page, "Delete saved versions");
+        await click(page, "Delete saved history");
         await click(page, "Confirm deletion");
         await heading(page, title);
         await page.getByRole("alert").waitFor();
         await page.evaluate(() => {
           globalThis.mock.failDelete = false;
         });
-        await click(page, "Delete saved versions");
+        await click(page, "Delete saved history");
         await click(page, "Confirm deletion");
         await heading(page, title);
         await page.waitForFunction(() => globalThis.mock.versions === 0);

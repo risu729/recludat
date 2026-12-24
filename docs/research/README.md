@@ -366,6 +366,13 @@ with sealed items. A sealed test item has a property that no released client
 knows. The test opens the item and finds one added field and no other
 difference.
 
+The [tests of the change records](../../tests/receipts.test.mjs) use the same
+simulated provider. They cover a lost answer, a proven and an unproven result,
+an open record after a revocation, paging, expiry, deletion while a change is
+settled and the absence of names and values in the stored rows. The test with
+isolated Vaultwarden also reads the records of its changes through the packaged
+Workers.
+
 - No change has reached hosted Bitwarden. Its routes and rules come from the
   [reviewed server source](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/CiphersController.cs).
   Try each tool on synthetic items there before relying on it.

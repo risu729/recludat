@@ -1,0 +1,397 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { test } from "node:test";
+import { changes as changeTools } from "../workers/mcp/change.mjs";
+import { readTool } from "../workers/mcp/read.mjs";
+import { expireKept, retention } from "../workers/retention.mjs";
+import { operations } from "../workers/values.mjs";
+import { readReceipts, Receipts } from "../workers/vault/receipts.mjs";
+import { folder, login, open } from "./changes.mjs";
+import { memory } from "./registered.mjs";
+import { compare } from "./setup.mjs";
+
+const denied = { name: "Error", message: "unavailable" };
+const lose = () => {
+  throw new Error("Connection lost");
+};
+function later(t, ms) {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + ms);
+}
+async function start(t, name, enrollment) {
+  const account = await open(t, name, enrollment);
+  const list = async (args = {}) => (await readTool("list_changes", args, account)).changes;
+  return { ...account, list };
+}
+const brief = ({ operation, id, status, changedBy }) => [operation, id, status, changedBy];
+
+test("Every kind of change leaves one record without names or values", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const { change, list, id, raw, versions, receipts, upstream } = await start(
+      t,
+      "uri-totp",
+      enrollment,
+    );
+    const values = [
+      { field: "username", name: null, value: "private-username", generate: null },
+      { field: "password", name: null, value: "private-password", generate: null },
+    ];
+    const kept = async () => {
+      const [first] = (await versions.list(enrollment.metadata.userId, id)).versions;
+      return first.id;
+    };
+    const steps = [
+      ["create-login", () => ({ ...login, name: "private-login" })],
+      ["create-folder", () => ({ name: "private-folder" })],
+      ["add-field", () => ({ id, name: "private-field", type: "text", value: "private-value" })],
+      ["move", () => ({ id, folderId: folder })],
+      ["archive", () => ({ id })],
+      ["unarchive", () => ({ id })],
+      ["trash", () => ({ id })],
+      ["restore", () => ({ id })],
+      ["set-values", () => ({ id, values, overwrite: true })],
+      ["edit-uris", () => ({ id, add: ["https://private.example.test/"], remove: [] })],
+      ["restore-uris", async () => ({ id, version: await kept() })],
+      [
+        "restore-values",
+        async () => ({
+          id,
+          version: (await versions.list(enrollment.metadata.userId, id)).versions.at(-1).id,
+          targets: [{ field: "username", name: null }],
+        }),
+      ],
+    ];
+    const expected = [];
+    for (const [op, args] of steps) {
+      const result = await change(op, await args());
+      assert.equal(result.status, "done", op + " " + result.reason);
+      expected.unshift([op, result.id, "done", "recludat"]);
+    }
+    const all = await list();
+    assert.deepEqual(all.map(brief), expected);
+    // Every operation has a test, a tool and a name in the records.
+    const names = operations.toSorted();
+    assert.deepEqual(steps.map(([op]) => op).toSorted(), names);
+    assert.deepEqual(
+      Object.values(changeTools)
+        .map(({ op }) => op)
+        .toSorted(),
+      names,
+    );
+    assert.ok(!JSON.stringify(all).includes("private"));
+    assert.ok(all.every(({ client }) => client === "unknown"));
+    const [found] = raw.ciphers.filter((item) => item.id === id);
+    assert.equal(all[0].revisionAfter, found.revisionDate);
+    assert.equal(all[0].revisionBefore, all[1].revisionAfter);
+    // Moving an item leaves the provider's revision as it was.
+    const move = all.find(({ operation }) => operation === "move");
+    assert.equal(move.revisionBefore, move.revisionAfter);
+    assert.equal(all.at(-1).revisionBefore, null);
+    assert.equal(new Set(all.map(({ operationId }) => operationId)).size, all.length);
+    assert.equal(
+      all[1].operationId,
+      (await versions.list(enrollment.metadata.userId, id)).versions[1].id,
+    );
+    assert.deepEqual(
+      (await list({ id })).map(brief),
+      expected.filter(([, target]) => target === id),
+    );
+    // Refused and unchanged calls sent nothing and leave no record.
+    assert.equal((await change("restore", { id })).status, "unchanged");
+    assert.equal((await change("create-folder", { name: "private-folder" })).status, "refused");
+    assert.equal(receipts.count(), upstream.requests.length);
+  }));
+
+test("Two callers and an external edit cannot be told apart by a record", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, list, id, raw, upstream, snapshot } = await start(t, "v1", enrollment);
+    // Both callers read the same state and send the same request.
+    const expected = await snapshot();
+    const [first, second] = [
+      await change("archive", { id }, expected),
+      await change("archive", { id }, expected),
+    ];
+    assert.deepEqual([first.status, second.status], ["done", "done"]);
+    assert.equal(upstream.requests.length, 1);
+    assert.deepEqual((await list()).map(brief), [["archive", id, "done", "recludat"]]);
+    // Another app edits the item. Only its revision shows, as the state that
+    // the next change found.
+    const before = await list();
+    raw.ciphers[0].favorite = true;
+    raw.ciphers[0].revisionDate = "2026-01-02T03:04:05Z";
+    assert.equal((await change("unarchive", { id })).status, "done");
+    const [latest, ...rest] = await list();
+    assert.deepEqual(rest, before);
+    assert.equal(latest.revisionBefore, "2026-01-02T03:04:05Z");
+    assert.equal(latest.client, "unknown");
+    assert.deepEqual(await list({ id: folder }), []);
+  }));
+
+test("A lost answer never claims a state that another client could have set", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, list, id, raw, upstream } = await start(t, "v1", enrollment);
+    // The request is lost and another app archives the same item.
+    upstream.before = () => {
+      raw.ciphers[0].archivedDate = "2026-01-02T00:00:00Z";
+      lose();
+    };
+    assert.equal((await change("archive", { id })).status, "done");
+    assert.deepEqual((await list()).map(brief), [["archive", id, "done", "unknown"]]);
+    // New ciphertext is unique, so a found creation is Recludat's own.
+    upstream.before = null;
+    upstream.answer = lose;
+    const made = await change("create-login", login);
+    assert.deepEqual(brief((await list())[0]), ["create-login", made.id, "done", "recludat"]);
+    // The same is true of a new value. A cleared value leaves nothing to find.
+    const set = async (value) => {
+      const values = [{ field: "username", name: null, value, generate: null }];
+      const { status } = await change("set-values", { id: made.id, values, overwrite: true });
+      assert.equal(status, "done");
+      return brief((await list())[0]);
+    };
+    assert.deepEqual(await set("other"), ["set-values", made.id, "done", "recludat"]);
+    assert.deepEqual(await set(null), ["set-values", made.id, "done", "unknown"]);
+  }));
+
+test("A result found by a later call does not name a later revision", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, list, upstream, raw, source } = await start(t, "v1", enrollment);
+    const { pull } = source;
+    upstream.answer = () => {
+      source.pull = lose;
+      return new Response(null, { status: 200 });
+    };
+    assert.equal((await change("create-login", login)).status, "unknown");
+    source.pull = pull;
+    upstream.answer = null;
+    // Another app archives the new item before anything settles the record.
+    const made = raw.ciphers.at(-1);
+    made.archivedDate = "2026-01-02T00:00:00Z";
+    made.revisionDate = "2026-01-02T00:00:00Z";
+    assert.equal((await change("create-folder", { name: "Travel" })).status, "done");
+    const [, record] = await list();
+    assert.deepEqual(brief(record), ["create-login", made.id, "done", "recludat"]);
+    assert.equal(record.revisionAfter, null);
+  }));
+
+test("Nothing is sent without its record and the time to delete it", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, id, all, upstream, receipts } = await start(t, "v1", enrollment);
+    const { scheduleExpiry } = all;
+    receipts.insert = lose;
+    assert.equal((await change("archive", { id })).reason, "unavailable");
+    delete receipts.insert;
+    all.scheduleExpiry = lose;
+    assert.equal((await change("trash", { id })).status, "unknown");
+    assert.deepEqual([upstream.requests.length, receipts.count()], [0, 1]);
+    all.scheduleExpiry = scheduleExpiry;
+  }));
+
+test("A record follows its change from unknown to the settled result", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, list, id, snapshot, upstream, raw } = await start(t, "v1", enrollment);
+    upstream.before = lose;
+    const expected = await snapshot();
+    assert.equal((await change("archive", { id }, expected)).status, "unknown");
+    const lost = await change("create-folder", { name: "Travel" });
+    assert.equal(lost.status, "unknown");
+    assert.deepEqual((await list()).map(brief), [
+      ["create-folder", null, "unknown", "unknown"],
+      ["archive", id, "unknown", "unknown"],
+    ]);
+    upstream.before = null;
+    later(t, 61_000);
+    assert.equal((await change("archive", { id }, expected)).status, "not-applied");
+    assert.deepEqual((await list()).map(brief), [
+      ["create-folder", null, "not-applied", "unknown"],
+      ["archive", id, "not-applied", "unknown"],
+    ]);
+    upstream.before = () => {
+      raw.ciphers[0].favorite = true;
+    };
+    assert.equal((await change("archive", { id })).status, "conflict");
+    const [conflict] = await list();
+    assert.deepEqual(brief(conflict), ["archive", id, "conflict", "unknown"]);
+    assert.equal(conflict.revisionAfter, null);
+  }));
+
+test("A change that Sync did not send leaves no record", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, id, source, receipts } = await start(t, "v1", enrollment);
+    source.submit = async () => "changed";
+    assert.equal((await change("archive", { id })).reason, "changed");
+    assert.equal(receipts.count(), 0);
+  }));
+
+test("Deleted records stay deleted, and an ended connection shows none", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, list, id, deps, sync, upstream, receipts, all } = await start(
+      t,
+      "v1",
+      enrollment,
+    );
+    // The owner deletes the records while a change is on its way.
+    upstream.before = () => receipts.clear();
+    assert.equal((await change("archive", { id })).status, "done");
+    assert.equal(receipts.count(), 0);
+    upstream.before = null;
+    assert.equal((await change("unarchive", { id })).status, "done");
+    // The owner deletes them while the result is being written.
+    const { settle } = receipts;
+    receipts.settle = async (...args) => {
+      const row = await settle.apply(receipts, args);
+      receipts.clear();
+      return row;
+    };
+    assert.equal((await change("archive", { id })).status, "done");
+    assert.equal(receipts.count(), 0);
+    delete receipts.settle;
+    assert.equal((await change("unarchive", { id })).status, "done");
+    const before = await list();
+    // A revocation during a read withholds the page.
+    const { list: read } = receipts;
+    receipts.list = async (...args) => {
+      const page = await read.apply(receipts, args);
+      assert.ok(deps.store.revoke(sync.id));
+      return page;
+    };
+    await assert.rejects(list(), denied);
+    delete receipts.list;
+    all.journal.clear();
+    await assert.rejects(list(), denied);
+    assert.equal(receipts.count(), 1);
+    // A new enrollment of the same user lists the old records again.
+    const enrolled = (userId) => ({
+      status: () => ({ id: "new" }),
+      load: async () => ({
+        id: "new",
+        phase: "active",
+        value: { enrollment: { metadata: { userId } } },
+      }),
+    });
+    const listed = async (userId) => {
+      const deps = { store: enrolled(userId), receipts };
+      return (await readTool("list_changes", {}, { read: (input) => readReceipts(deps, input) }))
+        .changes;
+    };
+    assert.deepEqual(await listed(enrollment.metadata.userId), before);
+    assert.deepEqual(await listed(crypto.randomUUID()), []);
+  }));
+
+test("One alarm serves a pending enrollment and the oldest record", async () => {
+  const run = async (next, scheduled) => {
+    const set = [];
+    const storage = {
+      getAlarm: async () => scheduled,
+      setAlarm: async (time) => set.push(time),
+    };
+    await expireKept({ expire: () => next }, storage);
+    return set;
+  };
+  assert.deepEqual(await run(null, null), []);
+  assert.deepEqual(await run(2000, null), [2000]);
+  assert.deepEqual(await run(2000, 1000), []);
+  assert.deepEqual(await run(2000, 3000), [2000]);
+});
+
+function store(t) {
+  const sql = memory(t);
+  const key = randomBytes(32).toString("base64url");
+  const receipts = new Receipts({ sql }, key);
+  const add = async (user, sent, more = {}) => {
+    const id = crypto.randomUUID();
+    const value = {
+      operation: "archive",
+      target: crypto.randomUUID(),
+      status: "done",
+      own: true,
+      before: "2026-01-01T00:00:00Z",
+      after: "2026-01-02T00:00:00Z",
+      ...more,
+    };
+    receipts.insert(await receipts.seal({ id, user, sent, value }));
+    return id;
+  };
+  return { sql, key, receipts, add };
+}
+
+test("Records are protected at rest and bound to their user and time", async (t) => {
+  const { sql, receipts, add } = store(t);
+  const user = crypto.randomUUID();
+  await add(user, Date.now());
+  assert.ok(!JSON.stringify(sql.exec("SELECT * FROM receipt").toArray()).includes("archive"));
+  assert.equal((await receipts.list(user, null, null)).changes.length, 1);
+  const other = crypto.randomUUID();
+  assert.deepEqual((await receipts.list(other, null, null)).changes, []);
+  for (const [column, value] of [
+    ["user", other],
+    ["target", other],
+    ["sent", Date.now() - 1000],
+  ]) {
+    const [row] = sql.exec("SELECT * FROM receipt").toArray();
+    sql.exec(`UPDATE receipt SET ${column}=?`, value);
+    await assert.rejects(receipts.list(column === "user" ? other : user, null, null), denied);
+    sql.exec(`UPDATE receipt SET ${column}=?`, row[column]);
+  }
+  const foreign = new Receipts({ sql }, randomBytes(32).toString("base64url"));
+  await assert.rejects(foreign.list(user, null, null), denied);
+});
+
+test("Records come in pages, newest first, and expire after one year", async (t) => {
+  const { receipts, add } = store(t);
+  const user = crypto.randomUUID();
+  const now = Date.now();
+  const added = [];
+  for (let index = 0; index < 60; index++)
+    added.unshift(await add(user, now - 60_000 + Math.floor(index / 3)));
+  const source = { read: ({ id, before }) => receipts.list(user, id, before) };
+  const first = await readTool("list_changes", {}, source);
+  assert.equal(first.changes.length, 50);
+  const second = await readTool("list_changes", { before: first.nextBefore }, source);
+  assert.equal(second.nextBefore, null);
+  const seen = [...first.changes, ...second.changes].map(({ operationId }) => operationId);
+  assert.deepEqual(seen.toSorted(), added.toSorted());
+  assert.equal(new Set(seen).size, 60);
+  await assert.rejects(receipts.list(user, null, crypto.randomUUID()), denied);
+  const old = await add(user, now - retention);
+  const { changes } = await receipts.list(user, null, seen.at(-1));
+  assert.deepEqual(changes, []);
+  assert.equal(receipts.count(), 61);
+  assert.equal(receipts.expire(), now - 60_000 + retention);
+  assert.equal(receipts.count(), 60);
+  assert.equal(await receipts.settle(old, { status: "done" }), null);
+  receipts.clear();
+  assert.equal(receipts.expire(), null);
+});
+
+test("The MCP Worker accepts only closed records and typed requests", async () => {
+  const id = crypto.randomUUID();
+  const change = {
+    id: crypto.randomUUID(),
+    sentAt: 0,
+    operation: "archive",
+    target: id,
+    status: "done",
+    own: true,
+    before: null,
+    after: null,
+  };
+  const reply = (patch, more = false) => ({
+    read: async () => ({ changes: [{ ...change, ...patch }], more }),
+  });
+  assert.equal((await readTool("list_changes", { id }, reply({}))).changes.length, 1);
+  for (const patch of [
+    { name: "Private" },
+    { operation: "delete" },
+    { status: "refused" },
+    { status: "unknown" },
+    { target: crypto.randomUUID() },
+  ])
+    await assert.rejects(readTool("list_changes", { id }, reply(patch)));
+  await assert.rejects(readTool("list_changes", { id }, { read: async () => null }));
+  await assert.rejects(
+    readTool("list_changes", {}, { read: async () => ({ changes: [], more: true }) }),
+  );
+  for (const args of [{ id: "x" }, { snapshot: "a".repeat(64) }, { before: id + "x" }])
+    await assert.rejects(readTool("list_changes", args, reply({})));
+});

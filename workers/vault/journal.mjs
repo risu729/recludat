@@ -8,9 +8,11 @@ const keepMs = 24 * 60 * 60 * 1000;
 const maxEntries = 200;
 
 export class Journal {
+  #storage;
   #sql;
   #key;
   constructor(storage, key) {
+    this.#storage = storage;
     this.#sql = storage.sql;
     this.#key = key;
     this.#sql.exec(`CREATE TABLE IF NOT EXISTS journal (
@@ -34,7 +36,8 @@ export class Journal {
   // Entries come newest first. Results beyond the limit go before their time,
   // open entries never do. `store` holds the enrollment. The final check and the write share one
   // turn of the event loop, so a revoked enrollment never gets a new row.
-  async save(store, id, entries, now = Date.now()) {
+  // `also` writes the matching change records in the same transaction.
+  async save(store, id, entries, now = Date.now(), also = () => {}) {
     const open = entries.filter((entry) => entry.status === "unknown");
     const settled = entries.filter(
       (entry) => entry.status !== "unknown" && now - entry.sentAt < keepMs,
@@ -44,7 +47,10 @@ export class Journal {
     const body = await protect(this.#key, "vault", this.#purpose(id), kept);
     const { id: current, phase } = store.status();
     check(current === id && phase === "active");
-    this.#sql.exec("UPDATE journal SET generation=?,protected=? WHERE slot=1", id, body);
+    this.#storage.transactionSync(() => {
+      this.#sql.exec("UPDATE journal SET generation=?,protected=? WHERE slot=1", id, body);
+      also();
+    });
     return kept;
   }
   clear() {

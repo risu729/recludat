@@ -1,7 +1,7 @@
 # Recludat design
 
 A managed browser needs to sign in without receiving the owner's Bitwarden
-master password. The management Worker offers four read tools, twelve tools
+master password. The management Worker offers five read tools, twelve tools
 that each make one typed change and a separate
 [owner registration page](management.md). Register only in a trusted
 browser outside AI control. A browser MCP operates the managed browser.
@@ -120,14 +120,14 @@ builds, browser and encrypted durable state with a simulated provider.
 ### Revocation and exposure
 
 Revoke both records with conditional writes, advancing each generation even when
-clearing an empty half. Kept item versions outlive a revocation. The owner page
-has a separate button to delete them. A delayed request cannot restore an older
-generation. Verify a cleared state at both Workers. An Access logout, MCP
-disconnect, provider session termination and sign-out from a website affect
-different sessions. The two databases do not protect against a coordinated
-restore of both old generations and keys. Follow the
-[recovery procedure](management.md#deployment-and-recovery) before a restore.
-Terminate affected managed sessions separately.
+clearing an empty half. Kept item versions and [change records](#change-records)
+outlive a revocation. The owner page has one separate button to delete both. A
+delayed request cannot restore an older generation. Verify a cleared state at
+both Workers. An Access logout, MCP disconnect, provider session termination and
+sign-out from a website affect different sessions. The two databases do not
+protect against a coordinated restore of both old generations and keys. Follow
+the [recovery procedure](management.md#deployment-and-recovery) before a
+restore. Terminate affected managed sessions separately.
 
 After an ordinary website logout
 [Pateat can log in again](https://github.com/risu729/pateat/blob/210f6d02b0bb616fa022246a13908800dcd382c4/docs/adr/0062-log-in-again-after-a-logout.md?plain=1#L183-L233)
@@ -272,7 +272,7 @@ publishes both packages at one semantic version through GitHub OIDC.
 
 ## Recludat MCP and changes
 
-The [management contract](management.md#tool-contract) implements four read
+The [management contract](management.md#tool-contract) implements five read
 tools and twelve changes. The MCP Worker owns policy. Each binding serves one
 purpose, and the read binding cannot change anything. No client can select raw
 passwords, hidden values, secret links, history, TOTP seeds, full card numbers,
@@ -420,6 +420,47 @@ pending password in Vault. A lost page or a failed registration leaves a login
 in the vault, which the owner can use or move to the trash. It cannot leave
 a site account with a lost password. Filling a new-password field waits for
 the managed browser. Until then the owner uses an ordinary Bitwarden client.
+
+### Change records
+
+Bitwarden's password history has a value and a time, but no author. Recludat
+therefore keeps its own record of
+[each change that it sends](https://github.com/risu729/recludat/issues/5). The
+owner decided on 2026-12-24 to keep records of all operations for one year and
+to offer the read tool `list_changes`, also through the MCP Portal.
+
+- **Content.** A [record](../workers/vault/receipts.mjs) in Vault has a random
+  operation ID, the time, the operation, the ID of the item or folder, the
+  result and the provider's revision date seen just before and just after. It
+  has no name, value, field name or fingerprint. The operation ID, the user ID,
+  the item or folder ID and the time are readable in Vault's database. The rest
+  is protected with Vault's key.
+- **Writing.** Vault inserts the record in the same transaction as the journal
+  entry, before it sends. A refused call leaves no record. An interruption just
+  before the send can leave one for a change that never left. The journal
+  entry ends after a day and prevents a second send. The record only informs. A
+  later change call settles both. A record that is still open when the owner
+  revokes the account stays `unknown`, because its journal entry is gone.
+- **Attribution.** `changedBy` is `recludat` only for a `done` change if the
+  provider accepted the request, or if the fresh read found new ciphertext that
+  Vault had produced. Archiving, moving, clearing a value and removing a URI
+  produce none, so another client can cause the same state. If the provider's
+  answer to one of these was lost, `changedBy` is `unknown` although the result
+  is `done`. An accepted request does not exclude that another client set the
+  same state a moment earlier, between Sync's comparison and the write.
+- **No conclusion about others.** The tool never names another editor, and a
+  revision date does not identify one. Not every change advances the date. A
+  record may have been deleted or have expired. `client` is always `unknown`,
+  because all MCP clients behind the Portal share one grant.
+- **Access.** Records are read through the read binding and only while an
+  account is connected. They are listed for that account's user ID, so a new
+  enrollment of the same account shows them again. Any client that can read the
+  vault can read all of them. Listing contacts no provider and changes nothing.
+- **Deletion.** An alarm deletes a record after one year. The owner page deletes
+  all records together with the kept item versions.
+
+For a change that replaced a value, the operation ID is also the version in
+`list_item_history`.
 
 ### Operations outside the tools
 

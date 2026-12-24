@@ -22,6 +22,18 @@ export function memory(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   return {
+    // The object's storage around this database.
+    transactionSync(run) {
+      db.exec("SAVEPOINT change");
+      try {
+        const result = run();
+        db.exec("RELEASE change");
+        return result;
+      } catch (error) {
+        db.exec("ROLLBACK TO change");
+        throw error;
+      }
+    },
     exec(statement, ...args) {
       const query = db.prepare(statement);
       return query.columns().length

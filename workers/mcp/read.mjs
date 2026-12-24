@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { slotNames } from "../values.mjs";
+import { operations, slotNames } from "../values.mjs";
 import { check } from "../wire.mjs";
 
 const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
@@ -32,6 +32,10 @@ export const inputs = {
     id: uuid,
     before: v.optional(version),
     snapshot: v.optional(snapshot),
+  }),
+  list_changes: v.strictObject({
+    id: v.optional(uuid),
+    before: v.optional(version),
   }),
 };
 
@@ -153,6 +157,26 @@ const history = v.strictObject({
       }),
     ),
     v.maxLength(10),
+  ),
+});
+const time = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const revision = v.nullable(v.pipe(v.string(), v.maxLength(64)));
+const recorded = v.strictObject({
+  more: v.boolean(),
+  changes: v.pipe(
+    v.array(
+      v.strictObject({
+        id: version,
+        sentAt: time,
+        operation: v.picklist(operations),
+        target: v.nullable(uuid),
+        status: v.picklist(["done", "not-applied", "conflict", "unknown"]),
+        own: v.boolean(),
+        before: revision,
+        after: revision,
+      }),
+    ),
+    v.maxLength(50),
   ),
 });
 function page(schema) {
@@ -307,9 +331,32 @@ async function readHistory({ id, before = null }, expected, source) {
   };
 }
 
+// Every client behind the Portal shares one grant, so no record can name one.
+async function readChanges({ id = null, before = null }, source) {
+  const output = v.parse(recorded, await source.read({ op: "changes", id, before }));
+  check(!output.more || output.changes.length > 0);
+  check(output.changes.every((change) => !change.own || change.status === "done"));
+  check(id === null || output.changes.every((change) => change.target === id));
+  return {
+    changes: output.changes.map((change) => ({
+      operationId: change.id,
+      sentAt: new Date(change.sentAt).toISOString(),
+      operation: change.operation,
+      id: change.target,
+      status: change.status,
+      changedBy: change.own ? "recludat" : "unknown",
+      client: "unknown",
+      revisionBefore: change.before,
+      revisionAfter: change.after,
+    })),
+    nextBefore: output.more ? output.changes.at(-1).id : null,
+  };
+}
+
 export async function readTool(name, args, source, now = Date.now) {
   check(Object.hasOwn(inputs, name));
   const input = v.parse(inputs[name], args);
+  if (name === "list_changes") return await readChanges(input, source);
   const expected = input.snapshot ?? null;
   if (name === "list_item_history") return await readHistory(input, expected, source);
   if (name === "get_item") {

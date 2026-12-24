@@ -11,7 +11,7 @@ import { compare } from "./setup.mjs";
 import { setupSnapshot } from "./managed.mjs";
 import { repeatCipher } from "./fixtures.mjs";
 import { output, fixture, service, text } from "./runtime.mjs";
-import { changeTools, checkAnnotations } from "./vaultwarden-changes.mjs";
+import { changeTools, checkAnnotations, readTools } from "./vaultwarden-changes.mjs";
 
 const conf = {
   ACCESS_ISSUER: "https://owner-test.cloudflareaccess.com",
@@ -449,10 +449,7 @@ test("An MCP client can list and call the packaged tools through authenticated W
       assert.equal((await mf.dispatchFetch(endpoint.href, { method: "POST" })).status, 401);
       await client.connect(transport);
       const { tools } = await client.listTools();
-      assert.deepEqual(
-        tools.map((t) => t.name).sort(),
-        [...changeTools, "get_item", "list_folders", "list_item_history", "search_items"].sort(),
-      );
+      assert.deepEqual(tools.map((t) => t.name).sort(), [...changeTools, ...readTools].sort());
       checkAnnotations(tools);
       const properties = tools.find((tool) => tool.name === "search_items").inputSchema.properties;
       assert.equal(properties.favorite.type, "boolean");

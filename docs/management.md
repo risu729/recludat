@@ -39,8 +39,9 @@ email challenge when required.
   interrupted, check the state on this page. A partial or unverifiable state
   requires revocation before retrying.
   Revoke on the same page to clear both Recludat records. Earlier states of
-  changed items stay for one year, so that a new enrollment can restore them.
-  Delete them on the same page with their own button. Verify that it
+  changed items and the records of changes stay for one year, so that a new
+  enrollment can restore and list them. Delete both on the same page with
+  their own button. Verify that it
   reports an empty connection. End any provider sessions separately in
   Bitwarden. Website cookies and data previously returned to clients have
   separate lifetimes.
@@ -223,6 +224,25 @@ The read tool `list_item_history` lists the
 first. Pass `nextBefore` as `before` for the next page. A `withheld` value is
 one that the tools never show or that `get_item` does not show now.
 
+The read tool `list_changes` lists the
+[records of changes](design.md#change-records) that Recludat sent, 50 per page,
+newest first. Pass an item or folder ID as `id`, or omit it for all. Pass
+`nextBefore` as `before` for the next page.
+
+| Field | Meaning |
+| --- | --- |
+| `operationId` | Random ID of the change. For a replaced value it is also the version in `list_item_history`. |
+| `sentAt` | Time when Recludat recorded the change, just before sending it |
+| `operation`, `id` | What the change was and to which item or folder. `id` is null if a new item or folder was not found. |
+| `status` | `done`, `not-applied`, `conflict` or `unknown`. A later change call can settle an `unknown` one, unless the account was revoked in between. |
+| `changedBy` | `recludat` if the provider accepted Recludat's request or its ciphertext was found, otherwise `unknown` |
+| `client` | Always `unknown` |
+| `revisionBefore`, `revisionAfter` | The provider's revision date that Recludat saw just before and just after the change. Null if there was none, or if only a later call could settle the change. |
+
+Never infer an item's editor from its revision date. On Vaultwarden, moving or
+archiving an item does not advance the date. An item can therefore keep the
+date of another app's edit after Recludat changed it, and the reverse.
+
 Recludat does not log arguments. A value given to `set_item_values` still
 passes through the MCP client, its model provider and the Portal. The
 [Portal's log fields](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/mcp_portal_logs/)
@@ -290,7 +310,7 @@ password where possible.
 4. Verify unauthenticated denial, owner access and rejection of each audience on
    the other path. Check both cookies together, direct asset requests and
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth
-   grant, the four read tools and twelve change tools, downstream tool refresh
+   grant, the five read tools and twelve change tools, downstream tool refresh
    and synthetic calls before any owner registration. With no account connected,
    expect a valid read to return a generic error and a valid change to be
    refused as `unavailable`. Check the empty state separately on the owner page.
@@ -300,13 +320,14 @@ password where possible.
    Portal's inspection of tool inputs and results, any log forwarding and the
    retention policies of each connected client. Any client sharing the grant can
    explicitly request current TOTP codes.
-5. Test failed refresh, interruption, restart and revocation. Do not restore
-   a database, version or credential backup into an active deployment.
+5. Test failed refresh, interruption, restart and revocation. Do not restore a
+   database, version or credential backup into an active deployment.
    [Point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api)
-   can rewind both halves. Before any restoration, disable ingress and
-   provider sessions, retire both protection keys, clear restored records
-   and require a fresh enrollment. An online restoration with the prior
-   keys has no independent revocation guarantee.
+   can rewind both halves. Before any restoration, disable ingress and provider
+   sessions, retire both protection keys, clear restored records and require a
+   fresh enrollment. Then delete the saved history on the owner page. Records
+   protected with a retired key make `list_changes` fail. An online restoration
+   with the prior keys has no independent revocation guarantee.
 
 During the Vault-first rollout an unversioned enrollment or management read can
 still use the former Sync response. The upgraded Sync also accepts the earlier

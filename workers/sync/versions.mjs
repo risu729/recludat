@@ -3,10 +3,10 @@
 // Vault, which has the key, never stores a record. The note is sealed by
 // Vault and opaque here: it names the written fields.
 import { protectVersion, unprotectVersion } from "../protection.mjs";
+import { retention } from "../retention.mjs";
 import { generation } from "../ticket.mjs";
 import { check } from "../wire.mjs";
 
-export const retention = 365 * 24 * 60 * 60 * 1000;
 // Ten full records stay well below the size limit of one RPC reply.
 const pageSize = 10;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;

@@ -572,7 +572,10 @@ async function emptyJournal(t) {
   await store.begin(store.status().id, ticket);
   await store.swap(await store.load(), "active", { enrollment: true });
   return {
-    journal: new Journal({ sql }, randomBytes(32).toString("base64url")),
+    journal: new Journal(
+      { sql, transactionSync: sql.transactionSync },
+      randomBytes(32).toString("base64url"),
+    ),
     store,
     id: ticket.id,
   };
