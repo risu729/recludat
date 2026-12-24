@@ -602,6 +602,7 @@ test("Each change tool sends one closed, typed request without a password", asyn
       { name: "A", notes: "B", folderId: null },
     ],
     ["rename_folder", { id, name: "A" }, "rename-folder", { id, name: "A" }],
+    ["delete_folder", { id }, "delete-folder", { id }],
     ["set_favorite", { id, favorite: false }, "favorite", { id, favorite: false }],
     ["move_item", { id, folderId: null }, "move", { id, folderId: null }],
     ["archive_item", { id }, "archive", { id }],

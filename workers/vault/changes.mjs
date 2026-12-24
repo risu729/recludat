@@ -98,6 +98,7 @@ const fields = {
   },
   "create-folder": { name: (value) => isText(value, 200, 1) },
   "rename-folder": { ...item, name: (value) => isText(value, 200, 1) },
+  "delete-folder": item,
   "add-field": {
     ...item,
     name: (value) => isText(value, 200, 1),
@@ -196,6 +197,8 @@ function folderOf(data, id) {
 }
 
 async function trace(entry, data) {
+  if (entry.op === "delete-folder")
+    return folderOf(data, entry.id) ? null : { id: entry.id, same: true };
   if (entry.op === "create-folder") {
     for (const { id, name } of data.encryptedMetadata.folders)
       if ((await digestOf(name)) === entry.mark) return { id: id.toLowerCase(), same: true };
@@ -236,7 +239,7 @@ function idsOf(op, data) {
 // untouched item, or a list without any new entry, proves that nothing came.
 async function untouched(entry, data) {
   if (entry.op.startsWith("create-")) return (await idsOf(entry.op, data)) === entry.base;
-  const found = entry.op === "rename-folder" ? folderOf(data, entry.id) : byId(data, entry.id);
+  const found = entry.op.endsWith("-folder") ? folderOf(data, entry.id) : byId(data, entry.id);
   return Boolean(found) && (await digestOf(contentOf(found))) === entry.base;
 }
 
@@ -407,6 +410,21 @@ async function prepareRename({ op, args: { id, name } }, data, encrypt, copies) 
   };
 }
 
+// An item of an organization can be in a personal folder as well. Items that
+// this read cannot open are missing here. Sync looks for them in the provider's
+// own list right before it deletes.
+async function prepareDelete({ op, args: { id } }, data, encrypt) {
+  const found = folderOf(data, id);
+  if (!found) return refuse("folder-not-found");
+  if (data.ciphers.some(({ folderId }) => folderId?.toLowerCase() === id))
+    return refuse("folder-not-empty");
+  const { folders } = data.encryptedMetadata;
+  const result = await encrypt({ op, id, folders });
+  if (result.refused) return result;
+  const base = await digestOf(found);
+  return { change: { op, id, base }, entry: { id, base, unique: false } };
+}
+
 async function prepare(request, data, encrypt, copies) {
   const { op, args } = request;
   if (op === "create-login" || op === "create-note") {
@@ -436,11 +454,17 @@ async function prepare(request, data, encrypt, copies) {
     };
   }
   if (op === "rename-folder") return await prepareRename(request, data, encrypt, copies);
+  if (op === "delete-folder") return await prepareDelete(request, data, encrypt);
   return await prepareItem(request, data, encrypt, copies);
 }
 
 // Sync answers "refused" and these reasons before it sends anything.
-const unsent = { refused: "not-sent", changed: "changed", incomplete: "unsupported-item" };
+const unsent = {
+  refused: "not-sent",
+  changed: "changed",
+  incomplete: "unsupported-item",
+  occupied: "folder-not-empty",
+};
 
 function outcome(status, id, snapshot = null, reason = null) {
   return { status, reason, id, snapshot };

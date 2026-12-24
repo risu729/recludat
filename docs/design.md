@@ -273,7 +273,7 @@ publishes both packages at one semantic version through GitHub OIDC.
 ## Recludat MCP and changes
 
 The [management contract](management.md#tool-contract) implements five read
-tools and fifteen changes. The MCP Worker owns policy. Each binding serves one
+tools and sixteen changes. The MCP Worker owns policy. Each binding serves one
 purpose, and the read binding cannot change anything. No client can select raw
 passwords, hidden values, secret links, history, TOTP seeds, full card numbers,
 security codes or private keys. Cards show only the
@@ -303,6 +303,7 @@ takes a password or another secret. Changes apply to personal items only.
 | Create a secure note | `POST /ciphers` | The folder does not exist |
 | Create a folder | `POST /folders` | The exact name exists |
 | Rename a folder | `PUT /folders/{id}` with the name | The folder does not exist, or another folder has the exact name |
+| Delete an empty folder | `DELETE /folders/{id}` | The folder does not exist, any item is in it, or another folder is nested below it by name |
 | Set or clear the favorite mark | `PUT /ciphers/{id}/partial` with the mark and the current folder | The item is in the trash |
 | Move one item to a folder or out of its folder | `PUT /ciphers/move` with one ID | The folder does not exist |
 | Archive, unarchive | `PUT /ciphers/{id}/archive` or `/unarchive` | The item is in the trash |
@@ -318,10 +319,12 @@ takes a password or another secret. Changes apply to personal items only.
    the client has read or that its own last change produced, and only once.
    Recludat has no approval page. The owner decided on 2026-12-24 to have none
    for overwriting values. The changes here follow the same rule because each
-   one can be undone. On the same day the owner approved all eight tools for
-   regular use through the MCP Portal. A further change tool needs its own
-   approval there. Tool annotations let a client ask first. Recludat does not
-   know whether it did.
+   one can be undone, except that a
+   [deleted folder](#favorites-folders-and-notes) comes back only as a new empty
+   one. On the same day the owner approved all eight tools for regular use
+   through the MCP Portal. A further change tool needs its own approval there.
+   Tool annotations let a client ask first. Recludat does not know whether it
+   did.
 2. **Prepare.** [Vault](../workers/vault/changes.mjs) reads the account again
    and checks the item in its latest state. The
    [WASM module](../crates/bw-client/src/change.rs) generates the password from
@@ -341,11 +344,12 @@ takes a password or another secret. Changes apply to personal items only.
    settled. Revoking the account clears them.
 4. **Send.** [Sync](../enrollment/provider-sync.mjs) accepts a change only for
    the exact source generation that it returned last. It has a closed list of
-   routes. Permanent deletion, bulk changes and vault purge are not on it. For
-   an existing item it fetches that item once more, compares its whole content
-   and stops if it differs. It also refuses a full update if the provider's
-   record has a property that the update would drop. It sends once. A provider
-   token could do more than these routes, so this limit rests on Sync's code.
+   routes. Permanent deletion of items, bulk changes and vault purge are not on
+   it. For an existing item it fetches that item once more, compares its whole
+   content and stops if it differs. It also refuses a full update if the
+   provider's record has a property that the update would drop. It sends once. A
+   provider token could do more than these routes, so this limit rests on Sync's
+   code.
 5. **Reconcile.** A fresh sync decides the result, whatever the provider
    answered. A new item is recognized by its own ciphertext. Another client's
    edit encrypts it anew and erases that trace. A lost change therefore counts
@@ -434,9 +438,10 @@ in the vault, which the owner can use or move to the trash. It cannot leave
 a site account with a lost password. Filling a new-password field waits for
 the managed browser. Until then the owner uses an ordinary Bitwarden client.
 
-### Favorites, folder names and notes
+### Favorites, folders and notes
 
-The owner approved these three changes on 2026-12-24, also for the MCP Portal.
+The owner approved the first three changes on 2026-12-24, also for the MCP
+Portal, and asked for the fourth on the same day.
 
 - **Favorite.** The provider's only small request for it sets the favorite and
   the folder together. Vault sends the folder that it has just read. Sync
@@ -452,6 +457,17 @@ The owner approved these three changes on 2026-12-24, also for the MCP Portal.
   client. The tool is for ordinary text and says so. Recludat cannot detect a
   secret in free text. The new item is encrypted and found again in the same
   way as a new login.
+- **Folder deletion.** The owner allows it only for an empty folder. The
+  provider itself deletes a folder with items too, and they lose their folder.
+  An item counts in every state, so also in the archive or the trash. Vault
+  checks the items that it can read and the names of the other folders. Then
+  Sync reads the whole account once more, right before the request, and looks
+  for the folder in every item, also of an unsupported type. A folder named
+  `Work/Mail` keeps `Work` from being deleted, because Bitwarden's apps show it
+  inside. Two gaps remain. Another client can add an item after that last read,
+  and the provider can withhold items of types that it does not offer to this
+  client version. No item is deleted in either case. It only loses its folder.
+  Recludat keeps no copy, because an empty folder has nothing but its name.
 
 ### Change records
 
@@ -475,12 +491,13 @@ to offer the read tool `list_changes`, also through the MCP Portal.
   revokes the account stays `unknown`, because its journal entry is gone.
 - **Attribution.** `changedBy` is `recludat` only for a `done` change if the
   provider accepted the request, or if the fresh read found new ciphertext that
-  Vault had produced. Archiving, moving and the favorite mark produce none. In
-  an item without the sealed format neither does removing a URI or clearing a
-  value that has no history. Another client can cause the same state. If the
-  provider's answer to such a change was lost, `changedBy` is `unknown` although
-  the result is `done`. An accepted request does not exclude that another client
-  set the same state a moment earlier, between Sync's comparison and the write.
+  Vault had produced. Archiving, moving, deleting a folder and the favorite mark
+  produce none. In an item without the sealed format neither does removing a URI
+  or clearing a value that has no history. Another client can cause the same
+  state. If the provider's answer to such a change was lost, `changedBy` is
+  `unknown` although the result is `done`. An accepted request does not exclude
+  that another client set the same state a moment earlier, between Sync's
+  comparison and the write.
 - **No conclusion about others.** The tool never names another editor, and a
   revision date does not identify one. Not every change advances the date. A
   record may have been deleted or have expired. `client` is always `unknown`,
@@ -503,7 +520,7 @@ These decisions cover the remaining
 | Operation | Decision |
 | --- | --- |
 | Changing the name, type or order of custom fields, removing one | Excluded. This could reveal a hidden value or make a later restore ambiguous. |
-| Permanent deletion, emptying the trash, vault purge, folder deletion | Excluded. Bitwarden's clients do this. |
+| Permanent deletion of items, emptying the trash, vault purge, deleting a folder with items | Excluded. Bitwarden's clients do this. |
 | Bulk changes | Excluded. One call changes one item. |
 | Import, export, sharing, collections, organization items and administration | Excluded. They change who can read items or move the whole vault. |
 | Reading passwords, hidden values, Bitwarden's history, TOTP seeds and private keys | Excluded |

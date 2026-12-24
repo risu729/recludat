@@ -408,7 +408,8 @@ field. Archiving, the trash and moving left the rest of each record unchanged. A
 creation whose answer was replaced by an error was found again and not repeated.
 On 1.38.0 the same test later marked an item as a favorite, renamed its folder
 and created a secure note. The item kept its folder, and the earlier folder name
-was listed.
+was listed. The folder could be deleted only after both items had been moved
+out, one of them from the trash, and their records stayed the same.
 
 The [change tests](../../tests/changes.test.mjs) use both production stores,
 Sync, Vault and the WASM module with a simulated provider that fails on any

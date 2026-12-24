@@ -249,6 +249,7 @@ These tools each make one change to the personal vault. Every call needs the
 | `create_note` | Name, text of up to 5000 characters and optional folder. The provider limits the encrypted text, so an account in the older format can take only about 2500 Chinese or Japanese characters. Every client can read the text, so never put a secret in it. |
 | `create_folder` | An unused name. `Work/Mail` nests below `Work` in Bitwarden's apps. |
 | `rename_folder` | Folder ID and a name that no other folder has. Folders named below it keep their names. |
+| `delete_folder` | ID of an empty folder. Refused as `folder-not-empty` if any item is in it, also an archived one, one in the trash or an unsupported one, or if another folder is named below it. |
 | `set_favorite` | Item ID and `favorite`, true or false. The folder stays the same. |
 | `move_item` | Item ID and folder ID, or null for no folder |
 | `archive_item`, `unarchive_item` | Item ID |
@@ -266,8 +267,8 @@ and `unchanged` say that a call sent nothing.
 
 Recludat does not ask the owner before a change. A client can. Turn off the
 change tools in a client or in the Portal where they are not wanted.
-`trash_item`, `rename_folder` and the four tools that replace values are marked
-as destructive.
+`trash_item`, `rename_folder`, `delete_folder` and the four tools that replace
+values are marked as destructive.
 
 The read tool `list_item_history` lists the
 [kept states](design.md#replacing-values) of one item, ten per page, newest

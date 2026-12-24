@@ -80,6 +80,10 @@ pub(super) enum Change {
         name: String,
         folders: Vec<Folder>,
     },
+    DeleteFolder {
+        id: FolderId,
+        folders: Vec<Folder>,
+    },
     AddField {
         name: String,
         r#type: VisibleField,
@@ -319,6 +323,31 @@ fn name_folder(
     Ok(json!({ "request": { "name": name } }))
 }
 
+/// Find out if Bitwarden's apps show another folder below this one. They nest
+/// `Work/Mail` below `Work` by name alone.
+fn delete_folder(client: &Client, id: FolderId, folders: &[Folder]) -> Result<Value, JsValue> {
+    let store = client.internal.get_key_store();
+    let mut parent = None;
+    let mut names = Vec::new();
+    for folder in folders {
+        let view: FolderView = store.decrypt(folder).map_err(|_| denied())?;
+        // An unreadable name could hide a nested folder.
+        if view.name.is_empty() {
+            return Err(denied());
+        }
+        if view.id == Some(id) {
+            parent = Some(view.name + "/");
+        } else {
+            names.push(view.name);
+        }
+    }
+    let parent = parent.ok_or_else(denied)?;
+    if names.iter().any(|name| name.starts_with(&parent)) {
+        return Ok(refused("folder-not-empty"));
+    }
+    Ok(json!({}))
+}
+
 impl Change {
     pub(super) async fn prepare(
         self,
@@ -382,6 +411,9 @@ impl Change {
             }
             Self::RenameFolder { id, name, folders } if ciphers.is_empty() => {
                 name_folder(client, name, Some(id), &folders)
+            }
+            Self::DeleteFolder { id, folders } if ciphers.is_empty() => {
+                delete_folder(client, id, &folders)
             }
             Self::AddField {
                 name,

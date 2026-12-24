@@ -9,6 +9,7 @@ export const changeTools = [
   "create_folder",
   "create_login",
   "create_note",
+  "delete_folder",
   "edit_item_uris",
   "move_item",
   "rename_folder",
@@ -30,6 +31,7 @@ export const readTools = [
 ];
 
 const destructive = [
+  "delete_folder",
   "edit_item_uris",
   "rename_folder",
   "restore_item_uris",
@@ -170,6 +172,24 @@ export async function checkChanges({ client, ops, forwarding, call, items }) {
   const saved = await detail(note.id);
   assert.ok(saved.kind === "note" && saved.notes === text.notes);
   assert.equal(stored(note.id).folderId, folder.id);
+  // Only an empty folder can be deleted. An item in the trash counts too.
+  const occupied = async () => {
+    const { reason } = await change("delete_folder", { id: folder.id }, [], "refused");
+    assert.equal(reason, "folder-not-empty");
+  };
+  await occupied();
+  await change("move_item", { id, folderId: null }, ["GET item", "PUT /ciphers/move"]);
+  await change("trash_item", { id: note.id }, ["GET item", "PUT item/delete"]);
+  await occupied();
+  await change("restore_item", { id: note.id }, ["GET item", "PUT item/restore"]);
+  await change("move_item", { id: note.id, folderId: null }, ["GET item", "PUT /ciphers/move"]);
+  const contents = [stored(id), stored(note.id)];
+  await change("delete_folder", { id: folder.id }, ["sync", "DELETE folder"]);
+  const left = (await invoke("list_folders", {})).folders;
+  assert.ok(!left.some((entry) => entry.id === folder.id));
+  assert.ok(isDeepStrictEqual([stored(id), stored(note.id)], contents));
+  const gone = await change("delete_folder", { id: folder.id }, [], "refused");
+  assert.equal(gone.reason, "folder-not-found");
 
   // Vaultwarden replaces the entire item. Everything except the new field
   // must be the text that it had before, for every supported kind.
