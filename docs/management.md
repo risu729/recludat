@@ -195,9 +195,11 @@ provider objects away from the management service binding.
    and the owner, and grant no access. Keep the values out of the workflow file,
    the repository and logs. Every check of a deployed MCP Worker requires the
    assets binding, the three service bindings and the five settings at full
-   traffic. Check Access, static asset routing, distinct audiences and the
-   custom domain separately. Avoid concurrent changes to configuration or
-   versions.
+   traffic. The checks also stop at any custom domain on Vault or Sync and at
+   any other than the protected host on MCP. After a release that host must be
+   attached. They cannot read routes. Check Access, static asset routing,
+   distinct audiences and the zone's routes separately. Avoid concurrent changes
+   to configuration or versions.
 4. Verify unauthenticated denial, owner access and rejection of each
    audience on the other path. Check both cookies together, direct asset
    requests and aliases. Register only `/mcp` in the Portal. Confirm the

@@ -11,6 +11,7 @@ const contract = {
   sync: ["PROTECTION_KEY"],
   mcp: settings,
 };
+const hostname = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]+$/u;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
 export function privateShape(worker, version, installed) {
@@ -83,12 +84,22 @@ export function empty(current) {
   return Array.isArray(current?.deployments) && current.deployments.length === 0;
 }
 
-export async function checkDeployment(account, token, request = fetch, released, through = "mcp") {
+// host is the only custom domain that a Worker may have, and only the MCP Worker.
+export async function checkDeployment(
+  account,
+  token,
+  host,
+  request = fetch,
+  released,
+  through = "mcp",
+) {
   if (
     typeof account !== "string" ||
     !/^[0-9a-f]{32}$/u.test(account) ||
     typeof token !== "string" ||
     !token ||
+    typeof host !== "string" ||
+    !hostname.test(host) ||
     !Object.hasOwn(contract, through)
   ) {
     throw new Error("Missing or invalid deployment configuration");
@@ -124,6 +135,14 @@ export async function checkDeployment(account, token, request = fetch, released,
     if (domain.enabled !== false || domain.previews_enabled !== false) {
       throw new Error("Unverified development or preview URL settings for " + worker);
     }
+    const { references } = await read("", "workers");
+    if (!Array.isArray(references?.domains))
+      throw new Error("Unavailable custom domains for " + worker);
+    const hosts = references.domains.map((attached) => attached?.hostname);
+    // The first release that names the host attaches it.
+    const attached = worker === "mcp" && (released !== undefined || hosts.length > 0);
+    if (hosts.length !== (attached ? 1 : 0) || (attached && hosts[0] !== host))
+      throw new Error("Unexpected custom domains for " + worker);
     const current = await read("/deployments?per_page=1");
     // Until its first release the MCP Worker answers nothing and has no settings to check.
     if (worker === "mcp" && released === undefined && empty(current)) return;
