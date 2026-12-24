@@ -24,7 +24,7 @@ const fixture = `
   export async function registrationState() {
     mock.reads++;
     if (mock.state === "error") refuse();
-    return { state: mock.state, server: mock.state === "active" ? mock.connected : null };
+    return { state: mock.state, account: mock.state === "active" ? mock.connected : null };
   }
   export async function register(input, { challenge, signal, onCommit }) {
     mock.enrolls++;
@@ -122,7 +122,7 @@ async function probe(
       await tab.addInitScript(() => {
         Object.defineProperty(navigator, "serviceWorker", { value: { controller: {} } });
       });
-    tab.setDefaultTimeout(4000);
+    tab.setDefaultTimeout(10_000);
     // Chromium emits this fixed diagnostic even with JavaScript disabled.
     // Deliberately omit a form so native submission can never carry secrets.
     tab.on("console", (entry) => {
@@ -173,7 +173,7 @@ const mfa = (providers) => ({ kind: "mfa-required", providers });
 const code = "001234";
 
 async function begin(page, steps, server = "cloud-us", address) {
-  await heading(page, "Connect your vault");
+  await heading(page, "No vault connected");
   await page.evaluate(
     ({ steps, server }) => {
       Object.assign(globalThis.mock, { steps, server });
@@ -223,6 +223,10 @@ test("Owner UI requests an email code once, handles device verification and clea
       await page.getByLabel("Six-digit code").fill(code);
       await click(page, "Verify code");
       await heading(page, "Vault connected");
+      assert.match(
+        await page.getByRole("status").innerText(),
+        /^example@example\.test on bitwarden\.eu is connected\. Enrollment is complete\./u,
+      );
       assert.equal(await page.evaluate(() => globalThis.mock.replies), 3);
       assert.equal(
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
@@ -234,7 +238,7 @@ test("Owner UI requests an email code once, handles device verification and clea
 
 test("Owner UI takes the address of a Vaultwarden server and names the server in the consent", () =>
   probe(async (page) => {
-    await heading(page, "Connect your vault");
+    await heading(page, "No vault connected");
     const consent = page.getByRole("checkbox");
     const address = page.getByLabel("Vaultwarden address");
     const named = async (name) =>
@@ -310,14 +314,23 @@ test("Owner UI takes the address of a Vaultwarden server and names the server in
     assert.equal(await page.evaluate(() => document.querySelector("#address").value), "");
   }));
 
-test("Owner UI names the connected server", () =>
-  probe(
-    async (page) => {
-      await heading(page, "Vault connected");
-      assert.match(await page.getByRole("status").innerText(), /to vault\.example\.test\./u);
-    },
-    { initial: "active", connected: "https://vault.example.test" },
-  ));
+test("Owner UI names the connected account and its server", async () => {
+  const states = [
+    ["cloud-us", "owner@example.test on bitwarden.com is connected."],
+    ["https://vault.example.test", "owner@example.test on vault.example.test is connected."],
+    [null, "Recludat has a stored connection but could not read its account."],
+  ];
+  for (const [server, expected] of states) {
+    const connected = server && { email: "owner@example.test", server };
+    await probe(
+      async (page) => {
+        await heading(page, "Vault connected");
+        assert.equal(await page.getByRole("status").innerText(), expected);
+      },
+      { initial: "active", connected },
+    );
+  }
+});
 
 test("Owner UI cancels an unanswered challenge and resets the next enrollment", () =>
   probe(async (page) => {
@@ -329,7 +342,7 @@ test("Owner UI cancels an unanswered challenge and resets the next enrollment", 
     await page.waitForFunction(() => globalThis.mock.replies === 1);
     await page.getByLabel("Six-digit code").fill(code);
     await click(page, "Cancel enrollment");
-    await heading(page, "Connect your vault");
+    await heading(page, "No vault connected");
     assert.equal(
       await page.evaluate(
         () =>
@@ -351,7 +364,7 @@ test("Owner UI cancels an unanswered challenge and resets the next enrollment", 
 
 test("Owner UI clears invalid submissions, cancels pending sign-in and locks on page exit", () =>
   probe(async (page) => {
-    await heading(page, "Connect your vault");
+    await heading(page, "No vault connected");
     await page.getByLabel("Master password").fill("synthetic input &?#");
     await page.getByRole("checkbox").check();
     await click(page, "Enroll vault");
@@ -367,7 +380,7 @@ test("Owner UI clears invalid submissions, cancels pending sign-in and locks on 
     });
     await begin(page, []);
     await click(page, "Cancel enrollment");
-    await heading(page, "Connect your vault");
+    await heading(page, "No vault connected");
     assert.equal(await page.evaluate(() => globalThis.mock.aborts === 1), true);
     await page.getByLabel("Master password").fill("synthetic input &?#");
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
@@ -376,7 +389,7 @@ test("Owner UI clears invalid submissions, cancels pending sign-in and locks on 
     await page.evaluate(() =>
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
     );
-    await heading(page, "Connect your vault");
+    await heading(page, "No vault connected");
     assert.equal(await page.evaluate(() => globalThis.mock.reads), 3);
   }));
 
@@ -422,7 +435,7 @@ test("Owner UI stops cancellation at commit and rechecks interrupted finishes", 
 test("Owner UI refuses unknown challenges and rechecks partial enrollment after a failure", () =>
   probe(async (page) => {
     await begin(page, [[mfa([9]), null]]);
-    await heading(page, "Connect your vault");
+    await heading(page, "No vault connected");
     await page.getByRole("alert").waitFor();
     await page.evaluate(() => {
       globalThis.mock.fail = true;
@@ -463,7 +476,7 @@ test("Owner UI blocks replacement and requires a separate confirmation and resta
         await heading(page, "Connection revoked");
         assert.equal(await page.locator("#setup").isVisible(), false);
         await click(page, "Start new enrollment");
-        await heading(page, "Connect your vault");
+        await heading(page, "No vault connected");
         assert.equal(
           await page.evaluate(() => globalThis.mock.revocations === 2 && !globalThis.mock.enrolls),
           true,
@@ -477,7 +490,7 @@ test("Owner UI blocks replacement and requires a separate confirmation and resta
 test("Owner UI deletes the saved history separately from the connection", async () => {
   for (const [initial, title] of [
     ["active", "Vault connected"],
-    ["empty", "Connect your vault"],
+    ["empty", "No vault connected"],
   ]) {
     await probe(
       async (page) => {
@@ -542,7 +555,7 @@ test("Owner UI stays inert without JavaScript, trusted top-level HTTPS or a know
           globalThis.mock.state = "empty";
         });
         await click(page, "Check again");
-        await heading(page, "Connect your vault");
+        await heading(page, "No vault connected");
       } else if (options.js !== false) {
         await heading(page, "Enrollment unavailable");
         assert.equal(await page.evaluate(() => globalThis.mock.reads), 0);

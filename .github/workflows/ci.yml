@@ -30,8 +30,28 @@ jobs:
         uses: jdx/mise-action@v5.6.2
         with:
           version: 2026.12.13
+      # Only a main run writes the cache, so that every pull request can read it
+      # and none fills the storage with a copy of its own. The jobs that release
+      # never restore it.
+      - name: Restore the compiled Rust dependencies
+        id: cargo
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |-
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            target
+          key: >-
+            cargo-${{ runner.os }}-${{ hashFiles('mise.toml', '**/Cargo.toml',
+            'Cargo.lock', 'scripts/wasm.mjs') }}
+          # Cargo never removes old builds, so main starts each new cache empty.
+          restore-keys: >-
+            ${{ github.ref != 'refs/heads/main'
+            && format('cargo-{0}-', runner.os) || '' }}
+      # The runner image already has every library that Chromium links.
       - name: Install the extension test browser
-        run: mise run browser:install --with-deps
+        run: mise run browser:install
       - name: Check repository
         run: mise run ci
         env:
@@ -62,6 +82,19 @@ jobs:
           worker: recludat-mcp
           build-mode: production
           production-strategy: versions
+      - name: Save the compiled Rust dependencies
+        if: >-
+          ${{ github.ref == 'refs/heads/main'
+          && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6.1.0
+        with:
+          # The same paths as above.
+          path: |-
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
   security:
     name: Security
     # The CodeQL gate before a production deployment.

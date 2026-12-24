@@ -1,6 +1,6 @@
 import { enrollProvider } from "./provider.mjs";
 import { binding, connectionId, live } from "../workers/ticket.mjs";
-import { check, exact, fingerprint, serverEnvironment } from "../workers/wire.mjs";
+import { accountLabel, check, exact, fingerprint, serverEnvironment } from "../workers/wire.mjs";
 import { recipient, seal } from "../workers/protection.mjs";
 import { unsealResponse } from "../workers/response-packet.mjs";
 
@@ -37,13 +37,13 @@ export async function registrationState() {
   const current = ++version;
   observed = undefined;
   const result = await call({ op: "state" });
-  exact(result, ["state", "revision", "server"]);
+  exact(result, ["state", "revision", "account"]);
   check(["empty", "active", "incomplete"].includes(result.state));
   check(typeof result.revision === "string" && /^[0-9a-f]{64}$/u.test(result.revision));
-  if (result.server !== null) serverEnvironment(result.server);
+  if (result.account !== null) accountLabel(result.account);
   check(current === version);
   observed = result;
-  return { state: result.state, server: result.server };
+  return { state: result.state, account: result.account };
 }
 export async function revoke() {
   check(observed && observed.state !== "empty");

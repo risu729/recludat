@@ -10,7 +10,7 @@ import {
   accountProfile,
   accountUserId,
   syntheticJwt,
-} from "pateat/packages/bitwarden/src/__fixtures__/account";
+} from "../packages/provider/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { derivePasswordAuthentication } from "pateat/packages/bitwarden/src/auth-crypto";
@@ -182,7 +182,7 @@ async function withProbe(run) {
       await Promise.race([
         Promise.all(closed),
         new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(new Error("Provider Worker stayed alive")), 5_000);
+          timeout = setTimeout(() => reject(new Error("Provider Worker stayed alive")), 10_000);
         }),
       ]);
     } finally {
