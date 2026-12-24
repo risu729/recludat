@@ -58,14 +58,11 @@ function renewal(claims = {}) {
   };
 }
 
-test("Only a pinned provider session with matching issuer, device, audience and subject is admitted", async () => {
+test("Only a provider session with matching issuer, device, audience and subject is admitted", async () => {
   const { session } = active();
-  const pinned = { vaultwardenOrigin };
   const vw = vaultwarden();
-  assert.ok(isDeepStrictEqual(admitProviderSession(vw, pinned), vw));
-  assert.throws(() => admitProviderSession(vw), denied);
-  // The cloud stays available beside a pinned server.
-  assert.ok(isDeepStrictEqual(admitProviderSession(session, pinned), session));
+  assert.ok(isDeepStrictEqual(admitProviderSession(vw), vw));
+  assert.ok(isDeepStrictEqual(admitProviderSession(session), session));
   for (const change of [
     { iss: vaultwardenOrigin },
     { iss: vaultwardenOrigin + "|refresh" },
@@ -75,13 +72,16 @@ test("Only a pinned provider session with matching issuer, device, audience and 
     { device: crypto.randomUUID() },
     { client_id: "mobile" },
   ])
-    assert.throws(() => admitProviderSession(vaultwarden(change), pinned), denied);
-  for (const vaultwardenOrigin of [
+    assert.throws(() => admitProviderSession(vaultwarden(change)), denied);
+  // A stored session keeps the server whose token it holds, in its exact form.
+  for (const baseUrl of [
     "http://127.0.0.1",
     "https://another.example.test",
-    "https://vaultwarden.example.test/path",
+    vaultwardenOrigin + "/",
+    vaultwardenOrigin + "/path",
   ]) {
-    assert.throws(() => admitProviderSession(vw, { vaultwardenOrigin }), denied);
+    const profile = { ...vw.profile, environment: { kind: "self-hosted", baseUrl } };
+    assert.throws(() => admitProviderSession({ ...vw, profile }), denied);
   }
   let requests = 0;
   const fetch = () => {

@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authorized, ownerEntry, registration } from "../owner.mjs";
 import { AccountStore } from "../state.mjs";
-import { begin, relay, stage, pull, confirm } from "./session.mjs";
+import { server, relay, stage, pull, confirm } from "./session.mjs";
 import { envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
 
 export class SyncState extends DurableObject {
@@ -9,7 +9,6 @@ export class SyncState extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.#store = new AccountStore(ctx.storage, "sync", env.PROTECTION_KEY);
-    this.#store.vaultwardenOrigin = env.VAULTWARDEN_ORIGIN;
   }
   status() {
     return this.#store.ownerStatus();
@@ -18,9 +17,16 @@ export class SyncState extends DurableObject {
     return this.#store.expire(this.ctx.storage);
   }
   async begin(expected, ticket) {
-    const key = await begin(this.#store, expected, ticket);
+    const key = await this.#store.begin(expected, ticket);
     await this.ctx.storage.setAlarm(ticket.expiresAt);
     return key;
+  }
+  async server() {
+    try {
+      return await server(this.#store);
+    } catch {
+      return null;
+    }
   }
   revoke(id) {
     return this.#store.revoke(id);
@@ -55,10 +61,13 @@ export class SyncState extends DurableObject {
   }
 }
 export class Enrollment extends ownerEntry("sync") {
-  // The only Vaultwarden server that the owner page can offer, or null.
-  vaultwarden() {
-    registration(this.ctx, "sync");
-    return this.env.VAULTWARDEN_ORIGIN ?? null;
+  // The connected server, for the owner to check, or null.
+  async server() {
+    try {
+      return await registration(this.ctx, "sync").server();
+    } catch {
+      return null;
+    }
   }
   async relay(id, index, payload) {
     try {

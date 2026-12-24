@@ -70,6 +70,9 @@ function verifyStatus(status) {
   generation(status.id);
   check(["active", "pending", "empty", "incomplete"].includes(status.phase));
 }
+function revisionOf(syncId, vaultId) {
+  return fingerprint(JSON.stringify([syncId, vaultId]));
+}
 async function inspect(sync, vault) {
   const [s, v] = await Promise.all([sync.status(), vault.status()]);
   verifyStatus(s);
@@ -80,14 +83,18 @@ async function inspect(sync, vault) {
       : s.phase === "active" && v.phase === "active" && v.id === s.id
         ? "active"
         : "incomplete";
-  const revision = await fingerprint(JSON.stringify([s.id, v.id]));
+  const revision = await revisionOf(s.id, v.id);
   return { syncId: s.id, vaultId: v.id, visible: { state, revision } };
 }
-// Sync's deployment pins the server. It also refuses any other one itself.
-async function vaultwarden(sync) {
-  const origin = await sync.vaultwarden();
-  check(origin === null || serverEnvironment(origin).kind === "self-hosted");
-  return origin;
+// Without this answer the owner can still see and revoke the connection.
+async function connectedServer(sync) {
+  try {
+    const server = await sync.server();
+    serverEnvironment(server);
+    return server;
+  } catch {
+    return null;
+  }
 }
 async function operation(request, env) {
   const input = await json(request);
@@ -96,12 +103,11 @@ async function operation(request, env) {
   const { op, id } = input;
   if (op === "state") {
     exact(input, ["op"]);
-    const [{ visible }, offered] = await Promise.all([
-      inspect(sync, vault),
-      // Without this answer the owner can still see and revoke the connection.
-      vaultwarden(sync).catch(() => null),
-    ]);
-    return { ...visible, vaultwarden: offered };
+    const { visible } = await inspect(sync, vault);
+    return {
+      ...visible,
+      server: visible.state === "active" ? await connectedServer(sync) : null,
+    };
   }
   if (op === "start" || op === "revoke") {
     exact(input, op === "start" ? ["op", "revision", "server"] : ["op", "revision"]);
@@ -115,18 +121,24 @@ async function operation(request, env) {
     }
     check(visible.state === "empty");
     const ticket = newTicket(input.server);
-    if (serverEnvironment(ticket.server).kind === "self-hosted")
-      check(ticket.server === (await vaultwarden(sync)));
     const [syncKey, vaultKey] = await Promise.all([
       sync.begin(syncId, ticket),
       vault.begin(vaultId, ticket),
     ]);
-    for (const key of [syncKey, vaultKey]) {
-      exact(key, ["kty", "crv", "x", "y"]);
-      check(key.kty === "EC" && key.crv === "P-256");
+    try {
+      for (const key of [syncKey, vaultKey]) {
+        exact(key, ["kty", "crv", "x", "y"]);
+        check(key.kty === "EC" && key.crv === "P-256");
+      }
+      check(syncKey.x !== vaultKey.x);
+    } catch {
+      // One half alone is of no use. Do not leave it pending.
+      await Promise.allSettled([sync.revoke(ticket.id), vault.revoke(ticket.id)]);
+      throw new Error("unavailable");
     }
-    check(syncKey.x !== vaultKey.x);
-    return { ticket, syncKey, vaultKey };
+    // Lets the page clear this attempt, and no other one, if it fails.
+    const pending = await revisionOf(ticket.id, ticket.id);
+    return { ticket, syncKey, vaultKey, pending };
   }
   generation(id);
   if (op === "relay") {
