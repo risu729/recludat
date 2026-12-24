@@ -382,20 +382,25 @@ test("Search reads what get_item shows and ignores every hidden or secret value"
       const data = structuredClone(prepared);
       update(data.ciphers[0]);
       const api = await service(data, enrollment);
-      const search = async (input) =>
-        (await readTool("search_items", input, api, clock)).items.map((row) => row);
+      const search = async (input) => (await readTool("search_items", input, api, clock)).items;
       assert.equal((await search({ query: rp })).length, 1);
       for (const input of [
         { query: marker },
         { queryMode: "allTerms", query: rp + " " + marker },
       ]) {
-        const places = (await search(input)).flatMap((row) => row.matches.map((hit) => hit.in));
-        assert.deepEqual(places, where ? [where] : []);
+        const rows = await search(input);
+        assert.deepEqual(
+          rows.map((row) => row.matches.map((hit) => hit.in)),
+          where ? [[where]] : [],
+        );
       }
       const place = await search({ fields: [{ name: "place", value: marker }] });
       assert.equal(place.length, where === "field" ? 1 : 0);
       const named = await search({ fields: [{ name: marker, match: "missing" }] });
-      assert.deepEqual(named[0].fields, []);
+      assert.deepEqual(
+        named.map((row) => row.fields),
+        [[]],
+      );
     }
   }));
 

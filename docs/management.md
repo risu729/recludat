@@ -168,13 +168,16 @@ field of the same name can fail with `name-in-use`. A missing field does not
 show that the service has no address.
 
 [Spelling differences](../workers/spelling.mjs) do not matter for queries, names
-and values: width, case, hiragana and katakana, spaces, hyphens, common older
-kanji such as 髙 and 高, and 1丁目2番3号 for 1-2-3. Other words for the same
-thing, such as Kyoto for 京都, need a list.
+and values: width, case, hiragana and katakana, spaces, hyphens, サーバー and
+サーバ, common older kanji such as 髙 and 高, and the forms of a street address,
+such as 1丁目2番3号 and 1-2-3. Hyphens between digits matter in a number of
+fewer than seven digits, so that 12-3 does not find 1-23. Other words for the
+same thing, such as Kyoto for 京都, need a list.
 
-Values over 300 characters are cut and marked with `truncated`. The whole value
-takes part in the search. A Boolean field that is neither true nor false has the
-value null.
+Values and field names over 300 characters are cut, and so are item names and
+usernames over 1,000. `truncated` marks a cut value. The whole value takes part
+in the search. A row shows at most 20 fields and 100 hosts. A Boolean field that
+is neither true nor false has the value null.
 
 If `nextOffset` is present and non-null, repeat all arguments and pass that
 offset and the same snapshot. This happens after `limit` items, about 200 KiB

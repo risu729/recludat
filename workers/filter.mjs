@@ -1,6 +1,6 @@
 // The search request, as the MCP Worker accepts it and Vault checks it again.
 import * as v from "valibot";
-import { spellings } from "./spelling.mjs";
+import { spelling } from "./spelling.mjs";
 
 const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
 // Text of marks alone, such as "-", would match everything.
@@ -8,7 +8,7 @@ const words = v.pipe(
   v.string(),
   v.minLength(1),
   v.maxLength(256),
-  v.check((text) => spellings(text)[0] !== ""),
+  v.check((text) => spelling(text) !== ""),
 );
 const oneOrMore = v.union([words, v.pipe(v.array(words), v.minLength(1), v.maxLength(10))]);
 const field = v.pipe(

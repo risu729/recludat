@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as v from "valibot";
 import { searchFilter } from "../workers/filter.mjs";
-import { finder, sameSpelling, spellings } from "../workers/spelling.mjs";
+import { finder, sameSpelling, spelling } from "../workers/spelling.mjs";
 import { search } from "../workers/vault/search.mjs";
 
 const ids = (index) => "90000000-0000-4000-8000-" + String(index).padStart(12, "0");
@@ -36,7 +36,7 @@ const find = (items, filter) => search(items, v.parse(searchFilter, filter));
 const found = (items, filter) => find(items, filter).rows.map((row) => row.id);
 
 test("Spelling differences of the same text match", () => {
-  const holds = (text, term) => finder(term)(spellings(text));
+  const holds = (text, term) => finder(term)(spelling(text));
   for (const [text, term] of [
     ["京都市", "京都"],
     ["東京都", "京都"],
@@ -57,6 +57,22 @@ test("Spelling differences of the same text match", () => {
     ["髙橋", "高橋"],
     ["渡邉", "渡辺"],
     ["㈱例", "(株)例"],
+    ["中央区1-2-3 ABCビル501", "中央区1丁目2番3号 ABCビル501号室"],
+    ["中央区1丁目2番3号 ABCビル501", "中央区1-2-3 ABCビル501"],
+    ["本町1-2-3-101", "本町1丁目2番3号101号室"],
+    ["中央区1-2-3 501", "中央区1丁目2番3号501号室"],
+    ["本町二丁目三番十四号", "本町2-3-14"],
+    ["本町1-2-3", "本町1丁目"],
+    ["本町1丁目", "本町1丁目"],
+    ["本町12-3", "本町12番の3"],
+    ["桜ヶ丘", "桜ヶ"],
+    ["3ヶ月", "3か月"],
+    ["葛\u{e0100}城市", "葛城市"],
+    ["サーバールーム", "サーバー"],
+    ["メールアドレス", "メール"],
+    ["1,234円", "1234"],
+    ["e-mail", "email"],
+    ["서울 특별시", "서울특별시"],
   ])
     assert.ok(holds(text, term), text + " / " + term);
   for (const [text, term] of [
@@ -64,7 +80,18 @@ test("Spelling differences of the same text match", () => {
     ["1-2-3", "1-3"],
     // A chome alone is not any number that contains its digit.
     ["2-1", "1丁目"],
+    ["本町11-2", "1丁目"],
     ["21番", "1丁目2"],
+    // The hyphens of a short number matter.
+    ["090-1234-5678", "1-2-3"],
+    ["9123456", "1-2-3"],
+    ["1-23", "12-3"],
+    ["1-2-3", "123"],
+    // A long vowel mark distinguishes words.
+    ["契約をやめる", "メール"],
+    ["届くかどうか確認", "カード"],
+    ["きょうと", "キー"],
+    ["ビール", "ビル"],
   ])
     assert.ok(!holds(text, term), text + " / " + term);
   assert.ok(sameSpelling("ＴＥＬ", "tel"));
@@ -106,6 +133,13 @@ test("One query covers every readable value and names where it was found", () =>
   assert.deepEqual(found(rows, { queryMode: "allTerms", query: "west 京都" }), [ids(1)]);
   assert.deepEqual(found(rows, { query: "west 京都" }), []);
   assert.deepEqual(found(rows, { query: "line sent" }), []);
+  // Each term shows a place before one term fills the list.
+  const busy = item(1, {
+    fields: Array.from({ length: 6 }, (_, at) => field("F" + at, "京都")),
+    notes: "tel 075",
+  });
+  const [{ matches }] = find([busy], { queryMode: "allTerms", query: "京都 075" }).rows;
+  assert.deepEqual([matches.length, matches[1].in], [5, "notes"]);
   // The host is in the row already. A scheme is no reason for a match.
   assert.deepEqual(find(rows, { query: "shop.example" }).rows[0].matches, []);
   assert.deepEqual(found(rows, { query: "https" }), []);
@@ -192,8 +226,17 @@ test("A search returns matches up to its limit and names where to continue", () 
   assert.ok(page.rows.length > 100 && page.scanned === page.rows.length);
   assert.ok(JSON.stringify(page.rows).length <= 201 * 1024);
   // One item always fits, or the search could never pass it.
-  const giant = [{ ...rows[0], name: "x".repeat(300_000) }, rows[1]];
-  assert.deepEqual([find(giant, {}).rows.length, find(giant, {}).scanned], [1, 1]);
+  const wide = "京".repeat(300_000);
+  const uris = Array.from({ length: 1000 }, (_, at) => `https://${"a".repeat(60)}${at}.test/`);
+  const giant = item(1, {
+    name: wide,
+    username: wide,
+    uris,
+    fields: Array.from({ length: 1000 }, () => field("Memo" + " ".repeat(1000), wide)),
+  });
+  const [cutRow] = find([giant], { query: "京", fields: [{ name: "Memo" }] }).rows;
+  assert.ok(new TextEncoder().encode(JSON.stringify(cutRow)).byteLength < 100 * 1024);
+  assert.equal(cutRow.name.length, 1000);
   const [row] = find([item(1, { fields: [field("Memo", long + "tail")] })], {
     query: "tail",
     fields: [{ name: "memo" }],

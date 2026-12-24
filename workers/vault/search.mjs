@@ -2,13 +2,14 @@
 // that get_item shows, so a hidden value, a secret link target or a seed is
 // already gone and cannot influence a result.
 import { kinds } from "../filter.mjs";
-import { finder, sameSpelling, spellings } from "../spelling.mjs";
+import { finder, sameSpelling, spelling } from "../spelling.mjs";
 import { domains, visibleField, visibleUri } from "../visible.mjs";
 
 // The MCP Worker refuses a result over 256 KiB.
 const sizeLimit = 200 * 1024;
 const encoder = new TextEncoder();
 
+const clip = (text, length) => text?.slice(0, length).toWellFormed() ?? null;
 const list = (value) => (Array.isArray(value) ? value : [value]);
 
 // Each entry of the result is one alternative, a list of terms to find.
@@ -16,7 +17,7 @@ function alternatives({ query, queryMode }) {
   if (query === undefined) return null;
   return list(query).map((text) =>
     (queryMode === "allTerms" ? text.split(/\s+/u) : [text])
-      .filter((term) => spellings(term)[0] !== "")
+      .filter((term) => spelling(term) !== "")
       .map(finder),
   );
 }
@@ -24,7 +25,7 @@ function alternatives({ query, queryMode }) {
 // A long text can still match as a whole. Only its start is shown.
 function shorten(value) {
   if (typeof value !== "string" || value.length <= 300) return { value };
-  return { value: value.slice(0, 300).toWellFormed(), truncated: true };
+  return { value: clip(value, 300), truncated: true };
 }
 
 function stateOf({ deleted, archived }) {
@@ -54,29 +55,32 @@ function places(item) {
   }
   return found.map(({ texts, ...place }) => ({
     ...place,
-    forms: texts.filter((text) => typeof text === "string").map(spellings),
+    forms: texts.filter((text) => typeof text === "string").map(spelling),
   }));
 }
 
 function findQuery(item, hosts, queries) {
   if (queries === null) return [];
-  const summary = [item.name, item.username ?? "", ...hosts].map(spellings);
+  const summary = [item.name, item.username ?? "", ...hosts].map(spelling);
   const others = places(item);
   const holds = (forms, term) => forms.some(term);
   const matching = queries.filter((terms) =>
     terms.every((term) => holds(summary, term) || others.some(({ forms }) => holds(forms, term))),
   );
   if (!matching.length) return null;
-  const terms = matching.flat();
-  return others
-    .filter((place) =>
-      // A URI adds nothing if the summary already explains the match.
-      terms.some(
-        (term) => holds(place.forms, term) && !(place.in === "uri" && holds(summary, term)),
+  // A URI adds nothing if the summary already explains the match.
+  const explained = matching
+    .flat()
+    .map((term) =>
+      others.filter(
+        (place) => holds(place.forms, term) && !(place.in === "uri" && holds(summary, term)),
       ),
-    )
+    );
+  // Show one place for each term before a second one for any.
+  const chosen = new Set([...explained.flatMap((found) => found.slice(0, 1)), ...explained.flat()]);
+  return [...chosen]
     .slice(0, 5)
-    .map(({ in: where, name, value }) => ({ in: where, name, ...shorten(value) }));
+    .map(({ in: where, name, value }) => ({ in: where, name: clip(name, 300), ...shorten(value) }));
 }
 
 function valueMatcher(value) {
@@ -85,7 +89,7 @@ function valueMatcher(value) {
   const finders = list(value).map(finder);
   return (field) => {
     if (typeof field.value !== "string") return false;
-    const forms = spellings(field.value);
+    const forms = spelling(field.value);
     return finders.some((find) => find(forms));
   };
 }
@@ -110,7 +114,9 @@ function findFields(fields, finders) {
     if (matched === null) return null;
     for (const field of matched) found.add(field);
   }
-  return [...found].map(({ type, name, value }) => ({ type, name, ...shorten(value) }));
+  return [...found]
+    .slice(0, 20)
+    .map(({ type, name, value }) => ({ type, name: clip(name, 300), ...shorten(value) }));
 }
 
 export function search(items, filter) {
@@ -129,19 +135,20 @@ export function search(items, filter) {
     const fields = findFields(item.fields, finders);
     const matches = fields && findQuery(item, hosts, queries);
     if (!matches) continue;
-    const { id, name, type, revisionDate, username, hasTotp, cardNumber } = item;
+    const { id, type, revisionDate, hasTotp, cardNumber } = item;
+    // These cuts keep one row far below the size limit, whatever the item has.
     const row = {
       id,
-      name,
+      name: clip(item.name, 1000),
       type,
       folderId: item.folderId,
       favorite: item.favorite,
       revisionDate,
-      username,
+      username: clip(item.username, 1000),
       hasTotp,
       cardNumber,
       state: stateOf(item),
-      hosts,
+      hosts: hosts.slice(0, 100),
       matches,
       fields,
     };
