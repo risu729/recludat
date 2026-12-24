@@ -330,18 +330,17 @@ answer was replaced by an error was found again and not repeated.
 The [change tests](../../tests/changes.test.mjs) use both production stores,
 Sync, Vault and the WASM module with a simulated provider that fails on any
 other route. They cover rejection, lost requests and answers, repeated and stale
-calls, revocation during a change, an edit by another client just before and
-during a change, unknown properties, organization items, the password policy,
-files with and without their own key and an account with sealed items. A sealed
-test item has a property that no released client knows. Its content kept its
-size after a field was added.
+calls, revocation during a change, an edit by another client just before, during
+and after a change whose answer was lost, unknown properties, organization
+items, the password policy, files with and without their own key and an account
+with sealed items. A sealed test item has a property that no released client
+knows. The test opens the item and finds one added field and no other
+difference.
 
 - No change has reached hosted Bitwarden. Its routes and rules come from the
   [reviewed server source](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/CiphersController.cs).
   Try each tool on synthetic items there before relying on it.
 - The sealed item format has only been tested with the simulated provider.
-- An SDK round trip restores an absent `httpAuthenticationEnabled` as `false`
-  in sealed items. Updates of field-level items keep the original value.
 
 ### Limits imposed by the provider
 

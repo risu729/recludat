@@ -282,7 +282,7 @@ test("A lost answer and another edit are told apart by the fresh item", (t) =>
     assert.equal((await call(...set(next, true))).status, "done");
     upstream.answer = () => {
       item().favorite = !item().favorite;
-      throw new Error("Connection lost");
+      return new Response(null, { status: 200 });
     };
     assert.equal((await call(...set(next, true))).status, "conflict");
     assert.equal(versions.count(), 2);
@@ -305,7 +305,7 @@ test("A lost answer and another edit are told apart by the fresh item", (t) =>
 test("A copy stays unless the provider still has the old item or refused", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
     const account = await edit(t, "uri-totp", enrollment);
-    const { call, encrypt, item, raw, upstream, versions } = account;
+    const { call, encrypt, item, raw, snapshot, upstream, versions } = account;
     const next = [{ field: "password", value: "Synthetic-next" }]; // betterleaks:allow synthetic test vector
     // The change arrives, and another client then encrypts the item again.
     upstream.answer = () => {
@@ -313,15 +313,22 @@ test("A copy stays unless the provider still has the old item or refused", (t) =
       item().passwordHistory = null;
       throw new Error("Connection lost");
     };
-    const again = await call(...set(next, true));
-    assert.deepEqual([again.status, again.snapshot], ["conflict", null]);
+    const first = await snapshot();
+    const lost = ["set_item_values", { ...set(next, true)[1], snapshot: first }];
+    assert.equal((await call(...lost)).status, "unknown");
+    const now = Date.now();
+    const clock = t.mock.method(Date, "now", () => now + 61_000);
+    assert.equal((await call(...lost)).status, "conflict");
     assert.equal(versions.count(), 1);
     // The change arrives, and the item is then deleted for good.
     upstream.answer = () => {
       raw.ciphers.splice(0, 1);
       throw new Error("Connection lost");
     };
-    assert.equal((await call(...set(next, true))).status, "conflict");
+    const second = ["set_item_values", { ...set(next, true)[1], snapshot: await snapshot() }];
+    assert.equal((await call(...second)).status, "unknown");
+    clock.mock.mockImplementation(() => now + 122_000);
+    assert.equal((await call(...second)).status, "conflict");
     assert.equal(versions.count(), 2);
   }));
 

@@ -10,8 +10,8 @@ import { freshAccount, renewSnapshot } from "./account.mjs";
 import { snapshotOf } from "./management.mjs";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
-// Sync gives up after 30 seconds. A request without a trace after this time
-// never reached the provider or was dropped there.
+// Sync gives up after 30 seconds. A request that still has no effect after
+// this time never reached the provider or was dropped there.
 const lostMs = 60_000;
 
 function isId(value) {
@@ -188,14 +188,10 @@ async function trace(entry, data) {
     return null;
   }
   const found = byId(data, entry.id);
-  if (kept.includes(entry.op)) {
-    // Only the provider's refusal or the old content proves that nothing was
-    // replaced. Every other state keeps the copy in Sync for the owner.
-    if (entry.answer === "rejected") return null;
-    const now = found && (await rest(found, []));
-    return now === entry.before ? null : { id: entry.id, same: now === entry.after };
-  }
   if (!found) return null;
+  // The new ciphertext is unique. A partial match cannot tell what arrived.
+  if (kept.includes(entry.op))
+    return (await rest(found, [])) === entry.after ? { id: entry.id, same: true } : null;
   if (entry.op === "add-field") {
     // The provider stores the prepared content as it was sent.
     const marks = await Promise.all([found.data ?? null, ...(found.fields ?? [])].map(digestOf));
@@ -207,6 +203,30 @@ async function trace(entry, data) {
   return { id: entry.id, same: (await rest(found, ignored)) === entry.after };
 }
 
+function idsOf(op, data) {
+  const list = op === "create-folder" ? data.encryptedMetadata.folders : data.ciphers;
+  return digestOf(list.map(({ id }) => id));
+}
+
+// Another client's edit encrypts an item anew and erases the trace. Only an
+// untouched item, or a list without any new entry, proves that nothing came.
+async function untouched(entry, data) {
+  if (entry.op.startsWith("create-")) return (await idsOf(entry.op, data)) === entry.base;
+  const found = byId(data, entry.id);
+  return Boolean(found) && (await digestOf(contentOf(found))) === entry.base;
+}
+
+// Everything that a client can read apart from the one changed object.
+function others(data, id) {
+  const { ciphers, encryptedMetadata } = data;
+  const other = (entry) => entry.id.toLowerCase() !== id;
+  return digestOf({
+    ...data,
+    ciphers: ciphers.filter(other).map((entry) => contentOf(entry)),
+    encryptedMetadata: { ...encryptedMetadata, folders: encryptedMetadata.folders.filter(other) },
+  });
+}
+
 // Decide what a sent change did from the provider's own fresh data. Only an
 // unknown result stays open.
 async function settle(entry, data, now) {
@@ -214,9 +234,9 @@ async function settle(entry, data, now) {
   const found = await trace(entry, data);
   if (found) return { ...entry, id: found.id, status: found.same ? "done" : "conflict" };
   if (entry.answer === "accepted") return { ...entry, status: "conflict" };
-  if (entry.answer === "rejected" || now - entry.sentAt >= lostMs)
-    return { ...entry, status: "not-applied" };
-  return entry;
+  if (entry.answer === "rejected") return { ...entry, status: "not-applied" };
+  if (now - entry.sentAt < lostMs) return entry;
+  return { ...entry, status: (await untouched(entry, data)) ? "not-applied" : "conflict" };
 }
 
 function refuse(reason) {
@@ -298,7 +318,7 @@ async function prepareOverwrite(input, found, base, encrypt, copies) {
     entry: {
       id: args.id,
       version: versionId,
-      before: await rest(found, []),
+      base,
       after: await rest({ ...found, ...next }, []),
     },
   };
@@ -317,7 +337,7 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
     const target = op === "move" ? { folderId: args.folderId } : {};
     return {
       change: { op, id: args.id, base, ...target },
-      entry: { id: args.id, after: await rest(found, ignored), ...target },
+      entry: { id: args.id, base, after: await rest(found, ignored), ...target },
     };
   }
   const { name, type, value } = args;
@@ -332,6 +352,7 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
     change: { op: "update", id: args.id, base, body },
     entry: {
       id: args.id,
+      base,
       after: await rest({ ...found, ...next }, []),
       mark: await digestOf(result.field ?? next.data),
     },
@@ -349,7 +370,10 @@ async function prepare(request, data, encrypt, copies) {
     const now = new Date().toISOString();
     const { request: body } = await encrypt({ op, ...args, now });
     if (tooLong(body)) return refuse("too-long");
-    return { change: { op, body }, entry: { id: null, mark: await markOf(body) } };
+    return {
+      change: { op, body },
+      entry: { id: null, base: await idsOf(op, data), mark: await markOf(body) },
+    };
   }
   if (op === "create-folder") {
     const { folders } = data.encryptedMetadata;
@@ -357,7 +381,10 @@ async function prepare(request, data, encrypt, copies) {
     if (result.refused) return result;
     const { request: body } = result;
     if (tooLong(body)) return refuse("too-long");
-    return { change: { op, body }, entry: { id: null, mark: await digestOf(body.name) } };
+    return {
+      change: { op, body },
+      entry: { id: null, base: await idsOf(op, data), mark: await digestOf(body.name) },
+    };
   }
   return await prepareItem(request, data, encrypt, copies);
 }
@@ -380,6 +407,8 @@ async function drop(source, id, { id: itemId, version }) {
 
 // Read the account again and settle earlier changes with it.
 async function look({ store, journal, source, openSnapshot }, clock) {
+  // The provider's data can be older than the end of this read.
+  const now = clock();
   const { control, sourceId } = await freshAccount(store, source, openSnapshot);
   const record = control.current(connectionId);
   let stamp = stampOf(record);
@@ -388,15 +417,15 @@ async function look({ store, journal, source, openSnapshot }, clock) {
   const data = JSON.parse(record.ciphertext);
   const id = record.keyGeneration;
   const prior = await journal.load(id);
-  const now = clock();
   const entries = await Promise.all(prior.map((entry) => settle(entry, data, now)));
-  // A copy for a change that never happened would only mislead a reader.
+  // The copy for a change that certainly never happened would mislead a reader.
+  // After a conflict it can be the only old state, so it stays.
   for (const [index, entry] of entries.entries())
     if (entry !== prior[index] && entry.status === "not-applied") await drop(source, id, entry);
   if (entries.some((entry, index) => entry !== prior[index])) {
-    // A change that was never applied can leave the account as it was. Its
-    // retry needs another snapshot, because the old one names its result.
-    if (entries.some((entry, index) => entry !== prior[index] && entry.status === "not-applied"))
+    // Without a visible effect the account can be as it was. A retry needs
+    // another snapshot, because the old one names this result.
+    if (entries.some((entry, index) => entry !== prior[index] && entry.status !== "done"))
       stamp = await renewSnapshot(store, id);
     await journal.save(store, id, entries, now);
   }
@@ -468,7 +497,11 @@ async function attempt(deps, request, intent, progress, clock) {
     (item) => item.intent === intent && item.expected === expected,
   );
   const { status, id: changed } = settled;
-  return outcome(status, changed, status === "done" ? after.snapshot : null);
+  // The new snapshot names the whole account. Return it only if nothing else
+  // changed, because the client has not seen anything else.
+  const seen =
+    status === "done" && (await others(data, changed)) === (await others(after.data, changed));
+  return outcome(status, changed, seen ? after.snapshot : null);
 }
 
 export async function changeAccount(deps, input, clock = Date.now) {

@@ -171,11 +171,11 @@ These tools each make one change to the personal vault. Every call needs the
 | `restore_item_values`, `restore_item_uris` | Item ID and a version from `list_item_history`, with the fields to restore |
 
 A result has a `status`, a `reason` if it was refused, the ID and the new
-snapshot. The snapshot is null when the client has not seen the current state.
-Read again in that case. See the
-[status list](design.md#changes-to-personal-items). After `unknown` or a failed
-call, repeat it with the same arguments. Only `refused` and `unchanged` say that
-a call sent nothing.
+snapshot. The snapshot is null when the client has not seen the current state,
+for example because another client changed something meanwhile. Read again in
+that case. See the [status list](design.md#changes-to-personal-items). After
+`unknown` or a failed call, repeat it with the same arguments. Only `refused`
+and `unchanged` say that a call sent nothing.
 
 Recludat does not ask the owner before a change. A client can. Turn off the
 change tools in a client or in the Portal where they are not wanted.
@@ -265,14 +265,14 @@ During the Vault-first rollout an unversioned enrollment or management read can
 still use the former Sync response. The upgraded Sync also accepts the earlier
 Vault call. The first versioned read of an existing row upgrades it in place and
 retires old page handles. Restart that search if necessary. A change needs an
-upgraded Sync. Before that it reports `unknown` and sends nothing. An owner page
-that was open before the release has the earlier account mapper. Reload it
-before connecting an account. Managed reads require versioned responses from the
-outset. A pinned record rejects an older peer or an unversioned response. A
-boolean confirmation cannot validate a versioned read. Keep a compatible Sync
-build when recovering a partially upgraded release. The previous Sync code
-cannot open upgraded records. Restore service by deploying the compatible code
-without rewriting or restoring account data.
+upgraded Sync. Before that it sends nothing and reports `unknown` or a refusal
+as `unavailable`. An owner page that was open before the release has the earlier
+account mapper. Reload it before connecting an account. Managed reads require
+versioned responses from the outset. A pinned record rejects an older peer or an
+unversioned response. A boolean confirmation cannot validate a versioned read.
+Keep a compatible Sync build when recovering a partially upgraded release. The
+previous Sync code cannot open upgraded records. Restore service by deploying
+the compatible code without rewriting or restoring account data.
 
 Review the [verification record](research/README.md) before enabling real
 traffic. Keep enrollment outside AI-controlled clients and previews.
