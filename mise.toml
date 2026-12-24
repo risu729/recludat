@@ -76,15 +76,26 @@ description = "Install the Chromium build used for the extension test."
 usage = 'flag "--with-deps" help="Install Linux system dependencies as well."'
 run = "playwright install {% if usage.with_deps %}--with-deps{% endif %} --no-shell chromium"
 
-[tasks.test]
-description = "Test the wire protocol, both clients, isolated Vaultwarden and Workers."
+[tasks."test:client"]
+description = "Test the wire protocol of the standalone client."
+run = "cargo test --locked -p credential-client"
+
+[tasks."test:provider"]
+description = "Check and test the provider package."
 depends = ["build", "reference"]
 run = """
-cargo test --locked -p credential-client
 tsc -p packages/provider --noEmit
 vitest run --root packages/provider
-node scripts/test.mjs
 """
+
+[tasks."test:workers"]
+description = "Test both clients, isolated Vaultwarden and Workers."
+depends = ["build", "reference"]
+run = "node scripts/test.mjs"
+
+[tasks.test]
+description = "Test the wire protocol, both clients, isolated Vaultwarden and Workers."
+depends = ["test:client", "test:provider", "test:workers"]
 
 [tasks."check:output"]
 description = "Validate the three prebuilt Workers without Cloudflare credentials."

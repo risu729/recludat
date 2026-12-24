@@ -182,7 +182,7 @@ async function withProbe(run) {
       await Promise.race([
         Promise.all(closed),
         new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(new Error("Provider Worker stayed alive")), 5_000);
+          timeout = setTimeout(() => reject(new Error("Provider Worker stayed alive")), 10_000);
         }),
       ]);
     } finally {

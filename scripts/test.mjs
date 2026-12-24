@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { compareBundle } from "./comparison.mjs";
 
 // Build the extension adapter with a narrow public metadata API. Importing
@@ -36,8 +37,9 @@ for (const file of readdirSync("tests")
   tests.push(".build/" + file);
 }
 if (tests.length === 0) throw new Error("No tests found");
+// The files share no port, directory or container, so they run side by side.
 execFileSync(
   process.execPath,
-  ["--test", "--test-concurrency=1", "--test-reporter=spec", ...tests],
+  ["--test", `--test-concurrency=${availableParallelism()}`, "--test-reporter=spec", ...tests],
   { stdio: "inherit" },
 );

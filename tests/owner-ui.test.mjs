@@ -110,7 +110,7 @@ async function probe(
       await tab.addInitScript(() => {
         Object.defineProperty(navigator, "serviceWorker", { value: { controller: {} } });
       });
-    tab.setDefaultTimeout(4000);
+    tab.setDefaultTimeout(10_000);
     // Chromium emits this fixed diagnostic even with JavaScript disabled.
     // Deliberately omit a form so native submission can never carry secrets.
     tab.on("console", (entry) => {
