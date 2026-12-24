@@ -66,7 +66,6 @@ export async function enrollProvider(input, options = {}) {
           abort();
         }
       };
-      // The trusted host supplies the pin separately from all form data.
       worker.postMessage({ input, hosted });
     });
   } catch {

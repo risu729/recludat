@@ -9,6 +9,7 @@ let attempt;
 let prompt;
 let sentEmail = false;
 let committing = false;
+let named;
 
 function trusted() {
   return (
@@ -51,13 +52,13 @@ function withdraw() {
 function choose() {
   withdraw();
   byId("own").hidden = byId("server").value !== "vaultwarden";
-  let server;
   try {
-    server = chosen();
+    named = chosen();
   } catch {
     // The owner may still be typing. Enrolling reports the reason.
+    named = "";
   }
-  byId("destination").textContent = server ? hostOf(server) : "the selected server";
+  byId("destination").textContent = named ? hostOf(named) : "the selected server";
 }
 
 function show(title, message, ...visible) {
@@ -228,6 +229,11 @@ async function enroll() {
     return problem(message, "address");
   }
   if (!server) return problem("Select a server.", "server");
+  // A script or an extension can change a field without an event.
+  if (server !== named) {
+    choose();
+    return problem("The server changed. Check it and agree again.", "consent");
+  }
   if (!byId("email").validity.valid) return problem("Enter a valid email address.", "email");
   if (!byId("password").value) return problem("Enter your master password.", "password");
   const current = ++generation;
@@ -236,6 +242,7 @@ async function enroll() {
   sentEmail = false;
   let success = false;
   let unreachable = false;
+  const own = !hosts[server];
   try {
     success =
       (await register(takeInput(server), {
@@ -270,7 +277,9 @@ async function enroll() {
             ? "Enrollment canceled."
             : unreachable
               ? "No usable answer from " + hostOf(server) + ". Check the server and its address."
-              : "Enrollment failed. Check the connection and your sign-in details.",
+              : own
+                ? "Enrollment failed. Check your sign-in details and that the address matches the server's DOMAIN setting."
+                : "Enrollment failed. Check the connection and your sign-in details.",
         );
       }
     }

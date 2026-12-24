@@ -56,9 +56,10 @@ address the owner types. The deployment has no setting for it.
 - Check the host that the consent names before agreeing. That server receives
   the email address. If it answers as Vaultwarden does, it also receives the
   password verifier and the one-time codes. A hostile server could use them to
-  sign in to the real one, or to guess the master password. It never receives
-  the password itself. Changing the server clears the consent. No link, MCP tool
-  or stored value can fill in the address.
+  sign in to the real one, or to guess the master password. It also chooses the
+  key derivation settings, down to 5,000 PBKDF2 iterations, which makes guessing
+  cheaper. It never receives the password itself. Changing the server clears the
+  consent. No link, MCP tool or stored value can fill in the address.
 - The ticket fixes the server for the whole connection. Sync sends the sign-in
   and all later reads only there and refuses redirects. The page shows the
   connected server. To change it, revoke the connection and enroll again.
@@ -73,8 +74,9 @@ address the owner types. The deployment has no setting for it.
   and item IDs differ, so snapshots and IDs that a client kept are of no use.
 
 The owner chose this on December 24, 2026. It replaces a server address fixed at
-deployment, which protected only against a wrong address. The page is open to
-the owner alone, and a changed page could take the master password in any case.
+deployment, which protected only against a wrong or hostile address. The page is
+open to the owner alone, and a changed page could take the master password in
+any case.
 
 ## Who can use each endpoint
 

@@ -125,11 +125,17 @@ async function operation(request, env) {
       sync.begin(syncId, ticket),
       vault.begin(vaultId, ticket),
     ]);
-    for (const key of [syncKey, vaultKey]) {
-      exact(key, ["kty", "crv", "x", "y"]);
-      check(key.kty === "EC" && key.crv === "P-256");
+    try {
+      for (const key of [syncKey, vaultKey]) {
+        exact(key, ["kty", "crv", "x", "y"]);
+        check(key.kty === "EC" && key.crv === "P-256");
+      }
+      check(syncKey.x !== vaultKey.x);
+    } catch {
+      // One half alone is of no use. Do not leave it pending.
+      await Promise.allSettled([sync.revoke(ticket.id), vault.revoke(ticket.id)]);
+      throw new Error("unavailable");
     }
-    check(syncKey.x !== vaultKey.x);
     // Lets the page clear this attempt, and no other one, if it fails.
     const pending = await revisionOf(ticket.id, ticket.id);
     return { ticket, syncKey, vaultKey, pending };

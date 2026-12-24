@@ -213,7 +213,8 @@ function cloud(base, records, vaultwarden) {
         ops.push("password");
         const form = new URLSearchParams(body);
         assert.ok(form.get("grant_type") === "password" && form.get("client_id") === "web");
-        if (!device) {
+        // Each attempt is a new device and needs its own code.
+        if (!form.has("twoFactorToken")) {
           device = form.get("deviceIdentifier");
           return Response.json(
             { error: "invalid_grant", TwoFactorProviders: [0], TwoFactorProviders2: { 0: null } },
@@ -372,6 +373,7 @@ async function withOwner(check, { records, revision, vaultwarden } = {}) {
   const email = vaultwarden ? serverEmail : v1Email;
   const history = [];
   let saved;
+  let loseFinish = false;
   const submit = (message) =>
     mf.dispatchFetch(base + "/enroll/api", {
       method: "POST",
@@ -405,7 +407,14 @@ async function withOwner(check, { records, revision, vaultwarden } = {}) {
         assert.ok(!/masterPasswordHash|deviceIdentifier|accessToken|userKey|twoFactor/u.test(raw));
         const message = JSON.parse(raw);
         action = message.op;
-        if (action === "finish") saved = message;
+        if (action === "finish") {
+          saved = message;
+          if (loseFinish) {
+            loseFinish = false;
+            history.push([action, 409]);
+            return reply.writeHead(409).end();
+          }
+        }
         init.body = raw;
       }
       const res = await mf.dispatchFetch(url.href, init);
@@ -506,7 +515,39 @@ async function withOwner(check, { records, revision, vaultwarden } = {}) {
       ]);
       ops.length = 0;
       await page.fill("#address", vaultwardenOrigin + "/");
-    } else await page.selectOption("#server", "cloud-eu");
+    } else {
+      await page.selectOption("#server", "cloud-eu");
+      if (!records) {
+        // Canceling clears the attempt, so that a new one can start.
+        await fillIn();
+        await checkUi("#challenge");
+        await page.click("#cancel");
+        await checkUi("#setup");
+        assert.match(await page.innerText("#error"), /Enrollment canceled/u);
+        assert.deepEqual(history.splice(0).slice(-2), [
+          ["revoke", 200],
+          ["state", 200],
+        ]);
+        // From the last step on, only the owner can clear an attempt.
+        loseFinish = true;
+        await fillIn();
+        await checkUi("#challenge");
+        await page.fill("#code", "123456");
+        await page.click("#verify");
+        await checkUi("#connected");
+        assert.match(await page.innerText("#error"), /could not confirm the result/u);
+        assert.deepEqual(history.splice(0).slice(-2), [
+          ["finish", 409],
+          ["state", 200],
+        ]);
+        await page.click("#revoke");
+        await page.click("#confirm");
+        await page.click("#reconnect");
+        await checkUi("#setup");
+        ops.length = 0;
+        history.length = 0;
+      }
+    }
     await fillIn();
     if (!vaultwarden) {
       await checkUi("#challenge");

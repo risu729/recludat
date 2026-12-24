@@ -265,6 +265,15 @@ test("Owner UI takes the address of a Vaultwarden server and names the server in
     await address.press("s");
     assert.equal(await consent.isChecked(), false);
     await named("vault.example.tests");
+    // A script can change the field without an event.
+    await consent.check();
+    await page.evaluate(() => {
+      document.querySelector("#address").value = "https://changed.example.test";
+    });
+    await click(page, "Enroll vault");
+    assert.match(await page.getByRole("alert").innerText(), /server changed/u);
+    assert.equal(await consent.isChecked(), false);
+    await named("changed.example.test");
     assert.equal(await page.evaluate(() => globalThis.mock.enrolls), 0);
     // A failed attempt keeps the address, but nothing that signs in.
     await page.evaluate(() => {

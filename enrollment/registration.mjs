@@ -78,9 +78,11 @@ export async function register(input, { signal, challenge, onCommit }) {
     check(response.status === 200);
     const module = await WebAssembly.compileStreaming(response);
     check(current === version && !signal.aborted);
-    const started = await call({ op: "start", server, revision }, signal);
+    // Canceling waits for this answer, which says what to clear.
+    const started = await call({ op: "start", server, revision });
     const { ticket, syncKey, vaultKey } = started;
     ({ pending } = started);
+    check(current === version && !signal.aborted);
     const { id } = ticket;
     live(ticket, id);
     check(ticket.server === server && syncKey.x !== vaultKey.x);
