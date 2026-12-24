@@ -48,7 +48,11 @@ export function checkIssuer(claims, profile) {
     check(claims.aud === undefined && same(claims.scope, ["api", "offline_access"]));
   } else {
     check(claims.iss === bitwardenEndpoints(profile).identityUrl);
-    check([claims.aud].flat().includes("api"));
+    // Bitwarden's tokens name the API in scope. They have no aud, because its
+    // server registers the API resource without scopes.
+    // https://github.com/bitwarden/server/blob/416c90ae0a4025ac4ce9b209c9d78beabebfe60c/src/Identity/IdentityServer/ApiResources.cs#L14
+    check(Array.isArray(claims.scope) && claims.scope.includes("api"));
+    check(claims.aud === undefined || [claims.aud].flat().includes("api"));
   }
 }
 

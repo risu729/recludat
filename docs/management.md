@@ -19,16 +19,18 @@ email challenge when required.
   It derives the authenticator and unlocks the user symmetric key with the
   pinned SDK. The plaintext master password stays in this browser. JS cannot
   guarantee immediate erasure of strings or protection from the host.
-- Only during enrollment, Sync sees the email, authentication verifier,
-  device information, requested one-time codes and provider replies. The
-  verifier can be reused to attempt a sign-in. Treat it as a credential.
-  Registration sends structured operations in sealed envelopes. The
-  [relay](../enrollment/provider-relay.mjs) selects the fixed endpoints of
-  Bitwarden US, Bitwarden EU or the owner's
-  [Vaultwarden server](#a-vaultwarden-server), the real web client type and
-  the expected provider schema.
-  It holds no master password or decryption key. It never stores the
-  verifier or one-time codes. The owner browser receives sealed responses.
+- Only during enrollment, Sync sees the authentication verifier and the
+  requested one-time codes. The verifier can be reused to attempt a sign-in.
+  Treat it as a credential. Registration sends structured operations in sealed
+  envelopes. The [relay](../enrollment/provider-relay.mjs) selects the fixed
+  endpoints of Bitwarden US, Bitwarden EU or the owner's
+  [Vaultwarden server](#a-vaultwarden-server), the real web client type and the
+  expected provider schema. It holds no master password or decryption key. It
+  never stores the verifier or one-time codes. The owner browser receives sealed
+  responses.
+- Sync keeps the email in its protected session. It returns the email and server
+  through the MCP Worker to the owner page only, which shows the connected
+  account. No MCP tool returns them.
 - Register only with a supported password-based account. Unsupported MFA,
   SSO-only accounts, interactive challenges, unexpected redirects, unknown
   response formats and rate limits stop registration. There is no automated
@@ -63,8 +65,9 @@ address the owner types. The deployment has no setting for it.
   cheaper. It never receives the password itself. Changing the server clears the
   consent. No link, MCP tool or stored value can fill in the address.
 - The ticket fixes the server for the whole connection. Sync sends the sign-in
-  and all later reads only there and refuses redirects. The page shows the
-  connected server. To change it, revoke the connection and enroll again.
+  and all later reads only there and refuses redirects. The page shows the email
+  address and server of the connected account. To change it, revoke the
+  connection and enroll again.
 - Sync must reach the server over HTTPS from Cloudflare's network without an
   interactive page in front of it. Its requests go through the
   [public route](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)

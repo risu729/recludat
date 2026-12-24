@@ -10,7 +10,7 @@ import { chromium } from "playwright";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { decodeJwt, generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { accountUserId, syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
+import { accountUserId, syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { createClient, initSync } from "../packages/client/src/index.ts";
 import { output, text, service, fixture } from "./runtime.mjs";
@@ -56,6 +56,33 @@ const apiHeaders = {
   "cf-access-jwt-assertion": jwt,
 };
 const endpoint = origin + "/enroll/api";
+test("The owner state names the connected account and survives an unreadable one", async () => {
+  const id = crypto.randomUUID();
+  const phase = (name) => ({ status: async () => ({ phase: name, id }) });
+  const account = { email: v1Email, server: "cloud-us" };
+  for (const [name, answer, expected] of [
+    ["active", async () => account, account],
+    ["active", async () => null, null],
+    ["active", async () => ({ ...account, userId: accountUserId }), null],
+    ["active", async () => ({ ...account, email: "" }), null],
+    ["active", async () => ({ ...account, server: "http://vault.example.test" }), null],
+    ["active", undefined, null],
+    ["empty", async () => account, null],
+    ["incomplete", async () => account, null],
+  ]) {
+    const request = new Request(endpoint, {
+      method: "POST",
+      body: '{"op":"state"}',
+      headers: apiHeaders,
+    });
+    const bindings = { OWNER_SYNC: { ...phase(name), account: answer }, OWNER_VAULT: phase(name) };
+    const response = await owner(request, { ...conf, ...bindings }, () => async () => publicKey);
+    assert.equal(response.status, 200);
+    const { revision, ...shown } = await response.json();
+    assert.match(revision, /^[0-9a-f]{64}$/u);
+    assert.deepEqual(shown, { state: name, account: expected });
+  }
+});
 test("Owner assets and state changes require a separate owner audience and same-origin requests", async () => {
   const request = (path, token = jwt, overrides = {}) =>
     new Request(origin + path, {
@@ -499,7 +526,7 @@ async function withOwner(check, { revision, ...upstream } = {}) {
     await checkUi("#setup");
     const ownerState = async () => await (await submit({ op: "state" })).json();
     const { revision: seen, ...before } = await ownerState();
-    assert.deepEqual(before, { state: "empty", server: null });
+    assert.deepEqual(before, { state: "empty", account: null });
     // Only the exact origin of a server is accepted, even past the page.
     const { id: unused } = await tester.OWNER.status();
     for (const server of [
@@ -586,8 +613,9 @@ async function withOwner(check, { revision, ...upstream } = {}) {
     assert.ok(history.every(([, status]) => status === 200));
     assert.ok(saved);
     assert.equal((await submit(saved)).status, 409);
-    const { state, server } = await ownerState();
-    assert.deepEqual([state, server], ["active", vaultwarden ? vaultwardenOrigin : "cloud-eu"]);
+    const { state, account } = await ownerState();
+    const server = vaultwarden ? vaultwardenOrigin : "cloud-eu";
+    assert.deepEqual([state, account], ["active", { email, server }]);
     // Read only structure/booleans from the synthetic SQLite rows. Evict
     // both isolates so the next read must reopen independent protected state.
     async function restart(empty = false) {

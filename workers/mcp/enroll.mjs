@@ -1,5 +1,5 @@
 import { authorize } from "./access.mjs";
-import { check, exact, fingerprint, serverEnvironment } from "../wire.mjs";
+import { accountLabel, check, exact, fingerprint } from "../wire.mjs";
 import { generation, newTicket } from "../ticket.mjs";
 
 const base = "/enroll";
@@ -87,11 +87,11 @@ async function inspect(sync, vault) {
   return { syncId: s.id, vaultId: v.id, visible: { state, revision } };
 }
 // Without this answer the owner can still see and revoke the connection.
-async function connectedServer(sync) {
+async function connectedAccount(sync) {
   try {
-    const server = await sync.server();
-    serverEnvironment(server);
-    return server;
+    const account = await sync.account();
+    accountLabel(account);
+    return account;
   } catch {
     return null;
   }
@@ -106,7 +106,7 @@ async function operation(request, env) {
     const { visible } = await inspect(sync, vault);
     return {
       ...visible,
-      server: visible.state === "active" ? await connectedServer(sync) : null,
+      account: visible.state === "active" ? await connectedAccount(sync) : null,
     };
   }
   if (op === "versions") {

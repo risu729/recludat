@@ -116,9 +116,12 @@ function lock() {
   show("Enrollment unavailable", "Open this page directly in a trusted browser over HTTPS.");
 }
 
-function connected(message) {
+function connected(account, message = "") {
   byId("updates").hidden = false;
-  show("Vault connected", message, "connected");
+  const who = account
+    ? account.email + " on " + hostOf(account.server) + " is connected."
+    : "Recludat has a stored connection but could not read its account.";
+  show("Vault connected", (who + " " + message).trim(), "connected");
 }
 
 // Shown beside the connection state. Failing to count them must not hide it.
@@ -142,7 +145,7 @@ async function refresh(failure, revoked = false) {
   const current = ++generation;
   show("Checking connection…", "Please wait while Recludat checks the stored connection.");
   try {
-    const { state, server } = await registrationState();
+    const { state, account } = await registrationState();
     if (current !== generation) return;
     if (!trusted()) return lock();
     if (state === "empty") {
@@ -153,10 +156,14 @@ async function refresh(failure, revoked = false) {
           "reconnect",
         );
       } else {
-        show("Connect your vault", "Choose the server where your account is hosted.", "setup");
+        show(
+          "No vault connected",
+          "Choose the server where your account is hosted and sign in to connect it.",
+          "setup",
+        );
       }
     } else if (state === "active") {
-      connected("Recludat has a stored connection" + (server ? " to " + hostOf(server) : "") + ".");
+      connected(account);
     } else if (state === "incomplete") {
       byId("updates").hidden = true;
       show(
@@ -276,9 +283,11 @@ async function enroll() {
   let success = false;
   let unreachable = false;
   const own = !hosts[server];
+  const input = takeInput(server);
+  const account = { email: input.email.toLowerCase(), server };
   try {
     success =
-      (await register(takeInput(server), {
+      (await register(input, {
         challenge: (request) => challenge(request, signal),
         signal,
         onCommit() {
@@ -301,7 +310,7 @@ async function enroll() {
       attempt = undefined;
       clearPrompt();
       if (success && submitted && !signal.aborted) {
-        connected("Enrollment is complete. You can close this page.");
+        connected(account, "Enrollment is complete. You can close this page.");
       } else if (submitted) {
         await refresh(uncertain);
       } else {
