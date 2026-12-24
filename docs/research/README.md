@@ -11,6 +11,24 @@ readiness.
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 - [Managed username comparisons, December 21](managed-comparison.md)
 
+## December 24 · Vaultwarden 1.38.0 and V2 accounts
+
+We moved the [isolated Vaultwarden checks](../../tests/vaultwarden.test.mjs)
+from 1.37.5 to 1.38.0. All of them first failed at registration. Two things
+had to change.
+
+- The server
+  [refuses fewer PBKDF2 iterations](https://github.com/dani-garcia/vaultwarden/blob/d9c15a57f626348db121e48341e2a4c6b56b5547/src/api/core/accounts.rs#L1103)
+  than its default for a new account, so the synthetic accounts use 600,000.
+- An item saved without its password history now answers `null` where 1.37.5
+  answered an empty list. The history check expects `null`.
+
+We also added a V2 account. Enrollment and the first Sync refresh run for
+both kinds. The SDK's own registration made the keys of the V2 account.
+Password sign-in to one needs
+[client version](https://github.com/dani-garcia/vaultwarden/blob/d9c15a57f626348db121e48341e2a4c6b56b5547/src/api/identity.rs#L613-L670)
+2026.10.1 or later. The MCP reads and the item edits still use a V1 account.
+
 ## December 21 JST · npm migration
 
 Production builds now load [the local provider](../../packages/provider).
@@ -125,13 +143,13 @@ An alternate host matches only with an equivalent-domain
 group. Changed and reordered custom fields are fixtures. Transfer of prior field
 approvals is outside this comparison.
 
-The Vaultwarden image is pinned by digest at version 1.37.5. An initial creation
-returned HTTP 422 until the request included `encryptedFor` for the new account.
-The test now checks a login in an initially empty sync, compares username,
-password and TOTP at a fixed test time, changes one synthetic encrypted field,
-checks a new revision and rejects the previous snapshot. This uses a fixture
-update through the server API. General write authorization and conflict recovery
-remain unimplemented.
+The Vaultwarden image was pinned by digest at version 1.37.5. An initial
+creation returned HTTP 422 until the request included `encryptedFor` for the new
+account. The test now checks a login in an initially empty sync, compares
+username, password and TOTP at a fixed test time, changes one synthetic
+encrypted field, checks a new revision and rejects the previous snapshot. This
+uses a fixture update through the server API. General write authorization and
+conflict recovery remain unimplemented.
 
 Miniflare loads the actual outputs with compatibility date 2026-12-17.
 Sync can publish only to the intake. HTTP requests receive an empty 404.
