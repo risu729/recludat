@@ -12,7 +12,7 @@ type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 describe("fixed Bitwarden read protocol", () => {
   it("publishes the pinned read profile without exposing a header override", () => {
-    expect(BITWARDEN_READ_PROTOCOL).toEqual({ clientVersion: "2026.2.0", deviceType: 2 });
+    expect(BITWARDEN_READ_PROTOCOL).toEqual({ clientVersion: "2026.10.1", deviceType: 2 });
     expect(Object.isFrozen(BITWARDEN_READ_PROTOCOL)).toBe(true);
   });
 
@@ -59,7 +59,7 @@ describe("fixed Bitwarden read protocol", () => {
     expect(fetch).toHaveBeenCalledTimes(5);
     for (const [url, init] of fetch.mock.calls) {
       const headers = new Headers(init.headers);
-      expect(headers.get("bitwarden-client-version")).toBe("2026.2.0");
+      expect(headers.get("bitwarden-client-version")).toBe("2026.10.1");
       expect(headers.get("device-type")).toBe("2");
       expect(headers.has("client-version")).toBe(false);
       expect([...headers.keys()].sort()).toEqual(

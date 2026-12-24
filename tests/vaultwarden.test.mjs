@@ -47,7 +47,7 @@ test("Vaultwarden preserves only the history supplied with a full replacement", 
   delete notesEdit.passwordHistory;
   put(target, notesEdit);
   const after = read();
-  assert.ok(after.notes === input.name && after.passwordHistory.length === 0);
+  assert.ok(after.notes === input.name && after.passwordHistory === null);
 });
 
 test("Vaultwarden moves and archives can be lost despite a matching item revision", async (t) => {
@@ -105,16 +105,19 @@ test("Vaultwarden moves and archives can be lost despite a matching item revisio
   );
 });
 
-test("The owner browser enrolls a pinned Vaultwarden session and Sync refreshes it", async (t) => {
-  const server = start(vaultwardenOrigin);
-  t.after(server.stop);
-  const { created } = await seed(server.send);
-  await checkVaultwardenEnrollment(server.request, {
-    email,
-    password: v1Password,
-    itemId: created.id,
+for (const accountVersion of ["v1", "v2"]) {
+  test(`The owner browser enrolls a pinned Vaultwarden ${accountVersion} session and Sync refreshes it`, async (t) => {
+    const server = start(vaultwardenOrigin);
+    t.after(server.stop);
+    const { created } = await seed(server.send, accountVersion);
+    await checkVaultwardenEnrollment(server.request, {
+      email,
+      password: v1Password,
+      itemId: created.id,
+      accountVersion,
+    });
   });
-});
+}
 
 test("Vaultwarden accepts synthetic creation, encrypted update and a new managed selection", async (t) => {
   const server = start();
