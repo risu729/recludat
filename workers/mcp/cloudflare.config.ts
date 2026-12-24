@@ -10,6 +10,11 @@ export default defineConfig({
     previewUrls: false,
     assets: { runWorkerFirst: true, htmlHandling: "none" },
     env: {
+      MCP_HOST: bindings.secret(),
+      ACCESS_ISSUER: bindings.secret(),
+      ACCESS_AUDIENCE: bindings.secret(),
+      ENROLL_AUDIENCE: bindings.secret(),
+      OWNER_SUBJECT: bindings.secret(),
       ASSETS: bindings.assets(),
       OWNER_SYNC: bindings.worker({
         worker: "recludat-sync",
@@ -25,6 +30,11 @@ export default defineConfig({
         worker: "recludat-vault",
         exportName: "Management",
         props: { consumer: "recludat-mcp", scope: "read-v1" },
+      }),
+      CHANGES: bindings.worker({
+        worker: "recludat-vault",
+        exportName: "Changes",
+        props: { consumer: "recludat-mcp", scope: "write-v1" },
       }),
     },
   },

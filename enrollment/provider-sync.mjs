@@ -1,9 +1,11 @@
-// Sync has only the access-token read and refresh grants. Its fetch runs
-// in workerd, where redirect: "manual" lets us reject every redirect before
-// following it. Do not import the extension's password transport here.
+// Sync has the access-token read, the refresh grant and the fixed changes at
+// the end of this file. Its fetch runs in workerd, where redirect: "manual"
+// lets us reject every redirect before following it. Do not import the
+// extension's password transport here.
 import { bitwardenEndpoints } from "../packages/provider/src/environment.ts";
-import { tokenClaims } from "../packages/provider/src/account-response.ts";
-import { check } from "../workers/wire.mjs";
+import { cipherDto, tokenClaims } from "../packages/provider/src/account-response.ts";
+import { check, exact } from "../workers/wire.mjs";
+import { complete, contentOf, digestOf } from "../workers/cipher.mjs";
 import { protocolHeaders, PROVIDER_RESPONSE_LIMIT } from "./provider-protocol.mjs";
 import { admitProviderSession, prepareAccount, sessionTokens } from "./provider-session.mjs";
 
@@ -34,7 +36,7 @@ async function readJson(response, url, limit) {
   }
 }
 
-async function request(url, init, limit, { fetch, signal, clientId }) {
+async function request(url, init, { fetch, signal, clientId }, read) {
   check(!signal?.aborted);
   const controller = new AbortController();
   const { promise, reject } = Promise.withResolvers();
@@ -60,7 +62,7 @@ async function request(url, init, limit, { fetch, signal, clientId }) {
     }).then(async (response) => {
       try {
         check(!controller.signal.aborted);
-        return await readJson(response, url, limit);
+        return await read(response, url);
       } finally {
         void response.body?.cancel().catch(() => {});
       }
@@ -120,8 +122,8 @@ export async function refreshProvider(input, options = {}) {
             refresh_token: session.refreshToken,
           }).toString(),
         },
-        256 * 1024,
         transport,
+        (response, url) => readJson(response, url, 256 * 1024),
       );
       // Keep auth-models' password and challenge schemas out of Sync.
       check(reply.error === undefined && reply.token_type.toLowerCase() === "bearer");
@@ -145,12 +147,116 @@ export async function refreshProvider(input, options = {}) {
     const sync = await request(
       apiUrl + "/sync",
       { method: "GET", headers: { Authorization: "Bearer " + session.accessToken } },
-      PROVIDER_RESPONSE_LIMIT,
       transport,
+      (response, url) => readJson(response, url, PROVIDER_RESPONSE_LIMIT),
     );
     check(!signal?.aborted);
     return { prepared: prepareAccount(session, authentication(session), sync), session };
   } catch {
     throw new Error("unavailable");
+  }
+}
+
+const itemId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+const states = { archive: "archive", unarchive: "unarchive", trash: "delete", restore: "restore" };
+const loginKeys = "type folderId favorite reprompt key name notes login data encryptedByKeyId";
+const updateKeys =
+  loginKeys +
+  " card identity secureNote fields passwordHistory attachments2 lastKnownRevisionDate archivedDate";
+
+function closed(body, keys) {
+  const known = keys.split(" ");
+  check(body && typeof body === "object" && !Array.isArray(body));
+  check(Object.keys(body).every((key) => known.includes(key)));
+}
+
+// The complete list of requests that can change the provider's data. A
+// permanent deletion has no entry here. It would use POST or DELETE on the
+// path that moves an item to the trash with PUT.
+function route(change, userId) {
+  const { op, id } = change;
+  if (op === "create-login") {
+    exact(change, ["op", "body"]);
+    closed(change.body, loginKeys);
+    check(change.body.type === 1);
+    return ["POST", "/ciphers", { ...change.body, encryptedFor: userId }];
+  }
+  if (op === "create-folder") {
+    exact(change, ["op", "body"]);
+    exact(change.body, ["name"]);
+    return ["POST", "/folders", change.body];
+  }
+  check(typeof id === "string" && itemId.test(id));
+  check(typeof change.base === "string" && /^[0-9a-f]{64}$/u.test(change.base));
+  if (op === "update") {
+    exact(change, ["op", "id", "base", "body"]);
+    closed(change.body, updateKeys);
+    return ["PUT", "/ciphers/" + id, { ...change.body, encryptedFor: userId }];
+  }
+  if (op === "move") {
+    exact(change, ["op", "id", "base", "folderId"]);
+    check(change.folderId === null || itemId.test(change.folderId));
+    return ["PUT", "/ciphers/move", { ids: [id], folderId: change.folderId }];
+  }
+  exact(change, ["op", "id", "base"]);
+  check(Object.hasOwn(states, op));
+  return ["PUT", "/ciphers/" + id + "/" + states[op]];
+}
+
+// Send one change with a session that a read has just used. "refused",
+// "changed" and "incomplete" mean that nothing was sent. "accepted" and
+// "rejected" are the provider's clear answers, and "unknown" is every other
+// end. Never sends twice.
+export async function sendChange(input, change, options = {}) {
+  let sent = false;
+  try {
+    const { signal, fetch = globalThis.fetch.bind(globalThis), vaultwardenOrigin } = options;
+    const session = admitProviderSession(input, { vaultwardenOrigin });
+    check(session.expiresAt > Date.now());
+    const transport = { fetch, signal, clientId: tokenClaims(session.accessToken, 0).client_id };
+    const { apiUrl } = bitwardenEndpoints(session.profile);
+    const headers = { Authorization: "Bearer " + session.accessToken };
+    const [method, path, body] = route(change, session.userId);
+    const payload = body && JSON.stringify(body);
+    check(!payload || payload.length <= 1024 * 1024);
+    if (change.id !== undefined) {
+      // The provider compares revision dates with a tolerance, and moving or
+      // archiving leaves them unchanged. Compare the whole item right before
+      // changing it. Only the provider itself could close the remaining gap.
+      const raw = await request(
+        apiUrl + "/ciphers/" + change.id,
+        { method: "GET", headers },
+        transport,
+        (response, url) => readJson(response, url, 4 * 1024 * 1024),
+      );
+      check(typeof raw.id === "string" && raw.id.toLowerCase() === change.id);
+      const item = cipherDto(raw, raw.type, change.id);
+      if ((await digestOf(contentOf(item))) !== change.base) return "changed";
+      if (change.op === "update" && !complete(raw, item)) return "incomplete";
+    }
+    check(session.expiresAt > Date.now());
+    return await request(
+      apiUrl + path,
+      {
+        method,
+        headers: payload ? { ...headers, "Content-Type": "application/json" } : headers,
+        ...(payload ? { body: payload } : {}),
+      },
+      {
+        ...transport,
+        fetch: (...args) => {
+          sent = true;
+          return fetch(...args);
+        },
+      },
+      async (response, url) => {
+        check(!response.redirected && (!response.url || response.url === url));
+        if (response.status >= 200 && response.status < 300) return "accepted";
+        check(response.status >= 400 && response.status < 500 && response.status !== 408);
+        return "rejected";
+      },
+    );
+  } catch {
+    return sent ? "unknown" : "refused";
   }
 }

@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authorized, ownerEntry, registration } from "../owner.mjs";
 import { AccountStore } from "../state.mjs";
-import { relay, stage, pull, confirm } from "./session.mjs";
+import { relay, stage, pull, confirm, submit } from "./session.mjs";
 import { VersionStore } from "./versions.mjs";
 import { envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
 
@@ -71,6 +71,9 @@ export class SyncState extends DurableObject {
       return false;
     }
   }
+  async submit(id, digest, sourceId, change) {
+    return await submit(this.#store, id, digest, sourceId, change);
+  }
 }
 export class Enrollment extends ownerEntry("sync") {
   // Saved versions outlive a revoke, so the owner needs a way to delete them.
@@ -114,6 +117,14 @@ export class Refresh extends WorkerEntrypoint {
       return await this.#state().confirm(id, digest, sourceId);
     } catch {
       return false;
+    }
+  }
+  async submit(id, digest, sourceId, change) {
+    try {
+      return await this.#state().submit(id, digest, sourceId, change);
+    } catch {
+      // The request may have left before the failure.
+      return "unknown";
     }
   }
   async refresh(connectionId) {

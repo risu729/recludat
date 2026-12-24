@@ -34,11 +34,9 @@ function managementRead({ encryptedMetadata: { folders, collections } }, selecti
   return { op, collections: permitted, totp: selection.totp, nowMs: selection.nowMs };
 }
 
-export async function openProvider(openSnapshot, envelope, enrollment, selection) {
+function admit(envelope, enrollment, allowUnsupported) {
   const data = requireValue(admitPreparedBitwardenAccount(envelope, enrollment.profile));
   const own = enrollment.metadata;
-  const verifyManagement = selection?.op === "verify-management";
-  const managementReadOnly = ["folders", "items", "item"].includes(selection?.op);
   // The pinned mapper strips unsupported kinds to unique ID/reason markers.
   // Only the management channel can report those omissions to the caller.
   // Account admission normalizes IDs and checks duplicates across both lists.
@@ -50,12 +48,44 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
     ![1, 2].includes(own.securityVersion) ||
     data.ciphers.length + data.unavailableItems.length > 10_000 ||
     data.unavailableItems.some(
-      ({ reason }) =>
-        !(verifyManagement || managementReadOnly) || reason !== "unsupported-cipher-type",
+      ({ reason }) => !allowUnsupported || reason !== "unsupported-cipher-type",
     ) ||
     !data.uriMatchContext
   )
     throw new Error("unavailable");
+  return data;
+}
+
+function unlockInput(data, { metadata: own, userKey }) {
+  return {
+    user: {
+      userId: own.userId,
+      email: data.binding.email,
+      accountCryptographicState: data.accountCryptographicState,
+      kdfParams: data.kdf,
+      method: { decryptedKey: { decrypted_user_key: userKey } },
+    },
+    minimumSecurityVersion: Math.max(data.minimumSecurityVersion, own.securityVersion),
+  };
+}
+
+// Encrypt one change to the personal vault. The item comes from the verified
+// envelope. No organization key is loaded, and nothing stays open afterwards.
+export async function encryptChange(prepareChange, envelope, enrollment, change, item) {
+  const data = admit(envelope, enrollment, true);
+  const args = {
+    ...unlockInput(data, enrollment),
+    organizations: { organizationKeys: {} },
+    ciphers: item ? [item] : [],
+    change,
+  };
+  return JSON.parse(await prepareChange(JSON.stringify(args), isTotpSeed));
+}
+
+export async function openProvider(openSnapshot, envelope, enrollment, selection) {
+  const verifyManagement = selection?.op === "verify-management";
+  const managementReadOnly = ["folders", "items", "item"].includes(selection?.op);
+  const data = admit(envelope, enrollment, verifyManagement || managementReadOnly);
   // Admission above covers the whole envelope, including duplicate IDs and
   // missing organization keys. Publication opens every cipher. A read of
   // that verified generation opens only its page or selected item.
@@ -79,19 +109,12 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
     } else throw new Error("unavailable");
   }
   const args = {
-    user: {
-      userId: own.userId,
-      email: data.binding.email,
-      accountCryptographicState: data.accountCryptographicState,
-      kdfParams: data.kdf,
-      method: { decryptedKey: { decrypted_user_key: enrollment.userKey } },
-    },
+    ...unlockInput(data, enrollment),
     organizations: {
       organizationKeys: Object.fromEntries(
         data.organizationKeys.map((o) => [o.organizationId, o.key]),
       ),
     },
-    minimumSecurityVersion: Math.max(data.minimumSecurityVersion, own.securityVersion),
     ciphers,
     management,
   };
