@@ -230,6 +230,12 @@ export async function stage(store, id, payload) {
   });
 }
 
+/** The provider's ID of the enrolled user, under which old items are kept. */
+export async function owner(store, id) {
+  const { value } = await active(store, id);
+  return value.session.userId;
+}
+
 async function active(store, id) {
   generation(id);
   const record = await store.load();
@@ -334,8 +340,9 @@ export async function pull(store, id, format) {
 
 // Send one change for the exact state that Vault has just read. Vault builds
 // the request, and the provider module maps it to a fixed route. The result
-// says only how the request ended. A fresh read decides what it did.
-export async function submit(store, id, digest, sourceId, change) {
+// says only how the request ended. A fresh read decides what it did. `keep`
+// must store the item that a change is about to replace.
+export async function submit(store, id, digest, sourceId, change, keep) {
   let claim;
   try {
     const prior = await active(store, id);
@@ -356,7 +363,7 @@ export async function submit(store, id, digest, sourceId, change) {
     return "refused";
   }
   const fetch = store.fetch ?? globalThis.fetch.bind(globalThis);
-  const result = await sendChange(claim.value.session, change, { fetch });
+  const result = await sendChange(claim.value.session, change, { fetch, keep });
   try {
     // Even a change that is undone before the next read retires every
     // selection made before it.
@@ -369,4 +376,14 @@ export async function submit(store, id, digest, sourceId, change) {
     // The owner revoked the account meanwhile. The next read will fail.
   }
   return result;
+}
+
+// Replace an item only after storing its old state. `version` comes from
+// Vault: a new ID and a sealed note, which Sync cannot read. Nothing is sent
+// if `save` fails.
+export async function replace(store, save, id, digest, sourceId, change, version) {
+  return await submit(store, id, digest, sourceId, change, async (userId, item) => {
+    exact(version, ["id", "note"]);
+    await save({ ...version, userId, itemId: change.id, record: JSON.stringify(item) });
+  });
 }

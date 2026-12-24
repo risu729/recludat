@@ -198,11 +198,12 @@ function route(change, userId) {
 // Send one change with a session that a read has just used. "refused",
 // "changed" and "incomplete" mean that nothing was sent. "accepted" and
 // "rejected" are the provider's clear answers, and "unknown" is every other
-// end. Never sends twice.
+// end. Never sends twice. `keep` stores the
+// encrypted item as it is right before the change. If it fails, nothing is sent.
 export async function sendChange(input, change, options = {}) {
   let sent = false;
   try {
-    const { signal, fetch = globalThis.fetch.bind(globalThis) } = options;
+    const { signal, fetch = globalThis.fetch.bind(globalThis), keep } = options;
     const session = admitProviderSession(input);
     check(session.expiresAt > Date.now());
     const transport = { fetch, signal, clientId: tokenClaims(session.accessToken, 0).client_id };
@@ -210,6 +211,7 @@ export async function sendChange(input, change, options = {}) {
     const headers = { Authorization: "Bearer " + session.accessToken };
     const [method, path, body] = route(change, session.userId);
     const payload = body && JSON.stringify(body);
+    check(!keep || change.op === "update");
     check(!payload || payload.length <= 1024 * 1024);
     if (change.id !== undefined) {
       // The provider compares revision dates with a tolerance, and moving or
@@ -225,6 +227,7 @@ export async function sendChange(input, change, options = {}) {
       const item = cipherDto(raw, raw.type, change.id);
       if ((await digestOf(contentOf(item))) !== change.base) return "changed";
       if (change.op === "update" && !complete(raw, item)) return "incomplete";
+      await keep?.(session.userId, item);
     }
     check(session.expiresAt > Date.now());
     return await request(

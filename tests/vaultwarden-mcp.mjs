@@ -198,14 +198,10 @@ export async function mcpFixture(t) {
   };
   async function check({ client, ops }) {
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((tool) => tool.name).sort(), [
-      ...changeTools.slice(0, 4),
-      "get_item",
-      "list_folders",
-      ...changeTools.slice(4, 6),
-      "search_items",
-      ...changeTools.slice(6),
-    ]);
+    assert.deepEqual(
+      tools.map((tool) => tool.name).sort(),
+      [...changeTools, "get_item", "list_folders", "list_item_history", "search_items"].sort(),
+    );
     checkAnnotations(tools);
     const beforeReads = ops.length;
     const tool = reader(client, ops);

@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { openSnapshot, prepareChange } from "../.build/bw_client.js";
-import { submit } from "../workers/sync/session.mjs";
+import { owner, replace, submit } from "../workers/sync/session.mjs";
+import { VersionStore } from "../workers/sync/versions.mjs";
 import { readAccount } from "../workers/vault/account.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
 import { Journal } from "../workers/vault/journal.mjs";
+import { Notes } from "../workers/vault/notes.mjs";
 import { register } from "./account.mjs";
 import { rawFixture } from "./fixtures.mjs";
-import { database } from "./registered.mjs";
+import { database, memory } from "./registered.mjs";
 
 export const api = "https://api.bitwarden.com";
 export const folder = "60000000-0000-4000-8000-000000000001";
@@ -46,6 +48,10 @@ function provider(sync) {
       assert.equal(encryptedFor, sync.session.userId);
       ciphers.push({
         ...rawFixture("v1").sync.ciphers[0],
+        name: null,
+        notes: null,
+        login: null,
+        fields: null,
         ...stored,
         id: crypto.randomUUID(),
         data: stored.data ?? null,
@@ -107,7 +113,7 @@ function provider(sync) {
   return state;
 }
 
-export async function open(t, name, enrollment) {
+export async function open(t, name, enrollment, edit) {
   const account = await register(t, name, enrollment);
   const { sync, deps } = account;
   let sql;
@@ -116,6 +122,8 @@ export async function open(t, name, enrollment) {
   });
   const key = randomBytes(32).toString("base64url");
   const journal = new Journal({ sql }, key);
+  const notes = new Notes(key);
+  const versions = new VersionStore({ sql: memory(t) }, randomBytes(32).toString("base64url"));
   const upstream = provider(sync);
   // A sealed item has no separate encrypted name to borrow.
   const [{ name: label }] = sync.raw.sync.ciphers;
@@ -125,11 +133,17 @@ export async function open(t, name, enrollment) {
       name: label,
       revisionDate: "2024-01-30T17:55:36.150Z",
     });
+  edit?.(sync.raw.sync);
   const source = {
     ...deps.source,
     submit: (...args) => submit(sync.store, ...args),
+    replace: (...args) => replace(sync.store, (row) => versions.save(row), ...args),
+    versions: async (id, ...args) => versions.list(await owner(sync.store, id), ...args),
+    version: async (id, ...args) =>
+      versions.read(await owner(sync.store, id), ...args).catch(() => null),
+    discard: async (id, ...args) => versions.discard(await owner(sync.store, id), ...args),
   };
-  const all = { ...deps, source, openSnapshot, prepareChange, journal };
+  const all = { ...deps, source, openSnapshot, prepareChange, journal, notes };
   const read = (request) => readAccount(deps.store, source, openSnapshot, request);
   const snapshot = async () => (await read({ op: "items", offset: 0, snapshot: null })).snapshot;
   const change = async (op, args, expected) =>
@@ -140,6 +154,7 @@ export async function open(t, name, enrollment) {
     ...account,
     all,
     upstream,
+    versions,
     read,
     snapshot,
     change,

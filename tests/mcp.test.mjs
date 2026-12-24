@@ -482,14 +482,10 @@ test("An MCP client can list and call the packaged tools through authenticated W
       assert.equal((await mf.dispatchFetch(endpoint.href, { method: "POST" })).status, 401);
       await client.connect(transport);
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((t) => t.name).sort(), [
-        ...changeTools.slice(0, 4),
-        "get_item",
-        "list_folders",
-        ...changeTools.slice(4, 6),
-        "search_items",
-        ...changeTools.slice(6),
-      ]);
+      assert.deepEqual(
+        tools.map((t) => t.name).sort(),
+        [...changeTools, "get_item", "list_folders", "list_item_history", "search_items"].sort(),
+      );
       checkAnnotations(tools);
       const properties = tools.find((tool) => tool.name === "search_items").inputSchema.properties;
       assert.equal(properties.favorite.type, "boolean");

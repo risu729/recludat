@@ -29,6 +29,9 @@ pub(super) enum Read {
         collections: HashMap<String, String>,
         totp: bool,
         now_ms: i64,
+        // Only the history of an item asks for this.
+        #[serde(default)]
+        repeated: bool,
     },
     Folders {
         folders: Vec<Folder>,
@@ -101,6 +104,9 @@ struct Detail<'a> {
     identity: Option<Identity<'a>>,
     passkeys: Vec<Passkey<'a>>,
     totp: Option<CurrentCode>,
+    /// Names that several custom fields share. Hidden fields count too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repeated: Option<HashSet<&'a str>>,
 }
 
 #[derive(Serialize)]
@@ -349,7 +355,13 @@ impl Read {
                 .and_then(|view| view.number.as_deref())
                 .and_then(CardNumber::new),
         };
-        let Self::Item { totp, now_ms, .. } = self else {
+        let Self::Item {
+            totp,
+            now_ms,
+            repeated,
+            ..
+        } = self
+        else {
             return serde_json::to_value(summary).map_err(|_| denied());
         };
         let code = if *totp && let Some(secret) = secret {
@@ -394,6 +406,15 @@ impl Read {
                 })
                 .collect(),
             totp: code,
+            repeated: repeated.then(|| {
+                let mut seen = HashSet::new();
+                let names = item
+                    .fields
+                    .iter()
+                    .flatten()
+                    .filter_map(|f| f.name.as_deref());
+                names.filter(|name| !seen.insert(*name)).collect()
+            }),
         };
         // A tiny stored link can repeat a large target. Bound its expansion
         // before collecting a response, independently of the final wire cap.

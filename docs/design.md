@@ -1,7 +1,7 @@
 # Recludat design
 
 A managed browser needs to sign in without receiving the owner's Bitwarden
-master password. The management Worker offers three read tools, eight tools
+master password. The management Worker offers four read tools, twelve tools
 that each make one typed change and a separate
 [owner registration page](management.md). Register only in a trusted
 browser outside AI control. A browser MCP operates the managed browser.
@@ -84,8 +84,9 @@ builds, browser and encrypted durable state with a simulated provider.
    cross-object transaction. Neither half can serve a read alone. Confirm
    both halves, full initial SDK verification and current owner revision
    before reporting success. An interrupted activation either gets cleared
-   or needs explicit revocation. Unused pending material expires. No full
-   snapshot is kept in either database.
+   or needs explicit revocation. Unused pending material expires. Neither
+   database keeps a full snapshot. Sync does keep the encrypted
+   [earlier states](#replacing-values) of items that Recludat changed.
 4. Ordinary edits flow into reads automatically. The bound Sync service
    is trusted for freshness. It obtains a complete account directly from
    the pinned provider over HTTPS on each read, commits replacement tokens
@@ -118,8 +119,9 @@ builds, browser and encrypted durable state with a simulated provider.
 
 ### Revocation and exposure
 
-Revoke both records with conditional writes, advancing each generation even
-when clearing an empty half. A delayed request cannot restore an older
+Revoke both records with conditional writes, advancing each generation even when
+clearing an empty half. Kept item versions outlive a revocation. The owner page
+has a separate button to delete them. A delayed request cannot restore an older
 generation. Verify a cleared state at both Workers. An Access logout, MCP
 disconnect, provider session termination and sign-out from a website affect
 different sessions. The two databases do not protect against a coordinated
@@ -270,8 +272,8 @@ publishes both packages at one semantic version through GitHub OIDC.
 
 ## Recludat MCP and changes
 
-The [management contract](management.md#tool-contract) implements three read
-tools and eight changes. The MCP Worker owns policy. Each binding serves one
+The [management contract](management.md#tool-contract) implements four read
+tools and twelve changes. The MCP Worker owns policy. Each binding serves one
 purpose, and the read binding cannot change anything. No client can select raw
 passwords, hidden values, secret links, history, TOTP seeds, full card numbers,
 security codes or private keys. Cards show only the
@@ -281,9 +283,9 @@ data. Never search a secret as a yes/no oracle.
 
 ### Changes to personal items
 
-Each change is its own MCP tool, so that a client can ask about or disable
-each one. There is no generic update, no bulk operation and no tool that takes
-a password. Changes apply to personal items only.
+Each change is its own MCP tool, so that a client can ask about or disable each
+one. There is no generic update and no bulk operation. Only `set_item_values`
+takes a password or another secret. Changes apply to personal items only.
 
 | Change | Provider request | Refused when |
 | --- | --- | --- |
@@ -293,6 +295,8 @@ a password. Changes apply to personal items only.
 | Move one item to a folder or out of its folder | `PUT /ciphers/move` with one ID | The folder does not exist |
 | Archive, unarchive | `PUT /ciphers/{id}/archive` or `/unarchive` | The item is in the trash |
 | Move to the trash, restore | `PUT /ciphers/{id}/delete` or `/restore` | |
+| Set or clear values, restore values from a version | `PUT /ciphers/{id}` | See [replacing values](#replacing-values) |
+| Add and remove URIs, restore the URIs of a version | `PUT /ciphers/{id}` | A URI to remove is not visible in the item |
 
 1. **Authorize.** The MCP Worker uses the `CHANGES` binding with the properties
    `recludat-mcp` and `write-v1`. A request names one operation, its typed
@@ -352,9 +356,62 @@ without a snapshot means that the client must read before another change. The
 same arguments with a new snapshot are a new request.
 
 The provider has no atomic conditional update. Between Sync's last comparison
-and the write, another client's edit can still be lost when a field is appended.
+and the write, another client's edit can still be lost when a field is appended
+or a value is replaced. The kept version is from before that edit.
 The [provider's limits](research/README.md#limits-imposed-by-the-provider) allow
 no complete protection. The other changes touch one property only.
+
+### Replacing values
+
+The owner decided on 2026-12-24 that any value may be overwritten without
+an approval page, on the condition that the earlier state is kept. Filling an
+empty value, such as a missing authenticator key, is not an overwrite.
+`set_item_values` refuses with `not-empty` if any chosen value exists, unless
+the call sets `overwrite`. Bitwarden's master password prompt does not limit
+these tools.
+
+- **Earlier states.** Sync has just fetched the item and compared it with the
+  one that Vault read. Before it sends the update, it
+  [stores that encrypted item](../workers/sync/versions.mjs) for one year.
+  If this fails, nothing is sent. Sync holds no key to the item. Vault adds a
+  sealed [note](../workers/vault/notes.mjs) with the operation, the written
+  fields and a digest of the item. Sync can neither read the note nor present
+  another item with it. Vault removes a version again only if the provider
+  rejected the change or a fresh read still shows the old item. An item that
+  another client changed or deleted meanwhile is a `conflict`, and the version
+  stays.
+- **Everything else.** Only the written values get new ciphertext. In the sealed
+  format Vault edits the decrypted content in place, including what the SDK
+  does not know, and the SDK must then read exactly the intended item.
+- **Bitwarden's own history.** The provider stores the history that a client
+  sends. Vault therefore adds a replaced login password or named hidden value
+  in the format of the official clients, newest first, with at most five
+  entries. Older entries keep their exact ciphertext. The official clients
+  record nothing for other values. The versions in Sync cover those.
+- **Hidden values stay hidden.** No operation changes the name or type of
+  a custom field or copies one value into another place. Restoring puts
+  a value back only into the field that it came from, and refuses if that
+  field has become hidden or visible since. An authenticator seed in a
+  visible text field is refused.
+- **No comparison.** Writing a secret always encrypts and sends it, even if it
+  is the same as before. The result and the listing never say whether it was
+  equal. Otherwise a client could test guesses.
+- **Listing.** `list_item_history` names what each change wrote. It shows an old
+  value only if the item read shows that field both in the old state and now. A
+  password, authenticator key, card number, security code or hidden value is
+  named only. So is a custom field whose name occurs more than once. A client
+  can restore it without seeing it. Bitwarden's own history is not listed. A
+  page ends early rather than exceed the response limit.
+- **URIs.** They decide where a client offers a password. Their own tools allow
+  a separate prompt in the MCP client. A kept URI retains its match rule.
+  Clients leave out a URI with a missing or wrong checksum. It keeps its place
+  and text.
+
+A client that passes a password or authenticator key has already seen it. The
+[operating rules](management.md#changes) cover where such an argument can be
+logged. Generated passwords never leave Vault in clear. A passkey cannot be
+added this way. The site waits for the browser to create the key, so that
+needs a browser extension. Reading hidden values is not planned for now.
 
 A login is saved before its website registration. The site then receives the
 password from the saved item through [managed Pateat](#managed-pateat), like
@@ -371,11 +428,11 @@ These decisions cover the remaining
 
 | Operation | Decision |
 | --- | --- |
-| Overwriting a value, password rotation, URI changes, filling an empty value | Designed separately, with the replaced item kept first |
+| Changing the name, type or order of custom fields, removing one | Excluded. This could reveal a hidden value or make a later restore ambiguous. |
 | Permanent deletion, emptying the trash, vault purge, folder deletion | Excluded. Bitwarden's clients do this. |
 | Bulk changes | Excluded. One call changes one item. |
 | Import, export, sharing, collections, organization items and administration | Excluded. They change who can read items or move the whole vault. |
-| Reading passwords, hidden values, history, TOTP seeds and private keys | Excluded |
+| Reading passwords, hidden values, Bitwarden's history, TOTP seeds and private keys | Excluded |
 | Hidden field creation, SSH keys, passkey creation | Not offered. An MCP argument would show the secret to the model. |
 | Attachments and Send | Deferred. Files and shared links need their own disclosure rules. |
 | Favorites, folder rename, creating notes, cards and identities, cloning | Deferred until there is a use for them. They can follow the same path. |

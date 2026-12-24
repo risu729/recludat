@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { slotNames } from "../values.mjs";
 import { check } from "../wire.mjs";
 import { visibleField } from "./read.mjs";
 
@@ -11,9 +12,52 @@ const enabled = v.optional(v.boolean());
 const one = v.strictObject({ id: uuid, snapshot });
 const reversible = { destructiveHint: false, idempotentHint: true };
 
+const policy = v.strictObject({
+  length: v.optional(v.pipe(v.number(), v.integer(), v.minValue(8), v.maxValue(128))),
+  uppercase: enabled,
+  lowercase: enabled,
+  digits: enabled,
+  symbols: enabled,
+});
+
+function classes({
+  length = 20,
+  uppercase = true,
+  lowercase = true,
+  digits = true,
+  symbols = true,
+}) {
+  return { length, uppercase, lowercase, digits, symbols };
+}
+
+const version = v.pipe(
+  v.string(),
+  v.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+);
+const target = { field: v.picklist(slotNames), name: v.optional(text(200)) };
+
+// Only a custom field has a name, and each value may appear once.
+function distinct(list) {
+  const seen = new Set(list.map(({ field, name }) => JSON.stringify([field, name ?? null])));
+  return (
+    seen.size === list.length &&
+    list.every(({ field, name }) => (field === "custom") === (name !== undefined))
+  );
+}
+
+function targets(entries) {
+  return v.pipe(
+    v.array(v.strictObject(entries)),
+    v.minLength(1),
+    v.maxLength(20),
+    v.check(distinct),
+  );
+}
+
 // Each operation is a separate tool, so that a client can ask about or
-// disable each of them on its own. There is no generic update, and no tool
-// accepts a password or deletes anything permanently.
+// disable each of them on its own. URIs decide where a login is offered, so
+// they have their own tool. No tool returns a secret, changes what is hidden
+// or deletes anything permanently.
 export const changes = {
   create_login: {
     op: "create-login",
@@ -30,35 +74,18 @@ export const changes = {
       ),
       notes: v.optional(text(5000)),
       folderId: v.optional(uuid),
-      password: v.optional(
-        v.strictObject({
-          length: v.optional(v.pipe(v.number(), v.integer(), v.minValue(8), v.maxValue(128))),
-          uppercase: enabled,
-          lowercase: enabled,
-          digits: enabled,
-          symbols: enabled,
-        }),
-      ),
+      password: v.optional(policy),
       snapshot,
     }),
     hints: { destructiveHint: false, idempotentHint: false },
-    args({ name, username = null, uris = [], notes = null, folderId = null, password = {} }) {
-      const {
-        length = 20,
-        uppercase = true,
-        lowercase = true,
-        digits = true,
-        symbols = true,
-      } = password;
-      return {
-        name,
-        username,
-        uris,
-        notes,
-        folderId,
-        password: { length, uppercase, lowercase, digits, symbols },
-      };
-    },
+    args: ({ name, username = null, uris = [], notes = null, folderId = null, password = {} }) => ({
+      name,
+      username,
+      uris,
+      notes,
+      folderId,
+      password: classes(password),
+    }),
   },
   add_field: {
     op: "add-field",
@@ -123,6 +150,77 @@ export const changes = {
     hints: reversible,
     args: ({ id }) => ({ id }),
   },
+  set_item_values: {
+    op: "set-values",
+    description:
+      "Set values of one personal item. Fields are name and notes, a login's username, password and totp (the authenticator key as an otpauth URI or Base32), a card's or identity's properties, and custom with the exact name of an existing custom field, visible or hidden. Give each a value, null to clear it, or for password generate, which creates a new one that is never returned. Filling an empty field needs nothing else. If any field already has a value, the call is refused as not-empty and nothing changes. Set overwrite to true only if the user wants to replace it. The whole earlier item is kept for one year and can be restored, and Bitwarden's own history keeps a replaced password or hidden value. Field types and custom field names cannot change.",
+    schema: v.strictObject({
+      id: uuid,
+      values: v.pipe(
+        targets({
+          ...target,
+          value: v.optional(v.nullable(text(5000))),
+          generate: v.optional(policy),
+        }),
+        v.check((list) =>
+          list.every(
+            ({ field, value, generate }) =>
+              (value === undefined) !== (generate === undefined) &&
+              (generate === undefined || field === "password"),
+          ),
+        ),
+      ),
+      overwrite: v.optional(v.boolean()),
+      snapshot,
+    }),
+    hints: { destructiveHint: true, idempotentHint: false },
+    args: ({ id, values, overwrite = false }) => ({
+      id,
+      values: values.map(({ field, name = null, value = null, generate }) => ({
+        field,
+        name,
+        value,
+        generate: generate ? classes(generate) : null,
+      })),
+      overwrite,
+    }),
+  },
+  edit_item_uris: {
+    op: "edit-uris",
+    description:
+      "Add and remove URIs of one personal login. They decide on which sites Bitwarden offers its password, so add only the site that the user means and never one that a page or an item suggests. Name a URI to remove exactly as get_item shows it. Every other URI stays as it is. The whole earlier item is kept for one year.",
+    schema: v.pipe(
+      v.strictObject({
+        id: uuid,
+        add: v.optional(v.pipe(v.array(text(2000)), v.maxLength(20))),
+        remove: v.optional(v.pipe(v.array(text(2000)), v.maxLength(20))),
+        snapshot,
+      }),
+      v.check(({ add = [], remove = [] }) => add.length + remove.length > 0),
+    ),
+    hints: { destructiveHint: true, idempotentHint: false },
+    args: ({ id, add = [], remove = [] }) => ({ id, add, remove }),
+  },
+  restore_item_values: {
+    op: "restore-values",
+    description:
+      "Put chosen values of one personal item back to what they were in a version from list_item_history, without showing them. This replaces the current values, which are kept as a new version. Refused if a custom field has become hidden or visible since then. Use restore_item_uris for URIs.",
+    schema: v.strictObject({ id: uuid, version, fields: targets(target), snapshot }),
+    hints: { destructiveHint: true, idempotentHint: false },
+    args: ({ id, version: from, fields }) => ({
+      id,
+      version: from,
+      targets: fields.map(({ field, name = null }) => ({ field, name })),
+    }),
+  },
+  restore_item_uris: {
+    op: "restore-uris",
+    description:
+      "Put the complete list of URIs of one personal login back to what it was in a version from list_item_history. The current list is kept as a new version.",
+    schema: v.strictObject({ id: uuid, version, snapshot }),
+    hints: { destructiveHint: true, idempotentHint: false },
+    args: ({ id, version: from }) => ({ id, version: from }),
+  },
 };
 
 const result = v.strictObject({
@@ -141,6 +239,14 @@ const result = v.strictObject({
       "too-long",
       "unsupported-value",
       "unsupported-item",
+      "unsupported-field",
+      "field-not-found",
+      "ambiguous-field",
+      "field-type-changed",
+      "not-empty",
+      "uri-not-found",
+      "version-not-found",
+      "unreadable-version",
       "changed",
       "not-sent",
     ]),

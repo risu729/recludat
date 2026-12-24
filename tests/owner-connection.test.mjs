@@ -469,7 +469,9 @@ async function withOwner(check, upstream = {}) {
         init.body = raw;
       }
       const res = await mf.dispatchFetch(url.href, init);
-      if (action) history.push([action, res.status]);
+      // The page counts saved versions after it has shown the state.
+      if (action === "versions") assert.equal(res.status, 200);
+      else if (action) history.push([action, res.status]);
       reply
         .writeHead(res.status, Object.fromEntries(res.headers))
         .end(Buffer.from(await res.arrayBuffer()));
@@ -821,6 +823,26 @@ for (const accountVersion of ["v1", "v2"]) {
         await change("add_field", visible, "read", "update");
         const { item: extended } = await tool("get_item", { id, snapshot });
         assert.equal(extended.fields.at(-1).value, "Example region");
+        // Replace a visible and a secret value, then bring both back.
+        const fields = [{ field: "custom", name: "Region" }, { field: "password" }];
+        const values = [
+          { ...fields[0], value: "Next region" },
+          { ...fields[1], generate: {} },
+        ];
+        await change("set_item_values", { id, values, overwrite: true }, "read", "update");
+        const { versions } = await tool("list_item_history", { id, snapshot });
+        assert.deepEqual(versions[0].written, [
+          { ...fields[0], withheld: false, oldValue: "Example region" },
+          { ...fields[1], withheld: true },
+        ]);
+        const [{ version }] = versions;
+        await change("restore_item_values", { id, version, fields }, "read", "update");
+        const { item: back } = await tool("get_item", { id, snapshot });
+        assert.deepEqual(back.fields, extended.fields);
+        const add = ["https://accounts.example.test/"];
+        await change("edit_item_uris", { id, add }, "read", "update");
+        const { item: moved } = await tool("get_item", { id, snapshot });
+        assert.deepEqual(moved.uris, [...extended.uris, ...add]);
         const made = await change("create_login", { name: "Example shop" }, "create");
         const { item: login } = await tool("get_item", { id: made.id, snapshot });
         assert.equal(login.name, "Example shop");

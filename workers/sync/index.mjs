@@ -1,20 +1,39 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authorized, ownerEntry, registration } from "../owner.mjs";
 import { AccountStore } from "../state.mjs";
-import { account, relay, stage, pull, confirm, submit } from "./session.mjs";
+import { account, relay, stage, pull, confirm, submit, replace, owner } from "./session.mjs";
+import { VersionStore } from "./versions.mjs";
 import { envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
 
 export class SyncState extends DurableObject {
   #store;
+  #versions;
   constructor(ctx, env) {
     super(ctx, env);
     this.#store = new AccountStore(ctx.storage, "sync", env.PROTECTION_KEY);
+    this.#versions = new VersionStore(ctx.storage, env.PROTECTION_KEY);
   }
   status() {
     return this.#store.ownerStatus();
   }
-  alarm() {
-    return this.#store.expire(this.ctx.storage);
+  // One alarm serves both a pending enrollment and the oldest saved version.
+  // Whichever is due first runs it, and each run schedules what remains.
+  async alarm() {
+    await this.#store.expire(this.ctx.storage);
+    await this.#expireVersions();
+  }
+  async #expireVersions() {
+    const next = this.#versions.expire();
+    if (next === null) return;
+    const scheduled = await this.ctx.storage.getAlarm();
+    if (scheduled === null || scheduled > next) await this.ctx.storage.setAlarm(next);
+  }
+  versionCount() {
+    return this.#versions.count();
+  }
+  clearVersions() {
+    this.#versions.clear();
+    return this.#versions.count() === 0;
   }
   async begin(expected, ticket) {
     const key = await this.#store.begin(expected, ticket);
@@ -62,8 +81,39 @@ export class SyncState extends DurableObject {
   async submit(id, digest, sourceId, change) {
     return await submit(this.#store, id, digest, sourceId, change);
   }
+  async replace(id, digest, sourceId, change, version) {
+    const save = async (row) => {
+      await this.#versions.save(row);
+      await this.#expireVersions();
+    };
+    return await replace(this.#store, save, id, digest, sourceId, change, version);
+  }
+  async versions(id, itemId, before) {
+    return await this.#versions.list(await owner(this.#store, id), itemId, before);
+  }
+  async version(id, itemId, versionId) {
+    return await this.#versions.read(await owner(this.#store, id), itemId, versionId);
+  }
+  async discard(id, itemId, versionId) {
+    this.#versions.discard(await owner(this.#store, id), itemId, versionId);
+  }
 }
 export class Enrollment extends ownerEntry("sync") {
+  // Saved versions outlive a revoke, so the owner needs a way to delete them.
+  async versionCount() {
+    try {
+      return await registration(this.ctx, "sync").versionCount();
+    } catch {
+      return null;
+    }
+  }
+  async clearVersions() {
+    try {
+      return (await registration(this.ctx, "sync").clearVersions()) === true;
+    } catch {
+      return false;
+    }
+  }
   // The connected account, for the owner to check, or null.
   async account() {
     try {
@@ -106,6 +156,35 @@ export class Refresh extends WorkerEntrypoint {
     } catch {
       // The request may have left before the failure.
       return "unknown";
+    }
+  }
+  async replace(id, digest, sourceId, change, version) {
+    try {
+      return await this.#state().replace(id, digest, sourceId, change, version);
+    } catch {
+      return "unknown";
+    }
+  }
+  async versions(id, itemId, before) {
+    try {
+      return await this.#state().versions(id, itemId, before);
+    } catch {
+      return null;
+    }
+  }
+  async version(id, itemId, versionId) {
+    try {
+      return await this.#state().version(id, itemId, versionId);
+    } catch {
+      return null;
+    }
+  }
+  async discard(id, itemId, versionId) {
+    try {
+      await this.#state().discard(id, itemId, versionId);
+      return true;
+    } catch {
+      return false;
     }
   }
   async refresh(connectionId) {

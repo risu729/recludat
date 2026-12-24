@@ -91,6 +91,30 @@ export function complete(raw, admitted) {
   return covers({ ...known, ...known[kind] }, JSON.parse(data));
 }
 
+// The number of replaced passwords and hidden values that the official clients
+// keep in an item. The provider stores whatever a client sends.
+const historyLimit = 5;
+
+// Put newly encrypted values into a copy of the item. Every other ciphertext,
+// including older history that no longer opens, stays exactly as it was.
+export function patch(item, { values = [], history = [], uris }) {
+  const next = structuredClone(item);
+  for (const [path, value] of values) {
+    const parent = path.slice(0, -1).reduce((node, key) => node[key], next);
+    parent[path.at(-1)] = value;
+  }
+  if (uris)
+    next.login.uris = uris.map((entry) =>
+      typeof entry === "number" ? item.login.uris[entry] : entry,
+    );
+  if (history.length > 0)
+    next.passwordHistory = [...history, ...(item.passwordHistory ?? [])].slice(0, historyLimit);
+  const names = new Set(values.map(([path]) => path[0]));
+  if (uris) names.add("login");
+  if (history.length > 0) names.add("passwordHistory");
+  return Object.fromEntries([...names].map((name) => [name, next[name]]));
+}
+
 const contents = ["name", "notes", "login", "card", "identity", "secureNote", "fields"];
 
 // Build the provider's update from the encrypted record itself. Whatever the

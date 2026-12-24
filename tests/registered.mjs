@@ -18,17 +18,21 @@ export const masterPasswordHash = randomBytes(32).toString("base64");
 
 // Exercise the production encrypted row and conditional SQL updates
 // against a fresh in-memory database, including interleaving operations.
-export function database(t, role = "sync", capture) {
+export function memory(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  const sql = {
+  return {
     exec(statement, ...args) {
       const query = db.prepare(statement);
       return query.columns().length
-        ? { one: () => query.get(...args) }
+        ? { one: () => query.get(...args), toArray: () => query.all(...args) }
         : { rowsWritten: query.run(...args).changes };
     },
   };
+}
+
+export function database(t, role = "sync", capture) {
+  const sql = memory(t);
   capture?.(sql);
   return new AccountStore({ sql }, role, randomBytes(32).toString("base64url"));
 }

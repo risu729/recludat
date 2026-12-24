@@ -1,8 +1,13 @@
 import * as v from "valibot";
+import { slotNames } from "../values.mjs";
 import { check } from "../wire.mjs";
 
 const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
 const snapshot = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+const version = v.pipe(
+  v.string(),
+  v.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+);
 const inputPage = {
   offset: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9999))),
   snapshot: v.optional(snapshot),
@@ -23,6 +28,11 @@ export const inputs = {
     totp: v.optional(v.boolean()),
   }),
   list_folders: v.strictObject(inputPage),
+  list_item_history: v.strictObject({
+    id: uuid,
+    before: v.optional(version),
+    snapshot: v.optional(snapshot),
+  }),
 };
 
 // Validate the private service reply as strictly as the request. A new SDK
@@ -120,6 +130,30 @@ const detail = v.strictObject({
     passkeys: v.array(passkey),
     totp: v.nullable(code),
   }),
+});
+const history = v.strictObject({
+  snapshot,
+  more: v.boolean(),
+  versions: v.pipe(
+    v.array(
+      v.strictObject({
+        id: version,
+        savedAt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+        operation: v.picklist(["set", "restore"]),
+        restoredFrom: v.nullable(version),
+        readable: v.boolean(),
+        written: v.array(
+          v.strictObject({
+            field: v.picklist([...slotNames, "uris"]),
+            name: optionalText,
+            withheld: v.boolean(),
+            oldValue: v.nullable(v.union([text, v.boolean(), v.array(text)])),
+          }),
+        ),
+      }),
+    ),
+    v.maxLength(10),
+  ),
 });
 function page(schema) {
   return v.strictObject({
@@ -240,10 +274,44 @@ function visibleUri(raw) {
   return [url.href];
 }
 
+// Apply the same rules to an old value as to the current one.
+function oldValue({ field, name, withheld, oldValue: value }) {
+  const target = name === null ? { field } : { field, name };
+  check(!withheld || value === null);
+  check(!["password", "totp", "number", "code"].includes(field) || withheld);
+  check(Array.isArray(value) === (field === "uris" && !withheld));
+  if (field === "uris" && !withheld)
+    return { ...target, withheld, oldValue: value.flatMap(visibleUri) };
+  if (withheld || (field === "custom" && !visibleField({ value })))
+    return { ...target, withheld: true };
+  return { ...target, withheld, oldValue: value };
+}
+
+async function readHistory({ id, before = null }, expected, source) {
+  const output = v.parse(
+    history,
+    await source.read({ op: "history", id, before, snapshot: expected }),
+  );
+  check(!expected || output.snapshot === expected);
+  check(!output.more || output.versions.length > 0);
+  return {
+    snapshot: output.snapshot,
+    versions: output.versions.map(({ id: from, savedAt, restoredFrom, written, ...rest }) => ({
+      version: from,
+      savedAt: new Date(savedAt).toISOString(),
+      ...rest,
+      ...(restoredFrom ? { restoredFrom } : {}),
+      written: written.map(oldValue),
+    })),
+    nextBefore: output.more ? output.versions.at(-1).id : null,
+  };
+}
+
 export async function readTool(name, args, source, now = Date.now) {
   check(Object.hasOwn(inputs, name));
   const input = v.parse(inputs[name], args);
   const expected = input.snapshot ?? null;
+  if (name === "list_item_history") return await readHistory(input, expected, source);
   if (name === "get_item") {
     const {
       snapshot: stamp,

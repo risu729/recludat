@@ -109,6 +109,17 @@ async function operation(request, env) {
       account: visible.state === "active" ? await connectedAccount(sync) : null,
     };
   }
+  if (op === "versions") {
+    exact(input, ["op"]);
+    const count = await sync.versionCount();
+    check(Number.isSafeInteger(count) && count >= 0);
+    return { count };
+  }
+  if (op === "clear-versions") {
+    exact(input, ["op"]);
+    check((await sync.clearVersions()) === true);
+    return { ok: true };
+  }
   if (op === "start" || op === "revoke") {
     exact(input, op === "start" ? ["op", "revision", "server"] : ["op", "revision"]);
     const { syncId, vaultId, visible } = await inspect(sync, vault);

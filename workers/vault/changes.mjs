@@ -1,9 +1,10 @@
 // One typed change of the personal vault for the MCP Worker. Each call names
 // the snapshot of the client's last read, encrypts here, is sent once by Sync
 // and is judged by a fresh read. Errors never say more than a fixed reason.
-import { contentOf, digestOf, updateOf } from "../cipher.mjs";
+import { contentOf, digestOf, patch, updateOf } from "../cipher.mjs";
 import { encryptChange } from "../provider.mjs";
-import { connectionId } from "../ticket.mjs";
+import { connectionId, generation } from "../ticket.mjs";
+import { slotNames } from "../values.mjs";
 import { check, exact, fingerprint, stampOf } from "../wire.mjs";
 import { freshAccount, renewSnapshot } from "./account.mjs";
 import { snapshotOf } from "./management.mjs";
@@ -35,6 +36,51 @@ function isWebUri(value) {
   );
 }
 
+function isPolicy(value) {
+  exact(value, ["length", "uppercase", "lowercase", "digits", "symbols"]);
+  const { length, ...classes } = value;
+  const chosen = Object.values(classes);
+  return (
+    Number.isInteger(length) &&
+    length >= 8 &&
+    length <= 128 &&
+    chosen.every((used) => typeof used === "boolean") &&
+    chosen.includes(true)
+  );
+}
+
+function isTarget({ field, name }) {
+  if (!slotNames.includes(field)) return false;
+  return field === "custom" ? isText(name, 200, 1) : name === null;
+}
+
+// Each target at most once, so that the order of a list has no meaning.
+function areTargets(list) {
+  const seen = new Set(list.map(({ field, name }) => JSON.stringify([field, name])));
+  return list.length > 0 && list.length <= 20 && seen.size === list.length && list.every(isTarget);
+}
+
+function isNamed(entry) {
+  exact(entry, ["field", "name"]);
+  return isTarget(entry);
+}
+
+function isVersion(value) {
+  generation(value);
+  return true;
+}
+
+function isAssignment(entry) {
+  exact(entry, ["field", "name", "value", "generate"]);
+  if (entry.generate !== null)
+    return entry.field === "password" && entry.value === null && isPolicy(entry.generate);
+  return entry.value === null || isText(entry.value, 5000, 1);
+}
+
+function areUris(value) {
+  return Array.isArray(value) && value.length <= 20 && value.every((uri) => isText(uri, 2000, 1));
+}
+
 const item = { id: isId };
 const fields = {
   "create-login": {
@@ -43,18 +89,7 @@ const fields = {
     uris: (value) => Array.isArray(value) && value.length <= 10 && value.every(isWebUri),
     notes: (value) => value === null || isText(value, 5000, 1),
     folderId: (value) => value === null || isId(value),
-    password: (value) => {
-      exact(value, ["length", "uppercase", "lowercase", "digits", "symbols"]);
-      const { length, ...classes } = value;
-      const chosen = Object.values(classes);
-      return (
-        Number.isInteger(length) &&
-        length >= 8 &&
-        length <= 128 &&
-        chosen.every((used) => typeof used === "boolean") &&
-        chosen.includes(true)
-      );
-    },
+    password: isPolicy,
   },
   "create-folder": { name: (value) => isText(value, 200, 1) },
   "add-field": {
@@ -68,11 +103,36 @@ const fields = {
   unarchive: item,
   trash: item,
   restore: item,
+  "set-values": {
+    ...item,
+    values: (value) => Array.isArray(value) && value.every(isAssignment) && areTargets(value),
+    overwrite: (value) => typeof value === "boolean",
+  },
+  "edit-uris": {
+    ...item,
+    add: (value) => areUris(value) && value.every(isWebUri),
+    remove: areUris,
+  },
+  "restore-values": {
+    ...item,
+    version: isVersion,
+    targets: (value) => Array.isArray(value) && value.every(isNamed) && areTargets(value),
+  },
+  "restore-uris": { ...item, version: isVersion },
 };
+
+// These keep a copy of the whole item in Sync before they replace anything.
+const kept = ["set-values", "edit-uris", "restore-values", "restore-uris"];
 
 // The hosted provider's limits for encrypted text. It would reject a longer
 // value after the request was sent.
-const limits = { name: 1000, username: 1000, notes: 10_000, uri: 10_000, value: 5000 };
+const limits = {
+  ...Object.fromEntries(slotNames.map((name) => [name, 1000])),
+  notes: 10_000,
+  uri: 10_000,
+  password: 5000,
+  value: 5000,
+};
 
 function tooLong(value, name) {
   if (typeof value === "string") return value.length > (limits[name] ?? 500_000);
@@ -129,6 +189,9 @@ async function trace(entry, data) {
   }
   const found = byId(data, entry.id);
   if (!found) return null;
+  // The new ciphertext is unique. A partial match cannot tell what arrived.
+  if (kept.includes(entry.op))
+    return (await rest(found, [])) === entry.after ? { id: entry.id, same: true } : null;
   if (entry.op === "add-field") {
     // The provider stores the prepared content as it was sent.
     const marks = await Promise.all([found.data ?? null, ...(found.fields ?? [])].map(digestOf));
@@ -188,12 +251,86 @@ function admitItem(op, found) {
   return null;
 }
 
-async function prepareItem({ op, args }, data, encrypt) {
+// SDK code generation skips characters that no key contains. Require a
+// complete key, so that an ordinary password cannot end up as one.
+function isCodeKey(value) {
+  let secret = value;
+  if (/^otpauth:/iu.test(value)) {
+    const url = URL.parse(value.toLowerCase());
+    if (url?.hostname !== "totp") return false;
+    secret = url.searchParams.get("secret") ?? "";
+  } else if (/^steam:\/\//iu.test(value)) secret = value.slice(8);
+  return /^[a-z2-7]{16,}=*$/iu.test(secret.replaceAll(/[\s-]/gu, ""));
+}
+
+function acceptable({ field, value }) {
+  if (value === null) return field !== "name";
+  if (field === "totp") return isCodeKey(value);
+  // The forms that Bitwarden's own apps can show again.
+  if (field === "expMonth") return /^(?:[1-9]|1[0-2])$/u.test(value);
+  if (field === "expYear") return /^\d{4}$/u.test(value);
+  return true;
+}
+
+const named = ({ field, name }) => ({ field, name });
+const uris = [{ field: "uris", name: null }];
+
+// Build the private request of an operation that replaces values, and the
+// list of what it writes.
+async function overwrite({ op, args }, copies) {
+  const now = new Date().toISOString();
+  if (op === "set-values") {
+    const { values, overwrite: allowed } = args;
+    if (!values.every((entry) => entry.generate !== null || acceptable(entry)))
+      return refuse("unsupported-value");
+    return { request: { op, values, overwrite: allowed, now }, written: values.map(named) };
+  }
+  if (op === "edit-uris") {
+    const { add, remove } = args;
+    return { request: { op, add, remove, now }, written: uris };
+  }
+  const old = await copies.open(args.id, args.version);
+  if (!old) return refuse("version-not-found");
+  if (op === "restore-uris") return { request: { op, old, now }, written: uris };
+  return { request: { op, old, targets: args.targets, now }, written: args.targets };
+}
+
+async function prepareOverwrite(input, found, base, encrypt, copies) {
+  const { op, args } = input;
+  const { request, written, refused } = await overwrite(input, copies);
+  if (refused) return refuse(refused);
+  const result = await encrypt(request, found);
+  if (result.refused) return result;
+  if (result.unchanged) return { unchanged: args.id };
+  const next = result.parts ? patch(found, result.parts) : { data: result.sealed };
+  if (tooLong(next)) return refuse("too-long");
+  const versionId = crypto.randomUUID();
+  const source = args.version ?? null;
+  const note = await copies.seal({ versionId, itemId: args.id, op, base, written, source });
+  return {
+    change: {
+      op: "update",
+      id: args.id,
+      base,
+      body: { ...updateOf(found, next), encryptedByKeyId: result.encryptedByKeyId },
+    },
+    version: { id: versionId, note },
+    entry: {
+      id: args.id,
+      version: versionId,
+      base,
+      after: await rest({ ...found, ...next }, []),
+    },
+  };
+}
+
+async function prepareItem({ op, args }, data, encrypt, copies) {
   const found = byId(data, args.id);
   const problem = admitItem(op, found);
   if (problem) return problem;
   if (args.folderId && !hasFolder(data, args.folderId)) return refuse("folder-not-found");
   const base = await digestOf(contentOf(found));
+  if (kept.includes(op)) return await prepareOverwrite({ op, args }, found, base, encrypt, copies);
   if (op !== "add-field") {
     const { ignored, done } = single[op];
     if (done(found, args)) return { unchanged: args.id };
@@ -226,7 +363,7 @@ function hasFolder(data, id) {
   return data.encryptedMetadata.folders.some((folder) => folder.id.toLowerCase() === id);
 }
 
-async function prepare(request, data, encrypt) {
+async function prepare(request, data, encrypt, copies) {
   const { op, args } = request;
   if (op === "create-login") {
     if (args.folderId && !hasFolder(data, args.folderId)) return refuse("folder-not-found");
@@ -249,7 +386,7 @@ async function prepare(request, data, encrypt) {
       entry: { id: null, base: await idsOf(op, data), mark: await digestOf(body.name) },
     };
   }
-  return await prepareItem(request, data, encrypt);
+  return await prepareItem(request, data, encrypt, copies);
 }
 
 // Sync answers "refused" and these reasons before it sends anything.
@@ -257,6 +394,15 @@ const unsent = { refused: "not-sent", changed: "changed", incomplete: "unsupport
 
 function outcome(status, id, snapshot = null, reason = null) {
   return { status, reason, id, snapshot };
+}
+
+async function drop(source, id, { id: itemId, version }) {
+  if (!version) return;
+  try {
+    await source.discard(id, itemId, version);
+  } catch {
+    // The copy stays until it expires.
+  }
 }
 
 // Read the account again and settle earlier changes with it.
@@ -272,6 +418,10 @@ async function look({ store, journal, source, openSnapshot }, clock) {
   const id = record.keyGeneration;
   const prior = await journal.load(id);
   const entries = await Promise.all(prior.map((entry) => settle(entry, data, now)));
+  // The copy for a change that certainly never happened would mislead a reader.
+  // After a conflict it can be the only old state, so it stays.
+  for (const [index, entry] of entries.entries())
+    if (entry !== prior[index] && entry.status === "not-applied") await drop(source, id, entry);
   if (entries.some((entry, index) => entry !== prior[index])) {
     // Without a visible effect the account can be as it was. A retry needs
     // another snapshot, because the old one names this result.
@@ -283,7 +433,7 @@ async function look({ store, journal, source, openSnapshot }, clock) {
 }
 
 async function attempt(deps, request, intent, progress, clock) {
-  const { store, journal, source, prepareChange } = deps;
+  const { store, journal, notes, source, prepareChange } = deps;
   const { op, args, snapshot: expected } = request;
   const target = args.id ?? null;
   const before = await look(deps, clock);
@@ -303,7 +453,15 @@ async function attempt(deps, request, intent, progress, clock) {
 
   const encrypt = (change, found) =>
     encryptChange(prepareChange, data, record.enrollment, change, found);
-  const plan = await prepare(request, data, encrypt);
+  const { userId } = record.enrollment.metadata;
+  const copies = {
+    seal: (note) => notes.seal({ ...note, userId }),
+    async open(itemId, versionId) {
+      const version = await source.version(id, itemId, versionId);
+      return version && (await notes.open(version, userId, itemId)).item;
+    },
+  };
+  const plan = await prepare(request, data, encrypt, copies);
   if (plan.refused) return outcome("refused", target, snapshot, plan.refused);
   if (plan.unchanged) return outcome("unchanged", target, snapshot);
 
@@ -321,11 +479,14 @@ async function attempt(deps, request, intent, progress, clock) {
   let answer = "unknown";
   progress.sent = true;
   try {
-    answer = await source.submit(id, record.digest, before.sourceId, plan.change);
+    answer = plan.version
+      ? await source.replace(id, record.digest, before.sourceId, plan.change, plan.version)
+      : await source.submit(id, record.digest, before.sourceId, plan.change);
   } catch {
     // The request may have left. Only a fresh read can tell.
   }
   if (Object.hasOwn(unsent, answer)) {
+    await drop(source, id, entry);
     await journal.save(store, id, entries, clock());
     return outcome("refused", target, null, unsent[answer]);
   }
@@ -372,6 +533,9 @@ function canonicalArgs(op, args) {
 }
 
 function ordered(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
-  return Object.entries(value).sort(([left], [right]) => (left < right ? -1 : 1));
+  if (Array.isArray(value)) return value.map(ordered);
+  if (value === null || typeof value !== "object") return value;
+  return Object.entries(value)
+    .sort(([left], [right]) => (left < right ? -1 : 1))
+    .map(([name, entry]) => [name, ordered(entry)]);
 }

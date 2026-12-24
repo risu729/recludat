@@ -40,7 +40,9 @@ email challenge when required.
   the page clears that attempt and the owner can try again. If it is
   interrupted, check the state on this page. A partial or unverifiable state
   requires revocation before retrying.
-  Revoke on the same page to clear both Recludat records. Verify that it
+  Revoke on the same page to clear both Recludat records. Earlier states of
+  changed items stay for one year, so that a new enrollment can restore them.
+  Delete them on the same page with their own button. Verify that it
   reports an empty connection. End any provider sessions separately in
   Bitwarden. Website cookies and data previously returned to clients have
   separate lifetimes.
@@ -158,7 +160,7 @@ Do not infer a unique item from an incomplete listing.
 | Identity | All supported identity properties, including document numbers. |
 | Passkeys | Relying party, user display information and creation date. No private key, signing capability or reusable assertion. |
 | One-time code | Current eligible numeric TOTP on explicit request, validity boundary and period. No seed, setup URI, future codes or caller-supplied clock. Archived and trashed items are ineligible. Respect organization and collection limitations. |
-| Other types | SSH keys and newer unsupported item types contribute only to the count. Passwords, history, raw attachments, private keys and unrecognized properties are excluded. |
+| Other types | SSH keys and newer unsupported item types contribute only to the count. Passwords, Bitwarden's history, raw attachments, private keys and unrecognized properties are excluded. |
 
 ### Card numbers
 
@@ -207,6 +209,9 @@ These tools each make one change to the personal vault. Every call needs the
 | `move_item` | Item ID and folder ID, or null for no folder |
 | `archive_item`, `unarchive_item` | Item ID |
 | `trash_item`, `restore_item` | Item ID. Bitwarden empties the trash after 30 days. |
+| `set_item_values` | Item ID and up to 20 values for name, notes, login, card, identity or existing custom fields. `generate` creates a password. Null clears a value. `overwrite: true` allows replacing existing values. |
+| `edit_item_uris` | Item ID, HTTP(S) URIs to add, and URIs to remove as `get_item` shows them |
+| `restore_item_values`, `restore_item_uris` | Item ID and a version from `list_item_history`, with the fields to restore |
 
 A result has a `status`, a `reason` if it was refused, the ID and the new
 snapshot. The snapshot is null when the client has not seen the current state,
@@ -216,8 +221,23 @@ that case. See the [status list](design.md#changes-to-personal-items). After
 and `unchanged` say that a call sent nothing.
 
 Recludat does not ask the owner before a change. A client can. Turn off the
-change tools in a client or in the Portal where they are not wanted. Only
-`trash_item` is marked as destructive.
+change tools in a client or in the Portal where they are not wanted.
+`trash_item` and the four tools that replace values are marked as destructive.
+
+The read tool `list_item_history` lists the
+[kept states](design.md#replacing-values) of one item, ten per page, newest
+first. Pass `nextBefore` as `before` for the next page. A `withheld` value is
+one that the tools never show or that `get_item` does not show now.
+
+Recludat does not log arguments. A value given to `set_item_values` still
+passes through the MCP client, its model provider and the Portal. The
+[Portal's log fields](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/mcp_portal_logs/)
+name the tool and not its arguments. Before using the tool for passwords or
+authenticator keys, leave
+[Gateway routing](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/#route-portal-traffic-through-gateway)
+off for this server, because it adds HTTP logging and payload scanning, and
+check the retention of the client. Use `generate` for a new
+password where possible.
 
 ## Deployment and recovery
 
@@ -276,7 +296,7 @@ change tools in a client or in the Portal where they are not wanted. Only
 4. Verify unauthenticated denial, owner access and rejection of each audience on
    the other path. Check both cookies together, direct asset requests and
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth
-   grant, the three read tools and eight change tools, downstream tool refresh
+   grant, the four read tools and twelve change tools, downstream tool refresh
    and synthetic calls before any owner registration. With no account connected,
    expect a valid read to return a generic error and a valid change to be
    refused as `unavailable`. Check the empty state separately on the owner page.

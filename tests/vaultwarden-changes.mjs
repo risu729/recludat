@@ -8,19 +8,78 @@ export const changeTools = [
   "archive_item",
   "create_folder",
   "create_login",
+  "edit_item_uris",
   "move_item",
   "restore_item",
+  "restore_item_uris",
+  "restore_item_values",
+  "set_item_values",
   "trash_item",
   "unarchive_item",
+];
+
+const destructive = [
+  "edit_item_uris",
+  "restore_item_uris",
+  "restore_item_values",
+  "set_item_values",
+  "trash_item",
 ];
 
 export function checkAnnotations(tools) {
   for (const { name, annotations, inputSchema } of tools) {
     assert.equal(inputSchema.additionalProperties, false);
     assert.equal(annotations.readOnlyHint, !changeTools.includes(name));
-    assert.equal(annotations.destructiveHint, name === "trash_item");
+    assert.equal(annotations.destructiveHint, destructive.includes(name));
     if (!annotations.readOnlyHint) assert.ok(inputSchema.required.includes("snapshot"));
   }
+}
+
+const seed = "JBSWY3DPEHPK3PXP";
+
+// Replace values and bring them back. The server must keep the item's own
+// history as it was sent, and Recludat every earlier state.
+async function checkOverwrites({ invoke, change, stored, detail, id }) {
+  const requests = ["GET item", "PUT item"];
+  const before = stored(id);
+  await change("set_item_values", { id, values: [{ field: "totp", value: seed }] }, requests);
+  const values = [
+    { field: "password", generate: { length: 32 } },
+    { field: "username", value: "next@example.test" },
+    { field: "custom", name: "Region", value: "Next region" },
+  ];
+  const refused = await change("set_item_values", { id, values }, [], "refused");
+  assert.equal(refused.reason, "not-empty");
+  await change("set_item_values", { id, values, overwrite: true }, requests);
+  const replaced = stored(id);
+  assert.notEqual(replaced.login.password, before.login.password);
+  assert.equal(replaced.passwordHistory.length, 1);
+  assert.match(replaced.passwordHistory[0].password, /^2\./u);
+  assert.equal(replaced.key, before.key);
+  assert.equal(replaced.name, before.name);
+  assert.equal((await detail(id)).username, "next@example.test");
+  assert.ok((await detail(id)).hasTotp);
+  const add = ["https://accounts.example.test/"];
+  await change("edit_item_uris", { id, add }, requests);
+  assert.deepEqual((await detail(id)).uris, ["https://shop.example.test/register", ...add]);
+
+  const { versions, nextBefore } = await invoke("list_item_history", { id });
+  assert.equal(nextBefore, null);
+  assert.deepEqual(
+    versions.map(({ written }) => written.map(({ field }) => field)),
+    [["uris"], ["password", "username", "custom"], ["totp"]],
+  );
+  const [password, username, region] = versions[1].written;
+  assert.deepEqual(password, { field: "password", withheld: true });
+  assert.equal(username.oldValue, "shop@example.test");
+  assert.equal(region.oldValue, "Example region");
+  const { version } = versions[1];
+  const fields = [{ field: "password" }, { field: "username" }];
+  await change("restore_item_values", { id, version, fields }, requests);
+  assert.equal((await detail(id)).username, "shop@example.test");
+  assert.equal(stored(id).passwordHistory.length, 2);
+  await change("restore_item_uris", { id, version: versions[0].version }, requests);
+  assert.deepEqual((await detail(id)).uris, ["https://shop.example.test/register"]);
 }
 
 export async function checkChanges({ client, ops, forwarding, call, items }) {
@@ -112,6 +171,8 @@ export async function checkChanges({ client, ops, forwarding, call, items }) {
     assert.ok(isDeepStrictEqual(content(stored(id)), kept));
     await change(name, { id }, [], "unchanged");
   }
+
+  await checkOverwrites({ invoke, change, stored, detail, id });
 
   // The server applies the change, and the answer never arrives.
   const stale = snapshot;

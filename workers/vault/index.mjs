@@ -4,23 +4,27 @@ import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
 import { changeAccount } from "./changes.mjs";
 import { createHost, createTurns } from "./host.mjs";
+import { readHistory } from "./history.mjs";
 import { Journal } from "./journal.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
 import { identifier } from "../wire.mjs";
 import { manage } from "./management.mjs";
+import { Notes } from "./notes.mjs";
 import { publish, exchange } from "./operations.mjs";
 
 initSync({ module });
 export class VaultState extends DurableObject {
   #store;
   #journal;
+  #notes;
   #host;
   #turns = createTurns();
   constructor(ctx, env) {
     super(ctx, env);
     this.#store = new AccountStore(ctx.storage, "vault", env.PROTECTION_KEY);
     this.#journal = new Journal(ctx.storage, env.PROTECTION_KEY);
+    this.#notes = new Notes(env.PROTECTION_KEY);
     this.#host = createHost(
       { store: this.#store, source: env.PROVIDER, openSnapshot },
       this.#turns,
@@ -68,8 +72,11 @@ export class VaultState extends DurableObject {
   }
   async read(request) {
     try {
+      const source = this.env.PROVIDER;
       return await this.#turns(() =>
-        readAccount(this.#store, this.env.PROVIDER, openSnapshot, request),
+        request.op === "history"
+          ? readHistory({ store: this.#store, notes: this.#notes, source, openSnapshot }, request)
+          : readAccount(this.#store, source, openSnapshot, request),
       );
     } catch {
       return null;
@@ -79,6 +86,7 @@ export class VaultState extends DurableObject {
     const deps = {
       store: this.#store,
       journal: this.#journal,
+      notes: this.#notes,
       source: this.env.PROVIDER,
       openSnapshot,
       prepareChange,

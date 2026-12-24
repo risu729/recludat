@@ -14,6 +14,13 @@ const utf8 = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const small = { maxBody: 128 * 1024, maxCompact: 192 * 1024 };
 const storage = { ...small, alg: "dir", typ: "recludat-storage-v1+jwe" };
+// One old item from the provider, kept by Sync before it is overwritten.
+const archive = {
+  alg: "dir",
+  typ: "recludat-version-v1+jwe",
+  maxBody: 1024 * 1024,
+  maxCompact: 1536 * 1024,
+};
 const delivery = { ...small, alg: "ECDH-ES", typ: "recludat-enrollment-v1+jwe" };
 const response = {
   alg: "ECDH-ES",
@@ -193,6 +200,16 @@ export function protect(key, role, purpose, value) {
 
 export function unprotect(key, role, purpose, compact) {
   return guarded(() => decrypt(storage, () => storageKey(key, "decrypt"), role, purpose, compact));
+}
+
+export function protectVersion(key, purpose, value) {
+  return guarded(() => encrypt(archive, () => storageKey(key, "encrypt"), "sync", purpose, value));
+}
+
+export function unprotectVersion(key, purpose, compact) {
+  return guarded(() =>
+    decrypt(archive, () => storageKey(key, "decrypt"), "sync", purpose, compact),
+  );
 }
 
 // One recipient per grant. The issuer must protect the private JWK before
