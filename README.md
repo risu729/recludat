@@ -93,16 +93,18 @@ these tests or the deployment dry runs.
 ## Deployment
 
 Pull requests validate all three builds and run CodeQL. The
-[CI workflow](.github/workflows/ci.yml) can publish only the current protected
-main head through the production environment. The deploy job rebuilds without a
-shared tool cache and
-[checks both Workers](docs/management.md#deployment-and-recovery) before
-deploying Vault and then Sync. It verifies the active versions and their
-bindings after release. MCP currently has build and dry-run checks only. Its
-release step needs the dedicated Worker, two Access applications and matching
-deployment grant in place first. The shared action verifies each version at full
+[CI workflow](.github/workflows/ci.yml) can publish only the current
+protected main head through the production environment. It rebuilds
+without a shared tool cache, checks all three Workers and deploys Vault,
+Sync and MCP in that order. It verifies the release IDs, bindings and
+active traffic after each stage.
+Prepare the [protected deployment](docs/management.md#deployment-and-recovery)
+before enabling the release. Vault and Sync need their secret bindings
+installed beforehand. The first MCP release installs its own from the
+production environment. The shared action verifies each version at full
 traffic and leaves hostnames and triggers unchanged. Preserve compatibility
-between adjacent versions. Verify each deployment after an interrupted release.
+between adjacent versions. Verify each deployment after an interrupted
+release.
 
 ## License
 

@@ -1,7 +1,15 @@
 // No dependencies, custom API endpoints or raw API diagnostics in the token-bearing step.
+export const settings = [
+  "MCP_HOST",
+  "ACCESS_ISSUER",
+  "ACCESS_AUDIENCE",
+  "ENROLL_AUDIENCE",
+  "OWNER_SUBJECT",
+];
 const contract = {
   vault: ["PROTECTION_KEY"],
   sync: ["PROTECTION_KEY"],
+  mcp: settings,
 };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
@@ -32,6 +40,30 @@ export function privateShape(worker, version, installed) {
   );
 }
 
+function managementShape(version) {
+  const bindings = version?.bindings;
+  if (!ready(bindings, contract.mcp) || bindings.length !== contract.mcp.length + 4) return false;
+  const service = (name, worker, entrypoint, consumer, scope) =>
+    bindings.some(
+      (b) =>
+        b.name === name &&
+        b.type === "service" &&
+        b.service === worker &&
+        b.entrypoint === entrypoint &&
+        b.environment === "production" &&
+        (b.props === undefined ||
+          (b.props?.consumer === consumer &&
+            b.props.scope === scope &&
+            Object.keys(b.props).length === 2)),
+    );
+  return (
+    bindings.some((b) => b.name === "ASSETS" && b.type === "assets") &&
+    service("OWNER_SYNC", "recludat-sync", "Enrollment", "recludat-owner", "enroll-v1") &&
+    service("OWNER_VAULT", "recludat-vault", "Enrollment", "recludat-owner", "enroll-v1") &&
+    service("MANAGEMENT", "recludat-vault", "Management", "recludat-mcp", "read-v1")
+  );
+}
+
 function ready(bindings, expected) {
   if (
     !Array.isArray(bindings) ||
@@ -47,23 +79,21 @@ function ready(bindings, expected) {
   return names.length === expected.length && expected.every((name) => names.includes(name));
 }
 
-export async function checkDeployment(
-  account,
-  token,
-  request = fetch,
-  released,
-  vaultOnly = false,
-) {
+export function empty(current) {
+  return Array.isArray(current?.deployments) && current.deployments.length === 0;
+}
+
+export async function checkDeployment(account, token, request = fetch, released, through = "mcp") {
   if (
     typeof account !== "string" ||
     !/^[0-9a-f]{32}$/u.test(account) ||
     typeof token !== "string" ||
-    !token
+    !token ||
+    !Object.hasOwn(contract, through)
   ) {
     throw new Error("Missing or invalid deployment configuration");
   }
   for (const [worker, expected] of Object.entries(contract)) {
-    if (vaultOnly && worker !== "vault") continue;
     const root = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/";
     async function read(path, resource = "scripts") {
       // Do not leak API bodies, headers, parser errors or binding names into job logs.
@@ -94,6 +124,9 @@ export async function checkDeployment(
     if (domain.enabled !== false || domain.previews_enabled !== false) {
       throw new Error("Unverified development or preview URL settings for " + worker);
     }
+    const current = await read("/deployments?per_page=1");
+    // Until its first release the MCP Worker answers nothing and has no settings to check.
+    if (worker === "mcp" && released === undefined && empty(current)) return;
     const latest = await read("/versions?per_page=1");
     const id = Array.isArray(latest.items) ? latest.items[0]?.id : undefined;
     if (typeof id !== "string" || !uuid.test(id)) {
@@ -104,10 +137,11 @@ export async function checkDeployment(
       throw new Error("Unverified required secret bindings for " + worker);
     }
     const version = await read("/versions/latest", "workers");
-    if (version.id !== id || !privateShape(worker, version, true)) {
-      throw new Error("Unverified private Worker configuration for " + worker);
+    const matches =
+      worker === "mcp" ? managementShape(version) : privateShape(worker, version, true);
+    if (version.id !== id || !matches) {
+      throw new Error("Unverified Worker configuration for " + worker);
     }
-    const current = await read("/deployments?per_page=1");
     const deployment = Array.isArray(current.deployments) ? current.deployments[0] : undefined;
     const versions = deployment?.versions;
     if (
@@ -127,5 +161,6 @@ export async function checkDeployment(
     ) {
       throw new Error("Unexpected release for " + worker);
     }
+    if (worker === through) return;
   }
 }

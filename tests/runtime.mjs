@@ -23,11 +23,16 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
   assert.equal(config.compatibilityDate, compatibilityDate);
   assert.equal(config.routes, undefined);
   assert.equal(config.domains, undefined);
-  // Check production inheritance before substituting synthetic values.
+  // Check the release contract before substituting synthetic local bindings.
+  // The private protocol fixtures run without any connected owner account.
   const env = { ...config.env };
-  if (worker !== "mcp") {
-    assert.deepEqual(env.PROTECTION_KEY, { type: "secret" });
-    delete env.PROTECTION_KEY;
+  const required =
+    worker === "mcp"
+      ? ["MCP_HOST", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE", "OWNER_SUBJECT"]
+      : ["PROTECTION_KEY"];
+  for (const key of required) {
+    assert.deepEqual(env[key], { type: "secret" });
+    delete env[key];
   }
   assert.deepEqual(
     env,
