@@ -10,8 +10,10 @@ behind separate Cloudflare Access applications. The local
 Use the tools only with an authorized connection. `search_items`, `get_item` and
 `list_folders` read. Eight more tools each make one change: they create a login
 with a generated password or a folder, append a visible field, and move, archive
-or trash one item or undo that. No tool retrieves or accepts a password or
-deletes permanently. Current numeric TOTP codes are opt-in. Visible text,
+or trash one item or undo that. Four others set or restore the values and URIs
+of one item. Recludat keeps each replaced item, encrypted, for one year, and
+`list_item_history` lists them. No tool retrieves a password or deletes
+permanently. Current numeric TOTP codes are opt-in. Visible text,
 identity details and URL queries may contain private data. Enrollment requires
 the owner on a trusted browser outside AI control. The master password stays on
 that device. Sync relays the derived verifier and one-time codes during sign-in.
