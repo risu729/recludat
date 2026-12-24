@@ -18,7 +18,12 @@ export function privateShape(worker, version, installed) {
   const vault = worker === "vault";
   if (!vault && worker !== "sync") return false;
   const state = version?.exports?.[vault ? "VaultState" : "SyncState"];
-  const bindings = version?.bindings;
+  let bindings = version?.bindings;
+  // A release of Sync can pin one Vaultwarden server.
+  const pin = Array.isArray(bindings)
+    ? bindings.findIndex((b) => b?.type === "plain_text" && b.name === "VAULTWARDEN_ORIGIN")
+    : -1;
+  if (!vault && pin >= 0) bindings = bindings.toSpliced(pin, 1);
   return (
     state?.type === "durable-object" &&
     state.storage === "sqlite" &&

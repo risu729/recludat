@@ -15,6 +15,15 @@ export function exact(value, keys) {
 export function identifier(value) {
   check(typeof value === "string" && /^[a-zA-Z0-9._:-]{1,128}$/u.test(value));
 }
+// The provider's server is a region of Bitwarden's cloud or the exact HTTPS
+// origin of a Vaultwarden server. Sync's deployment decides which origin.
+export function serverEnvironment(server) {
+  if (server === "cloud-us") return { kind: "cloud", region: "us" };
+  if (server === "cloud-eu") return { kind: "cloud", region: "eu" };
+  check(typeof server === "string" && server.length <= 2048);
+  check(/^https:\/\/[^*]+$/u.test(server) && URL.parse(server)?.origin === server);
+  return { kind: "self-hosted", baseUrl: server };
+}
 export function stampOf(record) {
   identifier(record.snapshotId);
   identifier(record.keyGeneration);

@@ -3,11 +3,13 @@ import * as v from "valibot";
 import { failure, type BitwardenResult } from "./errors.js";
 
 /** Pinned server read compatibility, separate from Pateat's product version.
+ * Servers refuse a V2 account's sign-in below 2026.10.1 (Bitwarden server b0c3a69c
+ * src/Core/KeyManagement/Constants.cs, Vaultwarden 1.38.0 src/api/identity.rs).
  * Device 2 is a Chrome extension; received records do not prove whole-vault coverage.
  * Types not implemented by the account mapper remain explicitly unavailable.
  */
 export const BITWARDEN_READ_PROTOCOL = Object.freeze({
-  clientVersion: "2026.2.0",
+  clientVersion: "2026.10.1",
   deviceType: 2,
 });
 

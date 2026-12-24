@@ -5,16 +5,17 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { accountPublicKey } from "pateat/packages/bitwarden/src/__fixtures__/account-generated";
-import { v1PrivateKey, v1Password, v1Kdf } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
+import { v1PrivateKey, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { createBitwardenAccountMapper } from "pateat/packages/bitwarden/src/account";
 import { parsePasswordTokenOutcome } from "pateat/packages/bitwarden/src/auth-models";
 import { derivePasswordAuthentication } from "pateat/packages/bitwarden/src/auth-crypto";
+import { nodeSdk as currentSdk } from "../packages/provider/src/__fixtures__/node-sdk";
 import { rawFixture, requireOk, prepare } from "./fixtures.mjs";
 import { localAccount } from "./local.mjs";
 
 // renovate: datasource=docker depName=vaultwarden/server
 const image =
-  "vaultwarden/server:1.37.5-alpine@sha256:bbe684a02d6b0db54256ff88eac9754f4519284a7b26314afc241fd7d0918191";
+  "vaultwarden/server:1.38.0-alpine@sha256:2a74f1a9c84a5c51a516e506628b0ceadc4b86d59612857a724f4a0f91aa9707";
 const baseUrl = "http://127.0.0.1:8080";
 const email = "comparison@example.test";
 const profile = { connectionId: "local-test", environment: { kind: "self-hosted", baseUrl } };
@@ -157,21 +158,78 @@ function mapAccount(token, sync) {
   return parsed.data;
 }
 
-async function seed(send) {
+// Vaultwarden 1.38.0 accepts no fewer for a new account.
+const kdfIterations = 600_000;
+
+// The keys of the public V1 fixture, whose items can then be stored unchanged.
+function registerV1(send, emailVerificationToken, masterPasswordHash, key) {
+  send("/identity/accounts/register/finish", {
+    email,
+    emailVerificationToken,
+    masterPasswordHash,
+    key: nodeSdk.PureCrypto.encrypt_user_key_with_master_password(key, v1Password, email, {
+      pBKDF2: { iterations: kdfIterations },
+    }),
+    kdf: 0,
+    kdfIterations,
+    keys: { publicKey: accountPublicKey, encryptedPrivateKey: v1PrivateKey },
+  });
+}
+
+// The SDK's own registration makes the keys of a V2 account, as the web vault
+// of Vaultwarden 1.38.0 does. Its only request goes to the offline server.
+async function registerV2(send, emailVerificationToken) {
+  const { ManagedSettingsClient, PasswordManagerClient } = currentSdk;
+  const { fetch } = globalThis;
+  globalThis.fetch = async (request) => {
+    const { origin, pathname } = new URL(request.url);
+    assert.ok(origin === baseUrl && pathname === "/identity/accounts/register/finish");
+    const response = Response.json(send(pathname, await request.json()));
+    // The SDK reads the address of the response, which a made one leaves empty.
+    return Object.defineProperty(response, "url", { value: request.url });
+  };
+  try {
+    using client = new PasswordManagerClient(
+      { get_access_token: async () => undefined },
+      { identityUrl: baseUrl + "/identity", apiUrl: baseUrl + "/api" },
+      new ManagedSettingsClient(),
+    );
+    const { user_key } = await client
+      .auth()
+      .registration()
+      .post_keys_for_user_password_registration({
+        email,
+        salt: email,
+        master_password: v1Password,
+        email_verification_token: emailVerificationToken,
+      });
+    return Uint8Array.fromBase64(user_key);
+  } finally {
+    globalThis.fetch = fetch;
+  }
+}
+
+// Encrypt every value of an item again for another user key.
+function rewrap(value, from, to) {
+  if (typeof value === "string" && value.startsWith("2.")) {
+    const text = nodeSdk.PureCrypto.symmetric_decrypt_string(value, from);
+    return currentSdk.PureCrypto.symmetric_encrypt_string(text, to);
+  }
+  if (Array.isArray(value)) return value.map((entry) => rewrap(entry, from, to));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([name, entry]) => [name, rewrap(entry, from, to)]),
+  );
+}
+
+async function seed(send, accountVersion = "v1") {
   // Only the unauthenticated readiness probe may retry.
   send("/alive");
   const fixture = rawFixture("uri-totp");
   const known = await localAccount(prepare(fixture), nodeSdk);
   const key = Uint8Array.fromBase64(known.material.userKey);
   known.close();
-  const wrapped = nodeSdk.PureCrypto.encrypt_user_key_with_master_password(
-    key,
-    v1Password,
-    email,
-    v1Kdf,
-  );
-  key.fill(0);
-  const prelogin = { mode: "legacy", response: { kdf: 0, kdfIterations: 100000 } };
+  const prelogin = { mode: "legacy", response: { kdf: 0, kdfIterations } };
   const { masterPasswordHash } = requireOk(
     await derivePasswordAuthentication(
       {
@@ -187,15 +245,13 @@ async function seed(send) {
     email,
     name: "Synthetic",
   });
-  send("/identity/accounts/register/finish", {
-    email,
-    emailVerificationToken,
-    masterPasswordHash,
-    key: wrapped,
-    kdf: 0,
-    kdfIterations: 100000,
-    keys: { publicKey: accountPublicKey, encryptedPrivateKey: v1PrivateKey },
-  });
+  let original = fixture.sync.ciphers[0];
+  if (accountVersion === "v2") {
+    const current = await registerV2(send, emailVerificationToken);
+    original = rewrap(original, key, current);
+    current.fill(0);
+  } else registerV1(send, emailVerificationToken, masterPasswordHash, key);
+  key.fill(0);
   const token = send(
     "/identity/connect/token",
     new URLSearchParams({
@@ -209,7 +265,6 @@ async function seed(send) {
       deviceName: "Synthetic",
     }),
   );
-  const original = fixture.sync.ciphers[0];
   const empty = send("/api/sync", undefined, token.access_token);
   assert.equal(empty.ciphers.length, 0);
   const input = {

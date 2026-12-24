@@ -7,12 +7,12 @@ An application deployment by itself does not enroll an account.
 
 ## Connecting an account
 
-Use a trusted, top-level Chrome window outside managed browsing, AI tools
-and recording. Disable credential capture by other extensions. An
-autocomplete hint cannot enforce that policy. Visit `/enroll` on the
-configured Access host. Choose the region of the existing Bitwarden account,
-enter the email and master password locally and review the grant. Use the
-device code, authenticator or explicit email challenge when required.
+Use a trusted, top-level Chrome window outside managed browsing, AI tools and
+recording. Disable credential capture by other extensions. An autocomplete hint
+cannot enforce that policy. Visit `/enroll` on the configured Access host.
+Choose the server of the existing account, enter the email and master password
+locally and review the grant. Use the device code, authenticator or explicit
+email challenge when required.
 
 - The [owner page](../enrollment/page/index.html) starts a new
   [dedicated Worker](../enrollment/provider-worker.mjs) for each attempt.
@@ -23,16 +23,18 @@ device code, authenticator or explicit email challenge when required.
   device information, requested one-time codes and provider replies. The
   verifier can be reused to attempt a sign-in. Treat it as a credential.
   Registration sends structured operations in sealed envelopes. The
-  [relay](../enrollment/provider-relay.mjs) selects fixed US or EU
-  endpoints, the real web client type and the expected provider schema.
+  [relay](../enrollment/provider-relay.mjs) selects the fixed endpoints of
+  Bitwarden US, Bitwarden EU or the deployment's
+  [Vaultwarden server](#a-vaultwarden-server), the real web client type and
+  the expected provider schema.
   It holds no master password or decryption key. It never stores the
   verifier or one-time codes. The owner browser receives sealed responses.
 - Register only with a supported password-based account. Unsupported MFA,
   SSO-only accounts, interactive challenges, unexpected redirects, unknown
   response formats and rate limits stop registration. There is no automated
   fallback, challenge avoidance or API key collection. The owner UI supports
-  Bitwarden cloud in both regions. The self-hosted adapter is tested with
-  isolated Vaultwarden. No arbitrary self-hosted URL is accepted by the UI.
+  Bitwarden cloud in both regions and one Vaultwarden server that the
+  deployment names. It accepts no other URL.
 - An active connection permits ongoing sync and managed reads after the
   window closes. If an attempt is interrupted, check the state on this
   page. A partial or unverifiable state requires revocation before retrying.
@@ -40,6 +42,34 @@ device code, authenticator or explicit email challenge when required.
   reports an empty connection. End any provider sessions separately in
   Bitwarden. Website cookies and data previously returned to clients have
   separate lifetimes.
+
+## A Vaultwarden server
+
+Recludat can connect to one Vaultwarden server instead of Bitwarden's cloud.
+The deployment names it. Neither the owner page nor a request can.
+
+- Set `VAULTWARDEN_ORIGIN` to the exact HTTPS origin, without a trailing slash
+  or path, when [Sync is built](../workers/sync/cloudflare.config.ts). It must
+  equal the origin of the server's `DOMAIN`, which names the issuer of its
+  tokens. The build refuses any other form. Without the setting Sync serves the
+  cloud only.
+- Sync checks the origin when an enrollment starts and before every request to
+  the server. The MCP Worker asks Sync for it and shows it on the owner page.
+  The origin is part of the sealed enrollment, so both halves hold the same one.
+- Sync must reach the server over HTTPS from Cloudflare's network without an
+  interactive page or a redirect in front of it. The tests run Vaultwarden
+  1.38.0 with V1 and V2 accounts.
+- Changing or removing the origin stops reads of an account that is connected
+  to the old server. Revoke it on the owner page and enroll again.
+- One account is connected at a time. After a move from the cloud to
+  Vaultwarden, revoke the cloud account and enroll the new one. Its user ID
+  and item IDs differ, so snapshots and IDs that a client kept are of no use.
+
+Production sets no origin until the owner has decided on a server. The
+production build reads it from a secret of the GitHub `production` environment
+with the same name, only to keep it out of the public logs. The job also masks
+every start of it, because `cf` shortens long values. An unset secret means the
+cloud only.
 
 ## Who can use each endpoint
 

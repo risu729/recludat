@@ -129,7 +129,7 @@ async function probe(context, start, request, { email, password }, web) {
   await tab.waitForFunction(() => typeof globalThis.providerProbe === "function", undefined, {
     timeout: 10_000,
   });
-  const input = { connectionId: "isolated", server: "vaultwarden", email, password };
+  const input = { connectionId: "isolated", server: vaultwardenOrigin, email, password };
   const run = (pin) =>
     tab.evaluate((args) => globalThis.providerProbe(...args), [input, [], undefined, pin]);
   assert.ok((await run(undefined)).rejected);
@@ -144,7 +144,8 @@ async function probe(context, start, request, { email, password }, web) {
   return outcome.result;
 }
 
-async function checkRenewal(request, { session, prepared, enrollment }, itemId) {
+async function checkRenewal(request, { session, prepared, enrollment }, account) {
+  assert.equal(session.accountVersion, account.accountVersion);
   const order = [];
   const fetch = async (url, init) => {
     const { origin, pathname } = new URL(url);
@@ -180,7 +181,7 @@ async function checkRenewal(request, { session, prepared, enrollment }, itemId) 
   assert.ok(isDeepStrictEqual(next.prepared, active.prepared));
   const vault = await restore(active.prepared, enrollment);
   try {
-    assert.ok(vault.items.length === 1 && vault.items[0].id === itemId);
+    assert.ok(vault.items.length === 1 && vault.items[0].id === account.itemId);
   } finally {
     vault.close();
   }
@@ -192,7 +193,7 @@ export async function checkVaultwardenEnrollment(request, account) {
     await denyForeignOrigin(browser, request);
     const context = await browser.newContext({ offline: true, serviceWorkers: "block" });
     const result = await probe(context, vaultwardenOrigin, request, account, true);
-    await checkRenewal(request, result, account.itemId);
+    await checkRenewal(request, result, account);
   } finally {
     await browser.close();
   }
@@ -216,7 +217,7 @@ export async function checkVaultwardenEnrollment(request, account) {
       account,
       false,
     );
-    await checkRenewal(request, result, account.itemId);
+    await checkRenewal(request, result, account);
   } finally {
     try {
       await context?.close();
