@@ -17,11 +17,16 @@ const descriptions = {
 };
 // Return a generic diagnostic even when a validator would echo a supplied input.
 function inputSchema(schema) {
-  const json = toStandardJsonSchema(schema);
+  const json = toStandardJsonSchema(schema)["~standard"];
   return {
-    ...json,
     "~standard": {
-      ...json["~standard"],
+      ...json,
+      // JSON Schema has no form for a rule between fields. The descriptions
+      // state those rules, and `validate` still enforces them.
+      jsonSchema: {
+        input: (options) =>
+          json.jsonSchema.input({ ...options, libraryOptions: { ignoreActions: ["check"] } }),
+      },
       validate: (input) => {
         const result = v.safeParse(schema, input);
         return result.success

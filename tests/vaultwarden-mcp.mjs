@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { prepare, rawFixture } from "./fixtures.mjs";
 import { localAccount } from "./local.mjs";
+import { changeTools, checkAnnotations, checkChanges } from "./vaultwarden-changes.mjs";
 import { personalItem } from "./vaultwarden.mjs";
 
 // Use the same public test key as the seeded login. Put a common marker
@@ -151,6 +152,7 @@ async function checkKinds(tool, create, data) {
       ]),
   );
   await tool("get_item", { id: ssh.id, snapshot: active.snapshot }, true);
+  return [note, card, identity, passkey].map(({ id }) => id);
 }
 
 export async function mcpFixture(t) {
@@ -173,18 +175,26 @@ export async function mcpFixture(t) {
       reprompt: 0,
     });
   const records = () => call("/api/sync");
+  // Pass a request of Sync on to the local server. The simulated session has
+  // another user ID, so name the local owner of the same key instead.
+  const forwarding = {
+    lose: false,
+    send(method, path, raw, userId) {
+      const body = raw ? JSON.parse(raw) : undefined;
+      if (body && path !== "/folders" && path !== "/ciphers/move") {
+        assert.equal(body.encryptedFor, userId);
+        body.encryptedFor = input.encryptedFor;
+      }
+      return call("/api" + path, body, method);
+    },
+  };
   async function check({ client, ops }) {
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((tool) => tool.name).sort(), [
-      "get_item",
-      "list_folders",
-      "search_items",
-    ]);
-    assert.ok(
-      tools.every(
-        (tool) => tool.annotations.readOnlyHint && tool.inputSchema.additionalProperties === false,
-      ),
+    assert.deepEqual(
+      tools.map((tool) => tool.name).sort(),
+      [...changeTools, "get_item", "list_folders", "list_item_history", "search_items"].sort(),
     );
+    checkAnnotations(tools);
     const beforeReads = ops.length;
     const tool = reader(client, ops);
     const search = (args) => tool("search_items", args);
@@ -276,8 +286,9 @@ export async function mcpFixture(t) {
     assert.ok(!deleted.hasTotp && deleted.totp === null);
     put(target + "/restore");
     assert.ok((await search({ state: "archived" })).items.length === 1);
-    await checkKinds(tool, create, data);
+    const kinds = await checkKinds(tool, create, data);
     t.diagnostic(`Checked ${ops.length - beforeReads} tool calls with one sync each`);
+    await checkChanges({ client, ops, forwarding, call, items: [id, ...kinds] });
   }
-  return { check, records };
+  return { check, upstream: { records, forwarding } };
 }

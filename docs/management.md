@@ -1,4 +1,4 @@
-# Owner enrollment and management reads
+# Owner enrollment and management
 
 The management Worker serves an authenticated Bitwarden registration page
 and a separate MCP endpoint. The repository contains no operational account,
@@ -66,7 +66,8 @@ owner handler uses separate named service bindings. Both handlers share a
 deployed code publisher. A malicious publisher could replace the page or
 the JS it serves. Separate audiences prevent replay across the handlers
 but do not protect against that compromise. Each Portal client with the
-same authorized upstream grant can use all three read tools. A shared
+same authorized upstream grant can use all tools, including the changes. A
+separate binding with the write scope serves the changes. A shared
 administrative grant does not identify the individual downstream caller.
 
 ## Tool contract
@@ -124,6 +125,29 @@ the complete result against closed schemas before serialization. Vault's
 [typed projection](../crates/bw-client/src/management.rs) keeps unrestricted
 provider objects away from the management service binding.
 
+### Changes
+
+These tools each make one change to the personal vault. Every call needs the
+`snapshot` of the latest read or change.
+
+| Tool | Request |
+| --- | --- |
+| `create_login` | Name and optional username, up to ten HTTP(S) URIs, notes and folder. Optional password length from 8 to 128, 20 by default, and character classes, all on by default. The result never contains the password. |
+| `add_field` | Item ID, an unused field name and a text or Boolean value |
+| `create_folder` | An unused name. `Work/Mail` nests below `Work` in Bitwarden's apps. |
+| `move_item` | Item ID and folder ID, or null for no folder |
+| `archive_item`, `unarchive_item` | Item ID |
+| `trash_item`, `restore_item` | Item ID. Bitwarden empties the trash after 30 days. |
+
+A result has a `status`, a `reason` if it was refused, the ID and the new
+snapshot. See the [status list](design.md#changes-to-personal-items). After
+`unknown` or a failed call, repeat it with the same arguments. An error or
+a missing result never means that nothing happened.
+
+Recludat does not ask the owner before a change. A client can. Turn off the
+change tools in a client or in the Portal where they are not wanted. Only
+`trash_item` is marked as destructive.
+
 ## Deployment and recovery
 
 1. Use the existing private Vault and Sync Workers. Block external routes,
@@ -163,22 +187,23 @@ provider objects away from the management service binding.
    owner's infrastructure repository. They identify the host, the applications
    and the owner, and grant no access. Keep the values out of the workflow file,
    the repository and logs. Every check of a deployed MCP Worker requires the
-   assets binding, the three service bindings and the five settings at full
-   traffic. Check Access, static asset routing, distinct audiences and the
-   custom domain separately. Avoid concurrent changes to configuration or
-   versions.
-4. Verify unauthenticated denial, owner access and rejection of each
-   audience on the other path. Check both cookies together, direct asset
-   requests and aliases. Register only `/mcp` in the Portal. Confirm the
-   upstream OAuth grant, three read-only tools, downstream tool refresh
-   and synthetic calls before any owner registration.
-   With no account connected, expect valid tool calls to return a generic
-   error. Check the empty state separately on the owner page. This tests
+   assets binding, the service bindings and the five settings at full
+   traffic. The check before a release also accepts a deployed version from
+   before the `CHANGES` binding. The released version must have it. Check
+   Access, static asset routing, distinct audiences and the custom domain
+   separately. Avoid concurrent changes to configuration or versions.
+4. Verify unauthenticated denial, owner access and rejection of each audience on
+   the other path. Check both cookies together, direct asset requests and
+   aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth
+   grant, the three read tools and eight change tools, downstream tool refresh
+   and synthetic calls before any owner registration. With no account connected,
+   expect a valid read to return a generic error and a valid change to report
+   `unknown`. Check the empty state separately on the owner page. This tests
    routing and denial. The [isolated test](../tests/owner-connection.test.mjs)
-   exercises successful reads with a synthetic account. Before connecting
-   real data, review the Portal's inspection of tool inputs and results,
-   any log forwarding and the retention policies of each connected client.
-   Any client sharing the grant can explicitly request current TOTP codes.
+   exercises successful reads with a synthetic account. Before connecting real
+   data, review the Portal's inspection of tool inputs and results, any log
+   forwarding and the retention policies of each connected client. Any client
+   sharing the grant can explicitly request current TOTP codes.
 5. Test failed refresh, interruption, restart and revocation. Do not restore
    a database, version or credential backup into an active deployment.
    [Point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api)
@@ -187,16 +212,17 @@ provider objects away from the management service binding.
    and require a fresh enrollment. An online restoration with the prior
    keys has no independent revocation guarantee.
 
-During the Vault-first rollout an unversioned enrollment or management
-read can still use the former Sync response. The upgraded Sync also
-accepts the earlier Vault call. The first versioned read of an existing
-row upgrades it in place and retires old page handles. Restart that search
-if necessary. Managed reads require versioned responses from the outset.
-A pinned record rejects an older peer or an unversioned response. A boolean
-confirmation cannot validate a versioned read. Keep a compatible Sync
-build when recovering a partially upgraded release. The previous Sync
-code cannot open upgraded records. Restore service by deploying the
-compatible code without rewriting or restoring account data.
+During the Vault-first rollout an unversioned enrollment or management read can
+still use the former Sync response. The upgraded Sync also accepts the earlier
+Vault call. The first versioned read of an existing row upgrades it in place and
+retires old page handles. Restart that search if necessary. A change needs an
+upgraded Sync. Before that it reports `unknown` or an error and sends nothing.
+Managed reads require versioned responses from the outset. A pinned record
+rejects an older peer or an unversioned response. A boolean confirmation cannot
+validate a versioned read. Keep a compatible Sync build when recovering a
+partially upgraded release. The previous Sync code cannot open upgraded records.
+Restore service by deploying the compatible code without rewriting or restoring
+account data.
 
 Review the [verification record](research/README.md) before enabling real
 traffic. Keep enrollment outside AI-controlled clients and previews.

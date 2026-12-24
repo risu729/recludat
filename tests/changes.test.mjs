@@ -375,3 +375,25 @@ test("Sync sends only its fixed routes for the state that Vault has read", (t) =
     }
     assert.deepEqual(upstream.requests, []);
   }));
+
+test("An account with sealed items keeps their format", (t) =>
+  compare("v2", async ({ enrollment }) => {
+    const { raw, change, detail, id, upstream } = await open(t, "v2", enrollment);
+    const [sealed] = structuredClone(raw.ciphers);
+    assert.ok(sealed.data && !sealed.name);
+    const before = await detail(id);
+    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    const result = await change("add-field", field);
+    assert.equal(result.status, "done");
+    const [after] = raw.ciphers;
+    assert.notEqual(after.data, sealed.data);
+    assert.ok(!after.name && !after.login && !after.fields);
+    const { fields, revisionDate: _revision, ...rest } = await detail(id);
+    const { fields: old, revisionDate: _old, ...same } = before;
+    assert.deepEqual(rest, same);
+    assert.deepEqual(fields, [...old, { type: "text", name: "Region", value: "Tokyo" }]);
+    const created = await change("create-login", login);
+    assert.equal(created.status, "done");
+    assert.equal((await detail(created.id)).username, login.username);
+    assert.equal(upstream.requests.length, 2);
+  }));

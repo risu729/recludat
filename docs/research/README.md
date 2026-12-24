@@ -309,11 +309,33 @@ mise exec -- node --test --test-concurrency=1 \
 
 ## Conditions for management operations
 
-The [management design](../design.md#recludat-mcp-and-changes) limits
-the three tools to read access. Verify deployed responses, search and
-errors for unintended disclosure. Each write operation needs a separate
-entrypoint, schema and authorization, preservation of unknown fields and
-reconciliation after ambiguous results.
+The [management design](../design.md#recludat-mcp-and-changes) keeps reads
+and changes on separate bindings. Verify deployed responses, search and
+errors for unintended disclosure. Each change needs a separate schema,
+preservation of unknown fields and reconciliation after ambiguous results.
+
+### Changes through the packaged Workers
+
+On December 24 the [packaged Workers](../../tests/vaultwarden-changes.mjs)
+changed isolated Vaultwarden 1.37.5 through all eight tools. A field was
+appended to a login, a note, a card, an identity and a login with a passkey.
+The server's records were identical apart from that field. Archiving, the
+trash and moving left the rest of each record unchanged. A creation whose
+answer was replaced by an error was found again and not repeated.
+
+The [change tests](../../tests/changes.test.mjs) use both production stores,
+Sync, Vault and the WASM module with a simulated provider that fails on any
+other route. They cover rejection, lost requests and answers, repeated and
+stale calls, revocation during a change, an edit by another client just before
+and during a change, unknown properties, organization items, the password
+policy and an account with sealed items.
+
+- No change has reached hosted Bitwarden. Its routes and rules come from the
+  [reviewed server source](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/CiphersController.cs).
+  Try each tool on synthetic items there before relying on it.
+- The sealed item format has only been tested with the simulated provider.
+- An SDK round trip restores an absent `httpAuthenticationEnabled` as `false`
+  in sealed items. Updates of field-level items keep the original value.
 
 ### Limits imposed by the provider
 
@@ -336,11 +358,6 @@ with a one-second tolerance and skipped the check when absent.
 were separate operations. This falls short of atomic compare-and-swap. Even a
 fresh fetch cannot rule out a concurrent change by another client. If the
 operation cannot be reconciled safely, request an owner decision.
-
-Before enabling writes, exercise generation through recovery on synthetic
-data, checking that the AI receives no plaintext. Include destination
-changes, approval reuse, concurrent edits, site-only success, interrupted
-connections, duplicate creation, revocation, history and unknown fields.
 
 ### Vaultwarden personal item updates
 
@@ -389,8 +406,7 @@ The
 rejects a difference of more than one **whole** second. The timed probes are
 observations outside CI. A fresh read narrows the race without closing it,
 including for an append implemented as full replacement. These tests do not
-establish hosted Bitwarden behavior, retention or client-side history rules. No
-write operation is exposed through MCP.
+establish hosted Bitwarden behavior, retention or client-side history rules.
 
 ## History
 
