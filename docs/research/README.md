@@ -11,6 +11,30 @@ readiness.
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 - [Managed username comparisons, December 21](managed-comparison.md)
 
+## December 24 · Audience of Bitwarden cloud tokens
+
+Enrollment with a Bitwarden cloud account always failed after a correct
+password and second factor. The relay and Sync required `api` in the access
+token's `aud` claim, and our synthetic tokens had it. Bitwarden's tokens do
+not.
+
+- Bitwarden's server
+  [registers the API resource](https://github.com/bitwarden/server/blob/416c90ae0a4025ac4ce9b209c9d78beabebfe60c/src/Identity/IdentityServer/ApiResources.cs#L14)
+  without scopes. Duende IdentityServer
+  [adds an audience](https://github.com/DuendeSoftware/products/blob/b40bb6102ae599399b0afee518d85373fd158a03/identity-server/src/IdentityServer/Services/Default/DefaultTokenService.cs#L191-L201)
+  only for a resource that a requested scope selects.
+- The API itself
+  [does not check the audience](https://github.com/bitwarden/server/blob/416c90ae0a4025ac4ce9b209c9d78beabebfe60c/src/SharedWeb/Utilities/ServiceCollectionExtensions.cs#L479).
+- The
+  [sample token of the official clients](https://github.com/bitwarden/clients/blob/ea437a3f39b3677fc1cf3f5fec6b974b867cb09e/libs/common/src/auth/services/token.service.spec.ts#L67-L92)
+  has `"scope": ["api", "offline_access"]` and no `aud`.
+
+Both now require `api` in `scope`. They still refuse a token whose `aud` names
+something else. The issuer, client, device, subject and email checks are
+unchanged. The synthetic tokens have the claims of the sample. This rests on the
+published sources. No real token was read, and no real account has been enrolled
+with the change yet.
+
 ## December 24 · Vaultwarden 1.38.0 and V2 accounts
 
 We moved the [isolated Vaultwarden checks](../../tests/vaultwarden.test.mjs)

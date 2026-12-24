@@ -24,6 +24,12 @@ export function serverEnvironment(server) {
   check(/^https:\/\/[^*]+$/u.test(server) && URL.parse(server)?.origin === server);
   return { kind: "self-hosted", baseUrl: server };
 }
+// What the owner page shows about the connected account.
+export function accountLabel(value) {
+  exact(value, ["email", "server"]);
+  check(typeof value.email === "string" && value.email.length > 0 && value.email.length <= 320);
+  serverEnvironment(value.server);
+}
 export function stampOf(record) {
   identifier(record.snapshotId);
   identifier(record.keyGeneration);

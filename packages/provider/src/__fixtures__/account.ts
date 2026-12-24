@@ -51,7 +51,7 @@ export function syntheticJwt(claims: Record<string, unknown> = {}) {
     nbf: accountNow - 1,
     client_id: "browser",
     iss: "https://identity.bitwarden.com",
-    aud: "api",
+    scope: ["api", "offline_access"],
     sstamp: accountSecurityStamp,
     ...claims,
   })}.c3ludGhldGljLXNpZ25hdHVyZQ`;
