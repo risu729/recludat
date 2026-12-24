@@ -1,17 +1,18 @@
 // Only public, fixed synthetic provider replies. The fixture name is not a
 // general-purpose selector for external vaults or URLs.
+// The provider's copies differ from the pinned Pateat accounts in two ways. Their
+// tokens have Bitwarden's claims, with the API in scope and no audience. The V2
+// account uses upstream's ML-DSA-44 keys instead of an Ed25519 signing key, which
+// the provider SDK no longer opens. The reference SDK opens both.
 import {
   accountNow,
   accountProfile,
   rawV1Account,
   rawModernV1Account,
+  rawV2Account,
   rawOrganizationAccount,
-} from "pateat/packages/bitwarden/src/__fixtures__/account";
-// The pinned Pateat V2 account has an Ed25519 signing key, which the provider SDK no
-// longer opens. The provider's copy of the same account uses upstream's ML-DSA-44 keys,
-// which the reference SDK also opens.
-import { rawV2Account } from "../packages/provider/src/__fixtures__/account";
-import { rawCustomAccount } from "pateat/packages/bitwarden/src/__fixtures__/connection";
+} from "../packages/provider/src/__fixtures__/account";
+import { rawCustomAccount } from "../packages/provider/src/__fixtures__/connection";
 import {
   totpCiphertext,
   v1Email,

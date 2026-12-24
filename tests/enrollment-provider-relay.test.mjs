@@ -8,7 +8,7 @@ import {
   accountProfile,
   accountUserId,
   syntheticJwt,
-} from "pateat/packages/bitwarden/src/__fixtures__/account";
+} from "../packages/provider/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { derivePasswordAuthentication } from "pateat/packages/bitwarden/src/auth-crypto";
@@ -73,7 +73,9 @@ test("The private relay has no arbitrary requests, destinations, secrets, or ref
   await assert.rejects(relay(password, { email: "other@example.test" }), denied);
   for (const change of [
     { iss: "https://identity.bitwarden.com" },
-    { aud: undefined },
+    { aud: "other" },
+    { scope: undefined },
+    { scope: ["offline_access"] },
     { client_id: "browser" },
     { sub: crypto.randomUUID() },
     { exp: 1 },
@@ -103,8 +105,6 @@ test("The relay reaches only the chosen Vaultwarden server and binds that server
     iss: vaultwardenOrigin + "|login",
     client_id: "web",
     device: crypto.randomUUID(),
-    aud: undefined,
-    scope: ["api", "offline_access"],
   };
   const read = (change) =>
     relay({ op: "sync", accessToken: syntheticJwt({ ...issued, ...change }) });

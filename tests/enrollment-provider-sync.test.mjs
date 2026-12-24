@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { Log, LogLevel, Miniflare } from "miniflare";
-import { accountProfile, syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
+import { accountProfile, syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { admitProviderSession, refreshProvider } from "../enrollment/provider-sync.mjs";
 import { prepare, rawFixture } from "./fixtures.mjs";
@@ -41,8 +41,6 @@ function vaultwarden(changes = {}) {
     profile,
     accessToken: syntheticJwt({
       iss: vaultwardenOrigin + "|login",
-      aud: undefined,
-      scope: ["api", "offline_access"],
       device: session.deviceIdentifier,
       ...changes,
     }),
@@ -105,7 +103,8 @@ test("Only a provider session with matching issuer, device, audience and subject
       { iss: identity + "/" },
       { iss: undefined },
       { aud: "other" },
-      { aud: undefined },
+      { scope: undefined },
+      { scope: ["offline_access"] },
       { client_id: "desktop" },
       { device: crypto.randomUUID() },
       { sub: "invalid" },

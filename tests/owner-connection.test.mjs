@@ -10,7 +10,7 @@ import { chromium } from "playwright";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { decodeJwt, generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { accountUserId, syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
+import { accountUserId, syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { createClient, initSync } from "../packages/client/src/index.ts";
 import { output, text, service, fixture } from "./runtime.mjs";

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
+import { syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { seal } from "../workers/protection.mjs";
 import { AccountStore } from "../workers/state.mjs";
 import { server, stage, relay, pull, confirm } from "../workers/sync/session.mjs";
@@ -163,8 +163,6 @@ test("Sync consumes ordered sealed ceremonies and stages only the provider's bou
       },
       accessToken: syntheticJwt({
         iss: "https://vaultwarden.example.test|login",
-        aud: undefined,
-        scope: ["api", "offline_access"],
         client_id: "web",
         device: session.deviceIdentifier,
       }),
