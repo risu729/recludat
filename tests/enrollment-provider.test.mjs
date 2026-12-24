@@ -10,7 +10,7 @@ import {
   accountProfile,
   accountUserId,
   syntheticJwt,
-} from "pateat/packages/bitwarden/src/__fixtures__/account";
+} from "../packages/provider/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { derivePasswordAuthentication } from "pateat/packages/bitwarden/src/auth-crypto";

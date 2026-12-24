@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { syntheticJwt } from "pateat/packages/bitwarden/src/__fixtures__/account";
+import { syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { recipient, seal, unsealResponse } from "../workers/protection.mjs";
 import { AccountStore } from "../workers/state.mjs";
