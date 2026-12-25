@@ -73,11 +73,11 @@ async function examples(input) {
       },
       ssh: {
         type: 5,
-        name: hidden("ssh"),
+        name: seal("SSH key"),
         sshKey: {
           privateKey: hidden("key"),
-          publicKey: hidden("public"),
-          fingerprint: hidden("print"),
+          publicKey: seal("ssh-ed25519 example"),
+          keyFingerprint: seal("SHA256:example"),
         },
       },
       passkey: {
@@ -115,8 +115,7 @@ async function checkKinds(tool, create, data) {
   const ssh = create(data.ssh);
   const passkey = create(data.passkey);
   const active = await tool("search_items");
-  assert.ok(active.items.length === 4 && active.unsupportedCount === 1 && !active.complete);
-  assert.ok(!JSON.stringify(active).includes(ssh.id));
+  assert.ok(active.items.length === 5 && active.unsupportedCount === 0 && active.complete);
   const get = async ({ id }) => (await tool("get_item", { id, snapshot: active.snapshot })).item;
   assert.ok((await get(note)).notes === "Secure note");
   const payment = await get(card);
@@ -138,10 +137,11 @@ async function checkKinds(tool, create, data) {
   );
   assert.ok(
     isDeepStrictEqual(
-      payment.fields.map((f) => f.linkedId),
+      payment.fields.filter((f) => "value" in f).map((f) => f.linkedId),
       [300, 301, 302, 304],
     ),
   );
+  assert.equal(payment.hidden.code.length, "private-marker-code".length);
   const { identity: person } = await get(identity);
   assert.ok(
     person.ssn === "Example ID" &&
@@ -159,8 +159,15 @@ async function checkKinds(tool, create, data) {
         "userName",
       ]),
   );
-  await tool("get_item", { id: ssh.id, snapshot: active.snapshot }, true);
-  return [note, card, identity, passkey].map(({ id }) => id);
+  const { sshKey, hidden } = await get(ssh);
+  assert.ok(
+    isDeepStrictEqual(sshKey, {
+      publicKey: "ssh-ed25519 example",
+      fingerprint: "SHA256:example",
+    }),
+  );
+  assert.equal(hidden.privateKey.length, "private-marker-key".length);
+  return [note, card, identity, ssh, passkey].map(({ id }) => id);
 }
 
 export async function mcpFixture(t) {
@@ -222,12 +229,13 @@ export async function mcpFixture(t) {
       item.notes === "Visible note" &&
         item.totp === null &&
         !("password" in item) &&
-        !("passwordHistory" in item),
+        item.passwordHistory.length === 1 &&
+        item.passwordHistory[0].hidden.length === "private-marker-history".length,
     );
     assert.ok(
-      item.fields.length === 2 &&
+      item.fields.length === 4 &&
         item.fields[0].value === "Visible text" &&
-        item.fields[1].value === true,
+        item.fields[1].hidden.length === "private-marker-field".length,
     );
     assert.ok((await tool("list_folders", { snapshot: first.snapshot })).folders.length === 0);
     const { totp } = await get(first, true);
@@ -253,7 +261,7 @@ export async function mcpFixture(t) {
     assert.ok(
       detail.notes === "Updated note" &&
         detail.fields[0].value === "Updated text" &&
-        detail.fields.length === 2,
+        detail.fields.length === 4,
     );
     assert.ok((await search({ query: "Demo initial" })).items.length === 0);
 

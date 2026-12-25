@@ -5,7 +5,7 @@ import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
 import { changeAccount } from "./changes.mjs";
 import { createHost, createTurns } from "./host.mjs";
-import { readHistory } from "./history.mjs";
+import { readHistory, readItem } from "./history.mjs";
 import { Journal } from "./journal.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
@@ -87,9 +87,11 @@ export class VaultState extends DurableObject {
       if (request.op === "changes")
         return await readReceipts({ store: this.#store, receipts: this.#receipts }, request);
       const source = this.env.PROVIDER;
+      const deps = { store: this.#store, notes: this.#notes, source, openSnapshot };
+      const withVersions = { history: readHistory, item: readItem }[request.op];
       return await this.#turns(() =>
-        request.op === "history"
-          ? readHistory({ store: this.#store, notes: this.#notes, source, openSnapshot }, request)
+        withVersions
+          ? withVersions(deps, request)
           : readAccount(this.#store, source, openSnapshot, request),
       );
     } catch {
@@ -200,13 +202,13 @@ export class Management extends WorkerEntrypoint {
       if (props?.consumer !== "recludat-mcp" || props.scope !== "read-v1") return null;
       // Only the local acceptance harness supplies CONTROL. No failed live
       // request ever switches to another data set.
-      if (this.env.CONTROL && !this.env.PROTECTION_KEY)
-        return await manage(
-          this.env.CONTROL,
-          openSnapshot,
-          this.env.MANAGEMENT_CONNECTION,
-          request,
-        );
+      if (this.env.CONTROL && !this.env.PROTECTION_KEY) {
+        const connection = this.env.MANAGEMENT_CONNECTION;
+        const reply = await manage(this.env.CONTROL, openSnapshot, connection, request);
+        // The harness has no Sync, so no change and no version either.
+        const history = { versions: [], more: false };
+        return request.op === "item" ? { ...reply, history } : reply;
+      }
       return await this.ctx.exports.VaultState.getByName("primary").read(request);
     } catch {
       return null;

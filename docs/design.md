@@ -106,9 +106,11 @@ builds, browser and encrypted durable state with a simulated provider.
    the current Sync digest and source ID before publishing a new, random
    snapshot ID by conditional write. A return to identical bytes still
    invalidates older handles after an intervening change. Reject malformed
-   items and unknown key ownership. Unsupported kinds contribute only to
-   a coverage count.
-   The managed Pateat path requires complete admission.
+   items and unknown key ownership. Unknown item types contribute only to
+   a coverage count. So does a malformed SSH key, bank account, driver's
+   license or passport, because one of them must not block the account.
+   The managed Pateat path requires complete admission. Its catalog leaves
+   these four types out, because Pateat fills nothing from them.
 6. For management, open at most 2,000 supported items for one search, or a
    selected record. A [managed scan](#managed-pateat) can prepare
    all metadata pages together. Recheck both generations, the exact digest
@@ -274,12 +276,21 @@ publishes both packages at one semantic version through GitHub OIDC.
 
 The [management contract](management.md#tool-contract) implements five read
 tools and seventeen changes. The MCP Worker owns policy. Each binding serves one
-purpose, and the read binding cannot change anything. No client can select raw
-passwords, hidden values, secret links, history, TOTP seeds, full card numbers,
-security codes or private keys. Cards show only the
-[first six and last four digits](management.md#card-numbers). Notes, URL
+purpose, and the read binding cannot change anything. No client can read
+passwords, hidden values, earlier ones of either, TOTP seeds, full card numbers,
+security codes or private keys. It sees that they exist, with their
+[length and kinds of characters](management.md#hidden-values). Cards show only
+the [first six and last four digits](management.md#card-numbers). Notes, URL
 queries, identity documents and other ordinary values can contain sensitive
 data. Never search a secret as a yes/no oracle.
+
+The owner chose on 2026-12-24 to describe them. Before, a hidden field left no
+trace in a result, so a client could not tell a missing field from a hidden one
+and learned only from a refused change that a name was in use. The WASM module
+computes the description, so these values never leave it. Vault itself withholds
+a field that is a URL with credentials. An item read returns the item together
+with the newest kept versions from one fetch of the account, so both belong to
+the same snapshot.
 
 Vault runs the search, not the MCP Worker. One request reads the account once
 and opens its items once. The WASM module first reduces each item to what an
@@ -363,7 +374,7 @@ personal items only.
 | --- | --- |
 | `done` | The fresh read shows the change and nothing else changed in the item. |
 | `unchanged` | The item already was in that state. Nothing was sent. |
-| `refused` | This call sent nothing. The reason comes from a fixed list. `name-in-use` can reveal the name of a hidden field, never its value. |
+| `refused` | This call sent nothing. The reason comes from a fixed list. |
 | `not-applied` | The change did not happen. The provider rejected it, or everything it could have changed was untouched after 60 seconds. |
 | `conflict` | Another edit came in between, or an accepted change is missing. The change may or may not be there. Read before trying again. |
 | `unknown` | No fresh read could settle it yet. Another change of the same item or folder is refused as `change-pending`. So is creating or renaming any folder while another folder's new name is open. A change call at least 60 seconds later settles it. |
@@ -403,10 +414,12 @@ these tools.
   format Vault edits the decrypted content in place, including what the SDK
   does not know, and the SDK must then read exactly the intended item.
 - **Bitwarden's own history.** The provider stores the history that a client
-  sends. Vault therefore adds a replaced login password or named hidden value
-  in the format of the official clients, newest first, with at most five
-  entries. Older entries keep their exact ciphertext. The official clients
-  record nothing for other values. The versions in Sync cover those.
+  sends. Vault therefore adds a replaced login password or named hidden value in
+  the format of the official clients, newest first, with at most five entries.
+  Writing the same value again also adds an entry, unlike in the official
+  clients, because the item read shows the dates. So five such writes push out
+  all older entries. Older entries keep their exact ciphertext. The official
+  clients record nothing for other values. The versions in Sync cover those.
 - **Every item type.** The owner decided on 2026-12-24 that Recludat has to
   handle all of Bitwarden's item types, and that hiding a value must not hide
   that it exists. For an SSH key a client sets only the private key. Vault reads
@@ -423,13 +436,16 @@ these tools.
   visible text field is refused.
 - **No comparison.** Writing a secret always encrypts and sends it, even if it
   is the same as before. The result and the listing never say whether it was
-  equal. Otherwise a client could test guesses.
+  equal. Otherwise a client could test guesses. The
+  [length and kinds of characters](management.md#hidden-values) rule out some
+  guesses, which matters for a short value such as a PIN. Showing them is the
+  owner's choice.
 - **Listing.** `list_item_history` names what each change wrote. It shows an old
   value only if the item read shows that field both in the old state and now. A
   password, authenticator key, card number, security code or hidden value is
-  named only. So is a custom field whose name occurs more than once. A client
-  can restore it without seeing it. Bitwarden's own history is not listed. A
-  page ends early rather than exceed the response limit.
+  only described. A custom field whose name occurs more than once is only named.
+  A client can restore both without seeing them. Bitwarden's own history is part
+  of the item read. A page ends early rather than exceed the response limit.
 - **URIs.** They decide where a client offers a password. Their own tools allow
   a separate prompt in the MCP client. A kept URI retains its match rule.
   Clients leave out a URI with a missing or wrong checksum. It keeps its place
@@ -544,8 +560,8 @@ These decisions cover the remaining
 | Permanent deletion of items, emptying the trash, vault purge, deleting a folder with items | Excluded. Bitwarden's clients do this. |
 | Bulk changes | Excluded. One call changes one item. |
 | Import, export, sharing, collections, organization items and administration | Excluded. They change who can read items or move the whole vault. |
-| Reading passwords, hidden values, Bitwarden's history, TOTP seeds and private keys | Excluded |
+| Reading passwords, hidden values, earlier ones of either, TOTP seeds and private keys | Excluded. [Their length and kinds of characters](management.md#hidden-values) are shown. |
 | Passkey creation | Not offered. The site waits for the browser to create the key. |
-| Attachments and Send | Deferred. Files and shared links need their own disclosure rules. |
-| Creating SSH keys, bank accounts, driver's licenses and passports | Planned. The owner asked for every kind on 2026-12-24. Recludat cannot read these kinds yet. |
+| Attachments and Send | Deferred, except for the names and sizes of an item's files. Contents and shared links need their own disclosure rules. |
+| Creating SSH keys, bank accounts, driver's licenses and passports | Planned. The owner asked for every kind on 2026-12-24. Recludat can read them. |
 | Cloning | Not offered. The owner decided on 2026-12-24 to add only favorites, folder rename and secure notes at first, and later the creation of every kind. |

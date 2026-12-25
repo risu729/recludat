@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { changeTool } from "../workers/mcp/change.mjs";
+import { readTool } from "../workers/mcp/read.mjs";
 import { slots } from "../workers/values.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
 import { folder, open } from "./changes.mjs";
@@ -116,13 +117,15 @@ async function start(t, name, fixture, type, content, adjust) {
     adjust?.(item, enrollment);
   });
   assert.equal(Boolean(account.raw.ciphers[0].data), name === "v2");
-  const { all, id, raw, snapshot, change, source, upstream } = account;
+  const { all, id, raw, snapshot, source, upstream } = account;
   const target = { change: (request) => changeAccount(all, request) };
   const item = () => raw.ciphers[0];
+  const history = async () =>
+    (await readTool("list_item_history", { id }, { read: account.read })).versions;
   return {
     ...account,
     item,
-    change,
+    history,
     view: () => sdk.decrypt(toSdk(item())),
     call: async (tool, args) => {
       const { status, reason } = await changeTool(
@@ -162,6 +165,13 @@ for (const [name, format] of Object.entries(formats)) {
         assert.deepEqual(await call("set_item_values", replace), ["done", null]);
         const next = { ...contentOf(type, 21), [field]: valueOf(field, 20) };
         assert.deepEqual(present((await view())[group]), next);
+        // Only a value that an item read shows has a readable old value.
+        const { written } = (await account.history())[0];
+        for (const { field: name, withheld, oldValue, hidden } of written) {
+          const old = valueOf(name, 20);
+          assert.deepEqual([withheld, oldValue], name === "pin" ? [true, undefined] : [false, old]);
+          assert.equal(hidden?.length, withheld ? old.length : undefined);
+        }
         // Whatever was not named keeps its exact stored text.
         if (name === "v1") {
           assert.equal(item()[group][field], before[group][field]);
@@ -187,7 +197,13 @@ for (const [name, format] of Object.entries(formats)) {
       const { privateKey } = nodeSdk.import_ssh_key(old.pem);
       const { publicKey, fingerprint } = old;
       const original = { privateKey, publicKey, fingerprint };
-      const { call, view, versions, last, item } = await start(t, name, fixture, 5, original);
+      const { call, view, versions, last, item, history } = await start(
+        t,
+        name,
+        fixture,
+        5,
+        original,
+      );
       const values = [{ field: "privateKey", value: next.pem }];
       assert.deepEqual(await call("set_item_values", { values }), ["refused", "not-empty"]);
       assert.deepEqual(await call("set_item_values", { values, overwrite: true }), ["done", null]);
@@ -198,6 +214,12 @@ for (const [name, format] of Object.entries(formats)) {
       assert.equal(nodeSdk.import_ssh_key(sshKey.privateKey).publicKey, next.publicKey);
       const names = ["keyFingerprint", "privateKey", "publicKey"];
       if (name === "v1") assert.deepEqual(Object.keys(last().sshKey).toSorted(), names);
+      const seen = await history();
+      assert.deepEqual(
+        seen[0].written.map(({ field, withheld, oldValue }) => [field, withheld, oldValue]),
+        [["privateKey", true, undefined]],
+      );
+      assert.ok(!JSON.stringify(seen).includes("PRIVATE KEY"));
       const [version] = await versions();
       const back = { version, fields: [{ field: "privateKey" }] };
       assert.deepEqual(await call("restore_item_values", back), ["done", null]);

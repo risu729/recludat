@@ -107,6 +107,7 @@ export function prepareAccount(binding, authenticated, sync) {
     accountVersion
       ? { kind: "known", profile, email, userId, accountVersion, minimumSecurityVersion }
       : { kind: "bootstrap", email },
+    { newerTypes: true },
   );
   check(mapper.ok);
   const mapped = mapper.data.map({ connectionId: profile.connectionId, authenticated, sync });

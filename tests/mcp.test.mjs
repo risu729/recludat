@@ -131,20 +131,42 @@ const entry = {
   archived: false,
   deleted: false,
   username: "Synthetic",
-  uris: [withUserinfo("https://example.test/sensitive?q=sentinel#x", "user", "example")],
+  uris: [
+    {
+      uri: withUserinfo("https://example.test/sensitive?q=sentinel#x", "user", "example"),
+      match: 1,
+    },
+  ],
   hasTotp: false,
   cardNumber: null,
 };
 const detail = {
   ...entry,
+  creationDate: entry.revisionDate,
+  archivedDate: null,
+  deletedDate: null,
+  passwordRevisionDate: null,
+  reprompt: false,
+  autofillOnPageLoad: null,
+  httpAuthenticationEnabled: null,
+  attachments: [],
+  passwordHistory: [],
+  hidden: { password: null, totp: null },
   notes: "Visible note",
   fields: [],
   card: null,
   identity: null,
+  sshKey: null,
+  bankAccount: null,
+  driversLicense: null,
+  passport: null,
+  unreadable: [],
   passkeys: [],
   totp: null,
 };
 const data = (value) => ({ read: async () => value });
+const history = { versions: [], more: false };
+const reply = (item) => ({ snapshot: snap, unsupportedCount: 0, history, item });
 // Answer a search as Vault does for these opened items.
 function pageOf(rows, filter = {}) {
   const opened = rows.map((row) => ({ ...detail, ...row }));
@@ -161,17 +183,29 @@ function pageOf(rows, filter = {}) {
 const vault = (rows) => ({ read: async ({ filter }) => pageOf(rows, filter) });
 test("The MCP Worker has closed input and response schemas, including links", async () => {
   const unavailable = async (patch, input = { id }) =>
-    assert.rejects(
-      readTool(
-        "get_item",
-        input,
-        data({ snapshot: snap, unsupportedCount: 0, item: { ...detail, ...patch } }),
-      ),
-    );
+    assert.rejects(readTool("get_item", input, data(reply({ ...detail, ...patch }))));
   for (const patch of [
     { id: id.slice(0, -1) + "2" },
     { password: entry.name },
     { fields: [{ name: "a", type: "hidden", value: "never" }] },
+    { fields: [{ name: "a", type: "hidden" }] },
+    { fields: [{ name: "a", type: "text", value: "a", hidden: null }] },
+    ...[
+      "never",
+      { value: "never" },
+      { length: 1, characters: ["digits"], value: "never" },
+      { length: 0, characters: ["digits"] },
+      { length: 1, characters: ["never"] },
+      { length: 1, characters: "never" },
+    ].flatMap((facts) => [
+      { fields: [{ name: "a", type: "hidden", hidden: facts }] },
+      { hidden: { password: facts, totp: null } },
+      { passwordHistory: [{ lastUsedDate: "a", field: null, hidden: facts }] },
+    ]),
+    { hidden: { password: null } },
+    { hidden: { password: null, totp: null, code: null } },
+    { uris: [{ uri: "https://example.test/", match: 6 }] },
+    { attachments: [{ fileName: "a", size: 1, url: "never" }] },
     ...[101, 303, 305, 399, 999].map((linkedId) => ({
       fields: [{ name: "a", type: "linked", value: "never", linkedId }],
     })),
@@ -228,12 +262,12 @@ test("MCP accepts only the fixed parts of a card number and never searches them"
   const cardNumber = { first6: "411111", last4: "1111" };
   const card = { cardholderName: null, brand: null, expMonth: null, expYear: null };
   const row = { ...entry, type: 3, username: null, uris: [], cardNumber };
+  const hidden = { number: null, code: null };
   const page = ({ cardNumber: parts, ...item }) => {
-    const reply = pageOf([item]);
-    return data({ ...reply, items: [{ ...reply.items[0], cardNumber: parts }] });
+    const found = pageOf([item]);
+    return data({ ...found, items: [{ ...found.items[0], cardNumber: parts }] });
   };
-  const single = (item) =>
-    data({ snapshot: snap, unsupportedCount: 0, item: { ...detail, ...item, card } });
+  const single = (item) => data(reply({ ...detail, ...item, hidden, card }));
   for (const parts of [cardNumber, { ...cardNumber, first6: null }, null]) {
     const item = { ...row, cardNumber: parts };
     const found = await readTool("search_items", { kind: "card" }, page(item));
@@ -271,7 +305,10 @@ test("Search defaults to a single literal substring and combines terms only with
       ...entry,
       name: "Ｆｕｌｌ Cafe\u0301",
       username: "Ｔｒａｖｅｌ",
-      uris: [...entry.uris, "http://portal.test/login", "ftp://outside.test"],
+      uris: [
+        ...entry.uris,
+        ...["http://portal.test/login", "ftp://outside.test"].map((uri) => ({ uri, match: null })),
+      ],
     },
     { ...entry, id: id.slice(0, -1) + "2", name: "Other", username: null, uris: [] },
   ];
@@ -353,7 +390,7 @@ test("Vault gets the filter as it is, and a stale response cannot satisfy a cont
 
 test("Management must declare bounded, snapshot-wide coverage on every response", async () => {
   const { unsupportedCount: _, ...page } = pageOf([entry]);
-  const row = { snapshot: snap, item: detail };
+  const row = { snapshot: snap, history, item: detail };
   for (const patch of [
     {},
     { unsupportedCount: null },
@@ -392,7 +429,7 @@ test("Management must declare bounded, snapshot-wide coverage on every response"
   }
 });
 
-test("MCP itself removes credential-bearing userinfo and standalone OTP URIs", async () => {
+test("MCP itself withholds credential-bearing userinfo and standalone OTP URIs", async () => {
   const keep = "https://example.test/path?q=abc%2Bdef&x=%40cell#part";
   const sensitive = [
     "\u001f  OtPaUtH://totp/test?secret=omit",
@@ -413,20 +450,25 @@ test("MCP itself removes credential-bearing userinfo and standalone OTP URIs", a
   }));
   const item = {
     ...detail,
-    uris: [...sensitive, keep, "not a URL", "custom:omit@example.test"],
+    uris: [...sensitive, keep, "not a URL", "custom:omit@example.test", null].map((uri) => ({
+      uri,
+      match: 4,
+    })),
     fields,
   };
-  const result = await readTool(
-    "get_item",
-    { id },
-    data({ snapshot: snap, unsupportedCount: 0, item }),
-  );
-  assert.deepEqual(result.item.uris, [
+  const result = await readTool("get_item", { id }, data(reply(item)));
+  const { uris } = result.item;
+  assert.equal(uris.length, item.uris.length);
+  assert.ok(uris.every(({ match }) => match === "regularExpression"));
+  assert.deepEqual(uris.map(({ uri }) => uri).filter(Boolean), [
     "https://example.test/private?a=1#section",
     "ftp://example.test/file",
     keep,
   ]);
-  assert.deepEqual(result.item.fields, fields.slice(-2));
+  assert.deepEqual(result.item.fields.slice(-2), fields.slice(-2));
+  const hidden = { length: null, characters: null };
+  for (const field of result.item.fields.slice(0, -2))
+    assert.deepEqual(field, { type: "text", name: null, hidden });
   assert.ok(!JSON.stringify(result).includes("omit"));
 });
 
@@ -528,6 +570,7 @@ test("An MCP client can list and call the packaged tools through authenticated W
       assert.equal(item.item.id, args.id);
       assert.equal(item.item.totp, null);
       assert.equal(item.item.password, undefined);
+      assert.deepEqual(item.history, { versions: [], more: false, nextBefore: null });
       const code = await read("get_item", { ...args, totp: true });
       assert.ok(/^[0-9]{6}$/u.test(code.item.totp.value));
       const list = await read("list_folders", { snapshot: page.snapshot });

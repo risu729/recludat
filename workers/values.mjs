@@ -24,28 +24,21 @@ export const contents = {
     "licenseNumber",
   ],
 };
-export const slots = {
-  1: [...shared, "username", "password", "totp"],
-  2: shared,
-  3: [...shared, ...contents.card],
-  4: [...shared, ...contents.identity],
-  // The public key and the fingerprint follow from the private key.
-  5: [...shared, "privateKey"],
-  6: [
-    ...shared,
+// The readable properties of the item types that Bitwarden added later.
+export const newer = {
+  sshKey: ["publicKey", "fingerprint"],
+  bankAccount: [
     "bankName",
     "nameOnAccount",
     "accountType",
     "accountNumber",
     "routingNumber",
     "branchNumber",
-    "pin",
     "swiftCode",
     "iban",
     "bankContactPhone",
   ],
-  7: [
-    ...shared,
+  driversLicense: [
     "firstName",
     "middleName",
     "lastName",
@@ -58,8 +51,7 @@ export const slots = {
     "issuingAuthority",
     "licenseClass",
   ],
-  8: [
-    ...shared,
+  passport: [
     "surname",
     "givenName",
     "dateOfBirth",
@@ -75,6 +67,31 @@ export const slots = {
     "expirationDate",
   ],
 };
+export const slots = {
+  1: [...shared, "username", "password", "totp"],
+  2: shared,
+  3: [...shared, ...contents.card],
+  4: [...shared, ...contents.identity],
+  // The public key and the fingerprint follow from the private key.
+  5: [...shared, "privateKey"],
+  6: [...shared, ...newer.bankAccount, "pin"],
+  7: [...shared, ...newer.driversLicense],
+  8: [...shared, ...newer.passport],
+};
+
+// The values among them that no tool returns. An item read describes them
+// under the same names, with their length and kinds of characters only.
+export const secrets = {
+  1: ["password", "totp"],
+  2: [],
+  3: ["number", "code"],
+  4: [],
+  5: ["privateKey"],
+  6: ["pin"],
+  7: [],
+  8: [],
+};
+export const secretNames = [...new Set(Object.values(secrets).flat())];
 export const slotNames = [...new Set(Object.values(slots).flat())];
 
 // Every change that Recludat can make, as its records name them.

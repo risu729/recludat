@@ -450,9 +450,11 @@ impl<'a> Edit<'a> {
         let new = accept(place.kind, old.is_some())?;
         place.value.set(new.as_deref())?;
         self.written.push(place.path);
-        // Never report whether the values were equal. That would let a caller
-        // test guesses against a value that it cannot read.
-        if old == new.filter(|value| !value.is_empty()) {
+        // Never report whether the values were equal, and record an equal one
+        // like any other. An item read shows the dates of the password and of
+        // the history. A difference would let a caller test guesses against a
+        // value that it cannot read.
+        if old.is_none() && new.is_none_or(|value| value.is_empty()) {
             return Ok(());
         }
         let replaced = match (target.field, place.kind) {

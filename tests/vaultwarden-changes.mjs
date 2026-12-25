@@ -50,6 +50,7 @@ export function checkAnnotations(tools) {
   }
 }
 
+const addresses = ({ uris }) => uris.map(({ uri }) => uri);
 const seed = "JBSWY3DPEHPK3PXP";
 
 // Replace values and bring them back. The server must keep the item's own
@@ -76,7 +77,7 @@ async function checkOverwrites({ invoke, ops, change, stored, detail, id }) {
   assert.ok((await detail(id)).hasTotp);
   const add = ["https://accounts.example.test/"];
   await change("edit_item_uris", { id, add }, requests);
-  assert.deepEqual((await detail(id)).uris, ["https://shop.example.test/register", ...add]);
+  assert.deepEqual(addresses(await detail(id)), ["https://shop.example.test/register", ...add]);
 
   const { versions, nextBefore } = await invoke("list_item_history", { id });
   assert.equal(nextBefore, null);
@@ -85,7 +86,9 @@ async function checkOverwrites({ invoke, ops, change, stored, detail, id }) {
     [["uris"], ["password", "username", "custom"], ["totp"]],
   );
   const [password, username, region] = versions[1].written;
-  assert.deepEqual(password, { field: "password", withheld: true });
+  const { hidden, ...entry } = password;
+  assert.deepEqual(entry, { field: "password", withheld: true });
+  assert.equal(hidden.length, 20);
   assert.equal(username.oldValue, "shop@example.test");
   assert.equal(region.oldValue, "Example region");
   const { version } = versions[1];
@@ -94,7 +97,7 @@ async function checkOverwrites({ invoke, ops, change, stored, detail, id }) {
   assert.equal((await detail(id)).username, "shop@example.test");
   assert.equal(stored(id).passwordHistory.length, 2);
   await change("restore_item_uris", { id, version: versions[0].version }, requests);
-  assert.deepEqual((await detail(id)).uris, ["https://shop.example.test/register"]);
+  assert.deepEqual(addresses(await detail(id)), ["https://shop.example.test/register"]);
 
   const sent = ops.length;
   const { changes } = await invoke("list_changes", { id });
@@ -147,7 +150,7 @@ export async function checkChanges({ client, ops, forwarding, call, items }) {
   assert.ok(!record.organizationId && record.type === 1);
   const item = await detail(id);
   assert.ok(item.name === "Example shop" && item.username === "shop@example.test");
-  assert.deepEqual(item.uris, ["https://shop.example.test/register"]);
+  assert.deepEqual(addresses(item), ["https://shop.example.test/register"]);
 
   const folder = await change("create_folder", { name: "Example folder" }, ["POST /folders"]);
   const repeated = await change("create_folder", { name: "Example folder" }, [], "refused");

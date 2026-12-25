@@ -54,11 +54,14 @@ const bindingSchema = v.variant("kind", [
   }),
 ]);
 
-/** Fixed provider/account context. No network, passwords, native crypto, migrations or cache writes. */
+/** Fixed provider/account context. No network, passwords, native crypto, migrations or cache writes.
+ * `newerTypes` also returns SSH keys, bank accounts, driver's licenses and passports. Without it
+ * they stay in `unavailableItems`, as a caller that knows only the first four types expects.
+ */
 export function createBitwardenAccountMapper(
   profileInput: unknown,
   bindingInput: unknown,
-  options: { nowSeconds?: () => number } = {},
+  options: { nowSeconds?: () => number; newerTypes?: boolean } = {},
 ): BitwardenResult<BitwardenAccountMapper> {
   const profile = normalizeBitwardenProfile(profileInput);
   if (!profile.ok) return profile;
@@ -68,7 +71,8 @@ export function createBitwardenAccountMapper(
     !options ||
     typeof options !== "object" ||
     Array.isArray(options) ||
-    Object.keys(options).some((key) => key !== "nowSeconds") ||
+    Object.keys(options).some((key) => !["nowSeconds", "newerTypes"].includes(key)) ||
+    (options.newerTypes !== undefined && typeof options.newerTypes !== "boolean") ||
     (options.nowSeconds !== undefined && typeof options.nowSeconds !== "function")
   )
     return failure("invalid-options");
@@ -78,6 +82,7 @@ export function createBitwardenAccountMapper(
     if (!previous.ok || !same(previous.data, profile.data)) return failure("account-mismatch");
   }
   const expectedEmail = binding.email.toLowerCase();
+  const lastType = options.newerTypes ? 8 : 4;
   const nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   return {
     ok: true,
@@ -243,12 +248,25 @@ export function createBitwardenAccountMapper(
             if (itemIds.has(id)) reject();
             itemIds.add(id);
             // Anything else wrong with one item leaves out only that item (ADR 0006).
+            let newer = false;
+            const leaveOut = (
+              reason: PreparedBitwardenAccount["unavailableItems"][number]["reason"],
+            ) =>
+              unavailableItems.push({
+                itemId: id,
+                // One item of a newer type that cannot be read must not count as a
+                // broken item, which can block the whole account.
+                reason: newer ? "unsupported-cipher-type" : reason,
+              });
             try {
               const type = integer(read(item, "type"));
               if (type > 4) {
                 for (const name of ["organizationId", "folderId"])
                   if (read(item, name) != null) identifier(read(item, name));
-                unavailableItems.push({ itemId: id, reason: "unsupported-cipher-type" });
+                newer = true;
+              }
+              if (type > lastType) {
+                leaveOut("unsupported-cipher-type");
                 continue;
               }
               const cipher = cipherDto(item, type, id);
@@ -256,20 +274,17 @@ export function createBitwardenAccountMapper(
                 cipher.organizationId &&
                 !organizations.has(cipher.organizationId as unknown as string)
               ) {
-                unavailableItems.push({ itemId: id, reason: "unknown-organization" });
+                leaveOut("unknown-organization");
                 continue;
               }
               ciphers.push(cipher);
             } catch (error) {
               if (error instanceof AdmissionFailure && !error.check)
-                unavailableItems.push({
-                  itemId: id,
-                  reason:
-                    error.code === "unsupported-crypto" ? "unsupported-item" : "malformed-item",
-                });
+                leaveOut(
+                  error.code === "unsupported-crypto" ? "unsupported-item" : "malformed-item",
+                );
               // A stored Data copy that is not JSON is one malformed item too.
-              else if (error instanceof SyntaxError)
-                unavailableItems.push({ itemId: id, reason: "malformed-item" });
+              else if (error instanceof SyntaxError) leaveOut("malformed-item");
               else throw error;
             }
           }

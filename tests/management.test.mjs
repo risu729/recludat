@@ -4,11 +4,12 @@ import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { fidoPrivateKey } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { isTotpSeed } from "pateat/packages/bitwarden/src/totp";
 import { openSnapshot } from "../.build/bw_client.js";
+import { createBitwardenAccountMapper } from "../packages/provider/src/account.ts";
 import { openProvider } from "../workers/provider.mjs";
 import { manage } from "../workers/vault/management.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { now, page, prepare, rawFixture, repeatCipher, rp } from "./fixtures.mjs";
-import { openVerified } from "../workers/vault/operations.mjs";
+import { catalogInput, openVerified } from "../workers/vault/operations.mjs";
 import { localValue } from "./local.mjs";
 import { setupSnapshot } from "./managed.mjs";
 import { compare } from "./setup.mjs";
@@ -19,12 +20,18 @@ const detail = (id, snapshot = null, totp = false) => ({ op: "item", id, snapsho
 const unavailable = /^Error: unavailable$/u;
 const clock = () => now;
 
+// The versions of an item have their own tests with the overwrites.
+function reader({ control, account }) {
+  return async (request) => {
+    const reply = await manage(control, openSnapshot, account.connectionId, request, clock);
+    return request.op === "item" ? { ...reply, history: { versions: [], more: false } } : reply;
+  };
+}
+
 async function service(data, enrollment, snapshotId) {
   const fixture = await setupSnapshot(data, enrollment, snapshotId);
   assert.equal(await fixture.stage(), true);
-  const read = (request) =>
-    manage(fixture.control, openSnapshot, fixture.account.connectionId, request, clock);
-  return { ...fixture, read };
+  return { ...fixture, read: reader(fixture) };
 }
 
 // Only encrypt synthetic values with the existing public test fixture.
@@ -95,15 +102,43 @@ test("Management and the MCP reader agree on visible login data and opt-in codes
     const { item } = await readTool("get_item", { id, snapshot }, api, clock);
     assert.equal(item.notes, "Visible note");
     assert.equal(item.totp, null);
-    assert.deepEqual(item.uris, [page, url]);
-    assert.equal(item.fields.length, 3);
+    assert.deepEqual(item.uris.slice(1), [
+      { uri: url, match: "exact" },
+      { uri: null, match: "exact" },
+    ]);
+    assert.equal(item.uris[0].uri, page);
+    const readable = item.fields.filter((f) => "value" in f);
     assert.deepEqual(
-      item.fields.map((f) => f.type),
+      readable.map((f) => f.type),
       ["text", "boolean", "linked"],
     );
-    assert.equal(item.fields[0].value, source.fields[0].value);
-    assert.equal(item.fields[1].value, source.fields[2].value === "true");
-    assert.deepEqual(item.fields[2], {
+    assert.equal(readable[0].value, source.fields[0].value);
+    assert.equal(readable[1].value, source.fields[2].value === "true");
+    // Every other field is named with its length alone.
+    const password = source.login.password.length;
+    const lengths = [
+      source.fields[1].value.length,
+      password,
+      source.login.totp.length,
+      "STEAM://ignored".length,
+      "otpauth://totp/demo?SECRET=redacted".length,
+      password,
+    ];
+    assert.deepEqual(
+      item.fields.filter((f) => !("value" in f)).map((f) => f.hidden.length),
+      lengths,
+    );
+    assert.equal(item.fields.length, readable.length + lengths.length);
+    assert.equal(item.hidden.password.length, password);
+    assert.equal(item.hidden.totp.length, source.login.totp.length);
+    assert.deepEqual(item.attachments, [{ fileName: "Attachment label", size: 16 }]);
+    const [earlier] = item.passwordHistory;
+    assert.equal(earlier.field, null);
+    assert.deepEqual(earlier.hidden, {
+      length: "History sentinel".length,
+      characters: ["lowercase", "uppercase", "space"],
+    });
+    assert.deepEqual(readable[2], {
       type: "linked",
       name: null,
       linkedId: 100,
@@ -121,7 +156,6 @@ test("Management and the MCP reader agree on visible login data and opt-in codes
         source.login.totp,
         source.fields[1].value,
         "History sentinel",
-        "Attachment label",
         "synthetic-attachment",
         "temporary-link",
         "STEAM://",
@@ -210,7 +244,10 @@ test("Only safe links, public card details, identity numbers and secure notes ar
     }
     const [n, c, i] = details;
     assert.equal(n.notes, "Plain note");
-    assert.deepEqual(n.fields, [{ name: null, type: "text", value: "Custom text" }]);
+    assert.deepEqual(n.fields, [
+      { name: null, type: "text", value: "Custom text" },
+      { name: null, type: "linked", linkedId: 100, hidden: null },
+    ]);
     assert.deepEqual(c.card, {
       cardholderName: "Sample Owner",
       expMonth: "02",
@@ -219,20 +256,31 @@ test("Only safe links, public card details, identity numbers and secure notes ar
     });
     assert.deepEqual(c.cardNumber, { first6: "411111", last4: "1234" });
     assert.deepEqual([n.cardNumber, i.cardNumber], [null, null]);
+    const secret = {
+      number: { length: 19, characters: ["digits", "symbols", "space"] },
+      code: { length: 17, characters: ["lowercase", "uppercase", "space"] },
+    };
+    assert.deepEqual(c.hidden, secret);
+    assert.deepEqual([n.hidden, i.hidden], [{}, {}]);
     assert.deepEqual(
-      c.fields.map((f) => f.linkedId),
-      [300, 301, 302, 304],
-    );
-    assert.deepEqual(
-      c.fields.map((f) => f.value),
-      ["Sample Owner", "02", "2032", "Example"],
+      c.fields.map((f) => [f.linkedId, f.value ?? f.hidden]),
+      [
+        [100, null],
+        [300, "Sample Owner"],
+        [301, "02"],
+        [302, "2032"],
+        [303, secret.code],
+        [304, "Example"],
+        [305, secret.number],
+        [412, null],
+      ],
     );
     assert.equal(i.identity.email, "person@example.test");
     assert.equal(i.identity.ssn, "ID-1");
     assert.equal(i.identity.passportNumber, "ID-2");
     assert.equal(i.identity.licenseNumber, "ID-3");
     assert.deepEqual(
-      i.fields.map((f) => f.value),
+      i.fields.flatMap((f) => f.value ?? []),
       ["ID-1", "ID-2", "ID-3", "Dr Test Person"],
     );
     exclude(details, ["Ignored alias", "112233", "4111 ", "Security sentinel"]);
@@ -307,6 +355,57 @@ test("Only public passkey labels reach management", () =>
     exclude(item, [fidoPrivateKey, "keyValue", "credentialId", "userHandle"]);
   }));
 
+test("A hidden value shows its length and kinds of characters and nothing else", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const [cipher] = prepared.ciphers;
+    const cases = [
+      ["1234", 4, ["digits"]],
+      ["aB1!", 4, ["lowercase", "uppercase", "digits", "symbols"]],
+      ["!1Ba", 4, ["lowercase", "uppercase", "digits", "symbols"]],
+      ["暗証 番号", 5, ["space", "other"]],
+      ["😀é\t", 3, ["other"]],
+      ["", null],
+      [null, null],
+    ];
+    const encode = (text) => (text === null ? null : seal(enrollment, text));
+    cipher.fields = cases.map(([value], index) => ({
+      name: encode("Field " + index),
+      type: 1,
+      linkedId: null,
+      value: encode(value),
+    }));
+    // The password itself, and links to it and to values a login cannot have.
+    cipher.login.password = encode("aB1!");
+    for (const linkedId of [101, 303, 400])
+      cipher.fields.push({ name: null, type: 3, linkedId, value: encode("stale") });
+    const old = (text) => ({ password: encode(text), lastUsedDate: cipher.revisionDate });
+    cipher.passwordHistory = ["Field 0: 98765", "Field 9: 98765", "Field 0:98765"].map(old);
+    // An entry of another key cannot be opened.
+    const other = nodeSdk.PureCrypto.make_user_key_aes256_cbc_hmac();
+    const unreadable = nodeSdk.PureCrypto.symmetric_encrypt_string("x", other);
+    cipher.passwordHistory.push({ ...old("x"), password: unreadable });
+    const api = await service(prepared, enrollment);
+    const { item } = await readTool("get_item", { id: cipher.id }, api, clock);
+    const expected = cases.map(([, length, characters]) =>
+      length === null ? null : { length, characters },
+    );
+    assert.deepEqual(
+      item.fields.map((field) => field.hidden),
+      [...expected, expected[1], null, null],
+    );
+    assert.deepEqual(item.hidden.password, expected[1]);
+    assert.deepEqual(
+      item.passwordHistory.map(({ field, hidden }) => [field, hidden.length]),
+      [
+        ["Field 0", 5],
+        [null, 14],
+        [null, 13],
+        [null, null],
+      ],
+    );
+    exclude(item, ["1234", "aB1!", "!1Ba", "暗証", "98765", "stale", "Field 9"]);
+  }));
+
 test("Search reads what get_item shows and ignores every hidden or secret value", () =>
   compare("uri-totp", async ({ prepared, enrollment }) => {
     const original = seal(enrollment, "original");
@@ -349,13 +448,13 @@ test("Search reads what get_item shows and ignores every hidden or secret value"
         },
       ],
       [
-        null,
+        "field",
         (item) => {
           item.fields.push({ name: changed, type: 1, linkedId: null, value: changed });
         },
       ],
       [
-        null,
+        "field",
         (item) => {
           item.fields.push({ name: changed, type: 3, linkedId: 101, value: changed });
         },
@@ -395,12 +494,10 @@ test("Search reads what get_item shows and ignores every hidden or secret value"
         );
       }
       const place = await search({ fields: [{ name: "place", value: marker }] });
-      assert.equal(place.length, where === "field" ? 1 : 0);
-      const named = await search({ fields: [{ name: marker, match: "missing" }] });
-      assert.deepEqual(
-        named.map((row) => row.fields),
-        [[]],
-      );
+      const [first, ...others] = data.ciphers[0].fields;
+      assert.equal(place.length, first.value === changed ? 1 : 0);
+      const missing = await search({ fields: [{ name: marker, match: "missing" }] });
+      assert.equal(missing.length, others.some(({ name }) => name === changed) ? 0 : 1);
     }
   }));
 
@@ -415,7 +512,7 @@ test("One unusual item does not stop a search of the others", () =>
       value,
       linkedId,
     });
-    odd.fields = [field(2, encode("neither"))];
+    odd.fields = [field(2, encode("neither")), field(2, encode("true"), 100)];
     links.login.username = encode("x".repeat(20_000));
     links.fields = [100, 100].map((linkedId) => field(3, null, linkedId));
     plain.fields = [field(0, encode("Kyoto"))];
@@ -424,9 +521,17 @@ test("One unusual item does not stop a search of the others", () =>
     const { items } = await readTool("search_items", { fields }, api, clock);
     assert.deepEqual(
       items.map((row) => row.fields.map(({ value }) => value?.length ?? value)),
-      [[null], [300, null], [5]],
+      [[null, true], [300, null], [5]],
     );
-    await assert.rejects(api.read(detail(odd.id)), unavailable);
+    // Neither does it stop the read of the item itself.
+    const { item } = await readTool("get_item", { id: odd.id }, api, clock);
+    assert.deepEqual(
+      item.fields.map(({ type, value }) => [type, value]),
+      [
+        ["boolean", null],
+        ["boolean", true],
+      ],
+    );
   }));
 
 test("One call searches the whole vault, and a continuation needs the same snapshot", () =>
@@ -604,6 +709,11 @@ test("Inactive and protected logins withhold codes; a code cannot outlive final 
       assert.equal(item.totp, null);
       assert.equal(item.hasTotp, false);
     }
+    // An organization can hide the values from this user as well.
+    const { item: protectedItem } = await readTool("get_item", { id: restricted.id }, api, clock);
+    const unknown = { length: null, characters: null };
+    assert.deepEqual(protectedItem.hidden, { password: unknown, totp: unknown });
+    assert.deepEqual(protectedItem.fields.find(({ type }) => type === "hidden").hidden, unknown);
     const request = detail(active.id, null, true);
     const valid = await api.read(request);
     let instant = now;
@@ -714,8 +824,7 @@ async function managementOnly(prepared, enrollment) {
     provider.close();
   }
   assert.equal(await control.commit(account.connectionId, stamp, record.digest, ciphertext), true);
-  const read = (request) => manage(control, openSnapshot, account.connectionId, request, clock);
-  return { ...fixture, read };
+  return { ...fixture, read: reader(fixture) };
 }
 
 test("Mixed and unsupported-only envelopes visibly report every omitted type, including on the last page", () =>
@@ -802,6 +911,123 @@ test("Mixed and unsupported-only envelopes visibly report every omitted type, in
     assert.deepEqual(empty.items, []);
     assert.equal(empty.nextOffset, null);
     assert.equal(empty.complete, false);
+  }));
+
+// Items of the four newer types, as the provider returns them.
+function newerItems(enrollment) {
+  const sealed = (values) =>
+    Object.fromEntries(
+      Object.entries(values).map(([name, text]) => [name, seal(enrollment, text)]),
+    );
+  const contents = [
+    ["sshKey", { privateKey: "Sentinel-1", publicKey: "ssh-rsa A", keyFingerprint: "SHA256:B" }],
+    ["bankAccount", { bankName: "Kyoto Bank", accountNumber: "1234567", pin: "9753", iban: "" }],
+    ["driversLicense", { licenseNumber: "L-42", dateOfBirth: "1990-02-28" }],
+    ["passport", { givenName: "Example", passportNumber: "TK0", expirationDate: "2030-01-31" }],
+  ];
+  return contents.map(([kind, values], index) => ({
+    ...rawFixture("v1").sync.ciphers[0],
+    id: "a0000000-0000-4000-8000-00000000000" + (index + 5),
+    type: index + 5,
+    name: seal(enrollment, kind),
+    login: null,
+    fields: [],
+    data: null,
+    [kind]: sealed(values),
+  }));
+}
+const newerTypes = (raw) => prepare(raw, createBitwardenAccountMapper, { newerTypes: true });
+
+test("SSH keys, bank accounts, licenses and passports are read like the other types", () =>
+  compare("v1", async ({ enrollment }) => {
+    const raw = rawFixture("v1");
+    const items = newerItems(enrollment);
+    raw.sync.ciphers.push(...items);
+    const prepared = newerTypes(raw);
+    assert.deepEqual(prepared.unavailableItems, []);
+    const api = await managementOnly(prepared, enrollment);
+    const all = await readTool("search_items", {}, api);
+    assert.equal(all.complete, true);
+    assert.deepEqual(
+      all.items.slice(1).map(({ kind }) => kind),
+      ["sshKey", "bankAccount", "driversLicense", "passport"],
+    );
+    const get = async (index) =>
+      (await readTool("get_item", { id: items[index].id }, api, clock)).item;
+    const [ssh, bank, license, passport] = [await get(0), await get(1), await get(2), await get(3)];
+    assert.deepEqual(ssh.sshKey, { publicKey: "ssh-rsa A", fingerprint: "SHA256:B" });
+    assert.deepEqual(ssh.hidden, {
+      privateKey: { length: 10, characters: ["lowercase", "uppercase", "digits", "symbols"] },
+    });
+    assert.equal(bank.bankAccount.bankName, "Kyoto Bank");
+    assert.equal(bank.bankAccount.accountNumber, "1234567");
+    assert.equal(bank.bankAccount.iban, null);
+    assert.deepEqual(bank.hidden, { pin: { length: 4, characters: ["digits"] } });
+    assert.equal(license.driversLicense.dateOfBirth, "1990-02-28");
+    assert.equal(passport.passport.expirationDate, "2030-01-31");
+    assert.deepEqual([license.hidden, passport.hidden], [{}, {}]);
+    for (const item of [ssh, bank, license, passport]) {
+      assert.deepEqual(item.unreadable, []);
+      const own = ["card", "identity", "sshKey", "bankAccount", "driversLicense", "passport"];
+      assert.deepEqual(
+        own.filter((kind) => item[kind] !== null),
+        [item.kind],
+      );
+    }
+    const search = async (query) => (await readTool("search_items", { query }, api)).items;
+    const [hit] = await search("kyoto");
+    assert.equal(hit.id, items[1].id);
+    assert.deepEqual(hit.matches, [{ in: "bankAccount", name: "bankName", value: "Kyoto Bank" }]);
+    assert.equal((await readTool("search_items", { kind: "passport" }, api)).items.length, 1);
+    // A secret takes no part in a search.
+    for (const secret of ["9753", "Sentinel-1"]) assert.deepEqual(await search(secret), []);
+    exclude([all, ssh, bank], ["9753", "Sentinel-1"]);
+
+    // The provider also repeats the content in one text.
+    for (const item of raw.sync.ciphers.slice(1)) {
+      const kind = ["sshKey", "bankAccount", "driversLicense", "passport"][item.type - 5];
+      item.data = JSON.stringify({ name: item.name, ...item[kind] });
+    }
+    assert.deepEqual(newerTypes(raw), prepared);
+    for (const item of raw.sync.ciphers.slice(1))
+      for (const kind of ["sshKey", "bankAccount", "driversLicense", "passport"]) item[kind] = null;
+    assert.deepEqual(newerTypes(raw), prepared);
+  }));
+
+test("A value of a newer type that cannot be opened is reported, and Pateat never sees the type", () =>
+  compare("v1", async ({ enrollment }) => {
+    const raw = rawFixture("v1");
+    const items = newerItems(enrollment);
+    const [, bank, license, passport] = items;
+    const broken = (text) => text.replace(/^2\..{2}/u, "2.DF");
+    bank.bankAccount.bankName = broken(bank.bankAccount.bankName);
+    bank.bankAccount.pin = broken(bank.bankAccount.pin);
+    license.driversLicense.issueDate = seal(enrollment, "28 February 2020");
+    // One item that cannot be admitted leaves the others readable.
+    passport.passport.surname = "not encrypted";
+    raw.sync.ciphers.push(...items);
+    const prepared = newerTypes(raw);
+    assert.deepEqual(prepared.unavailableItems, [
+      { itemId: passport.id, reason: "unsupported-cipher-type" },
+    ]);
+    const api = await managementOnly(prepared, enrollment);
+    const get = async ({ id }) => (await readTool("get_item", { id }, api, clock)).item;
+    const account = await get(bank);
+    assert.deepEqual(account.unreadable, ["bankName"]);
+    assert.equal(account.bankAccount.bankName, null);
+    assert.equal(account.bankAccount.accountNumber, "1234567");
+    assert.deepEqual(account.hidden.pin, { length: null, characters: null });
+    assert.deepEqual((await get(license)).unreadable, ["issueDate"]);
+    assert.equal((await readTool("search_items", {}, api)).unsupportedCount, 1);
+
+    raw.sync.ciphers.pop();
+    const whole = newerTypes(raw);
+    const { items: shown } = await openProvider(openSnapshot, whole, enrollment);
+    const catalog = catalogInput({ items: shown }, whole);
+    assert.deepEqual(
+      [catalog.items, catalog.ciphers].map((rows) => rows.map(({ type }) => type)),
+      [[1], [1]],
+    );
   }));
 
 test("Unsupported type markers do not excuse malformed or over-limit snapshots", () =>
