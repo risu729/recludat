@@ -166,8 +166,8 @@ running attempt, tab, documents, page and top-level destination before release.
 [Private registered reads](../workers/vault/managed.mjs) use the same
 protected account and freshness checks as management. A
 [host module](../workers/vault/host.mjs) turns them into the calls below. No
-entrypoint of Vault exposes it, because no Worker uses it yet. An entrypoint for
-the browser host comes back together with its first caller. The `Pateat`
+entrypoint of Vault exposes it, because no Worker uses it yet. One will be added
+together with its first caller. The `Pateat`
 entrypoint requires the isolated comparison authority and answers nothing in
 production. Neither MCP may supply a session or obtain a catalog.
 
