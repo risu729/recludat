@@ -306,3 +306,17 @@ test("A revoked or replaced enrollment ends the launch", (t) =>
     );
     assert.equal(await host.session(), null);
   }));
+
+test("A launch on the owner's own server learns its origin, and none starts without an enrollment", async () => {
+  const id = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const environment = { kind: "self-hosted", baseUrl: "https://vault.example.test" };
+  const enrollment = { metadata: { userId }, profile: { environment } };
+  const sessionOf = (record) => createHost({ store: { load: async () => record } }).session();
+  assert.deepEqual(await sessionOf({ id, phase: "active", value: { enrollment } }), {
+    userId,
+    keyGeneration: id,
+    server: "https://vault.example.test",
+  });
+  assert.equal(await sessionOf({ id, phase: "empty", value: null }), null);
+});

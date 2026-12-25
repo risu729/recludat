@@ -84,11 +84,12 @@ The same day the owner page gained a Vaultwarden server. The
 a V2 account to the isolated 1.38.0 container through the three packaged
 Workers. Chromium submits the owner page over loopback HTTPS. Sync passes on
 sign-in and every read, Vault decrypts, and MCP finds the item and returns its
-current code. The browser host's binding returns the server's origin and a
-catalog. An edit on the server retires the old snapshot. MCP then adds a field,
-creates a login and moves it to the trash on both accounts. Access is simulated,
-the container has no second factor, and no request left the machine. It shows
-nothing about reaching a real server from Cloudflare's network.
+current code. Until the browser host's entrypoint was removed on December 25,
+the test also read the server's origin and a catalog through it. An edit on the
+server retires the old snapshot. MCP then adds a field, creates a login and
+moves it to the trash on both accounts. Access is simulated, the container has
+no second factor, and no request left the machine. It shows nothing about
+reaching a real server from Cloudflare's network.
 
 ## December 21 JST · npm migration
 

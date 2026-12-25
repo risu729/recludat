@@ -164,14 +164,14 @@ missing data and no match. Handles stay in the trusted extension. Recheck the
 running attempt, tab, documents, page and top-level destination before release.
 
 [Private registered reads](../workers/vault/managed.mjs) use the same
-protected account and freshness checks as management. The
-[PateatHost entrypoint](../workers/vault/host.mjs) serves them to one consumer,
-the browser host, whose binding must carry the properties `lustret` and
-`pateat-v1`. No Worker has that binding yet. The `Pateat` entrypoint requires
-the isolated comparison authority and answers nothing in production. Neither MCP
-may supply a session or obtain a catalog.
+protected account and freshness checks as management. A
+[host module](../workers/vault/host.mjs) turns them into the calls below. No
+entrypoint of Vault exposes it, because no Worker uses it yet. One will be added
+together with its first caller. The `Pateat`
+entrypoint requires the isolated comparison authority and answers nothing in
+production. Neither MCP may supply a session or obtain a catalog.
 
-The host authenticates the launch before it calls Vault:
+The host will authenticate the launch before it calls Vault:
 
 1. At launch, `session()` returns the enrolled user, the enrollment generation
    and either the cloud `region` or the origin of the Vaultwarden `server`. The
