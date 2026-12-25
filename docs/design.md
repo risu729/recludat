@@ -314,7 +314,7 @@ personal items only.
 | Create a login with a generated password | `POST /ciphers` | The folder does not exist |
 | Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible value is one that reads would hide, such as an authenticator seed, or the update would lose data |
 | Create a secure note | `POST /ciphers` | The folder does not exist |
-| Create a card, an identity, an SSH key, a bank account, a driver's license or a passport | `POST /ciphers` | The folder does not exist, a date has a form that Bitwarden's apps cannot show, the SDK cannot read the SSH key, or the server does not show items of the type yet |
+| Create a card, an identity, an SSH key, a bank account, a driver's license or a passport | `POST /ciphers` | The folder does not exist, a date, PIN or account type has a form that Bitwarden's apps cannot show or edit, the SDK cannot read the SSH key, or the server has not turned the type on |
 | Create a folder | `POST /folders` | The exact name exists |
 | Rename a folder | `PUT /folders/{id}` with the name | The folder does not exist, or another folder has the exact name |
 | Delete an empty folder | `DELETE /folders/{id}` | The folder does not exist, any item is in it, or another folder is nested below it by name |
@@ -515,7 +515,9 @@ Portal, and asked for the others on the same day.
   No client could then show or delete the item. Sync therefore reads the
   server's configuration right before the request and refuses with
   `type-not-offered` unless the flag `pm-32009-new-item-types` is on. On
-  December 25, 2026 it was off on `bitwarden.com`.
+  December 25, 2026 it was off on `bitwarden.com`. Vaultwarden 1.38.0 would show
+  the items, but reports the flag only if its administrator sets it. The
+  official clients use the same flag to offer the types.
 - **Hidden field.** The same decision lets `add_field` append a hidden field. No
   tool returns its value. As with every new field, its name must be unused.
 

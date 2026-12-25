@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { contents, slotNames } from "../values.mjs";
+import { accountTypes, contents, slotNames } from "../values.mjs";
 import { check } from "../wire.mjs";
 import { visibleField } from "../visible.mjs";
 
@@ -62,6 +62,7 @@ function properties([kind, names]) {
   return [kind, v.optional(v.pipe(v.strictObject(Object.fromEntries(entries)), v.check(filled)))];
 }
 const kinds = Object.keys(contents);
+const forms = `Dates have the form YYYY-MM-DD. A bank account's pin has only digits, and its accountType is one of ${accountTypes.join(", ")}.`;
 
 // Each operation is a separate tool, so that a client can ask about or
 // disable each of them on its own. URIs decide where a login is offered, so
@@ -111,8 +112,7 @@ export const changes = {
   },
   create_item: {
     op: "create-item",
-    description:
-      "Save a new personal card, identity, SSH key, bank account, driver's license or passport. Pass exactly one of the properties card, identity, sshKey, bankAccount, driversLicense and passport, with the values that the user gave. Dates have the form YYYY-MM-DD. An empty sshKey generates a new Ed25519 key, whose private key is never returned. Pass privateKey only to save an existing key, without a passphrase. The accountType of a bank account is checking, savings, certificateOfDeposit, lineOfCredit, investmentBrokerage, moneyMarket or other, and its pin has only digits. Bank accounts, driver's licenses and passports are refused as type-not-offered while the user's Bitwarden server does not show items of these types. For a card, expMonth is 1 to 12 without a leading zero, expYear has four digits, and Bitwarden's apps know the brands Visa, Mastercard, Amex, Discover, Diners Club, JCB, Maestro, UnionPay, RuPay and Other. For an identity, the apps offer the titles Mr, Mrs, Ms, Mx and Dr in English and show another one as empty when editing. No tool returns a full card number, a security code, a bank account's pin or a private key, but get_item shows every other property, such as an identity's ssn or an account number. Search for an existing item first. Use create_login and create_note for the other kinds, and add_field for custom fields.",
+    description: `Save a new personal card, identity, SSH key, bank account, driver's license or passport. Pass exactly one of the properties card, identity, sshKey, bankAccount, driversLicense and passport, with the values that the user gave. ${forms} An empty sshKey generates a new Ed25519 key, whose private key is never returned. Pass privateKey only to save an existing key, without a passphrase. Bank accounts, driver's licenses and passports are refused as type-not-offered until the user's Bitwarden server has turned these types on. For a card, expMonth is 1 to 12 without a leading zero, expYear has four digits, and Bitwarden's apps know the brands Visa, Mastercard, Amex, Discover, Diners Club, JCB, Maestro, UnionPay, RuPay and Other. For an identity, the apps offer the titles Mr, Mrs, Ms, Mx and Dr in English and show another one as empty when editing. No tool returns a full card number, a security code, a bank account's pin or a private key, but get_item shows every other property, such as an identity's ssn or an account number. Search for an existing item first. Use create_login and create_note for the other kinds, and add_field for custom fields.`,
     schema: v.pipe(
       v.strictObject({
         name: text(200),
@@ -224,8 +224,7 @@ export const changes = {
   },
   set_item_values: {
     op: "set-values",
-    description:
-      "Set values of one personal item. Fields are name and notes, a login's username, password and totp (the authenticator key as an otpauth URI or Base32), an SSH key's privateKey without a passphrase (its public key and fingerprint follow from it, and it cannot be cleared), the properties of a card, identity, bank account, driver's license or passport with dates as YYYY-MM-DD, and custom with the exact name of an existing custom field, visible or hidden. Give each a value, null to clear it, or for password generate, which creates a new one that is never returned. Filling an empty field needs nothing else. If any field already has a value, the call is refused as not-empty and nothing changes. Set overwrite to true only if the user wants to replace it. The whole earlier item is kept for one year and can be restored, and Bitwarden's own history keeps the last five replaced passwords or hidden values. Writing the same value again counts as well. Field types and custom field names cannot change.",
+    description: `Set values of one personal item. Fields are name and notes, a login's username, password and totp (the authenticator key as an otpauth URI or Base32), an SSH key's privateKey without a passphrase (its public key and fingerprint follow from it, and it cannot be cleared), the properties of a card, identity, bank account, driver's license or passport, and custom with the exact name of an existing custom field, visible or hidden. ${forms} Give each a value, null to clear it, or for password generate, which creates a new one that is never returned. Filling an empty field needs nothing else. If any field already has a value, the call is refused as not-empty and nothing changes. Set overwrite to true only if the user wants to replace it. The whole earlier item is kept for one year and can be restored, and Bitwarden's own history keeps the last five replaced passwords or hidden values. Writing the same value again counts as well. Field types and custom field names cannot change.`,
     schema: v.strictObject({
       id: uuid,
       values: v.pipe(

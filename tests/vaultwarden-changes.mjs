@@ -223,7 +223,7 @@ export async function checkChanges({ client, ops, forwarding, call, items }) {
   assert.ok(Object.values(stored(key).sshKey).every((value) => value.startsWith("2.")));
   assert.match((await detail(key)).sshKey.publicKey, /^ssh-ed25519 /u);
   made.push(key);
-  // This server does not offer the newer types.
+  // This server has not turned the newer types on.
   const account = { name: "Example account", bankAccount: { bankName: "Example" } };
   const unoffered = await change("create_item", account, ["GET /config"], "refused");
   assert.equal(unoffered.reason, "type-not-offered");

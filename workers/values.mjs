@@ -73,6 +73,16 @@ export const contents = {
   driversLicense: newer.driversLicense,
   passport: newer.passport,
 };
+// The account types that the official form offers.
+export const accountTypes = [
+  "checking",
+  "savings",
+  "certificateOfDeposit",
+  "lineOfCredit",
+  "investmentBrokerage",
+  "moneyMarket",
+  "other",
+];
 export const slots = {
   1: [...shared, "username", "password", "totp"],
   2: shared,

@@ -297,6 +297,9 @@ for (const [name, format] of Object.entries(formats))
         const content = present(item[group]);
         if (type !== 5) assert.deepEqual(content, expected);
         else {
+          const names = ["keyFingerprint", "privateKey", "publicKey"];
+          const sent = upstream.requests.at(-1).body;
+          if (name === "v1") assert.deepEqual(Object.keys(sent.sshKey).toSorted(), names);
           const { privateKey, ...rest } = content;
           assert.match(privateKey, openSsh);
           const { publicKey, fingerprint } = nodeSdk.import_ssh_key(privateKey);
@@ -321,14 +324,30 @@ for (const [name, format] of Object.entries(formats))
       for (const content of [{ sshKey: { publicKey: own.publicKey } }, { bankAccount: {} }])
         await assert.rejects(create(content));
       // The hosted provider would save these and then never show them.
-      for (const features of [null, {}, { "pm-32009-new-item-types": false }]) {
-        upstream.features = features;
+      const { config } = upstream;
+      const passport = { passport: contentOf(8, 20) };
+      for (const featureStates of [null, {}, { "pm-32009-new-item-types": false }]) {
+        upstream.config = () => Response.json({ featureStates });
         for (const type of [6, 7, 8]) {
           const { status, reason } = await create({ [groups[type]]: contentOf(type, 20) });
           assert.deepEqual([status, reason], ["refused", "type-not-offered"]);
         }
       }
+      upstream.config = () => new Response(null, { status: 500 });
+      assert.equal((await create(passport)).reason, "not-sent");
       assert.equal(upstream.requests.length, count);
+      // The refusals leave nothing behind that stops a later call.
+      assert.equal((await create({ sshKey: {} })).status, "done");
+      upstream.config = config;
+      assert.equal((await create(passport)).status, "done");
+      const { id } = raw.ciphers.find(({ type }) => type === 6);
+      const later = async (field, value) => {
+        const args = { id, values: [{ field, value }], overwrite: true };
+        return changeTool("set_item_values", { ...args, snapshot: await snapshot() }, target);
+      };
+      assert.equal((await later("pin", "12-AB")).reason, "unsupported-value");
+      assert.equal((await later("accountType", "Checking")).reason, "unsupported-value");
+      assert.equal((await later("accountType", "other")).status, "done");
     }));
 
 for (const [name, format] of Object.entries(formats))

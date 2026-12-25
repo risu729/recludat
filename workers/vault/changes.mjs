@@ -4,7 +4,7 @@
 import { contentOf, digestOf, foldersOf, patch, sshKeyOf, updateOf } from "../cipher.mjs";
 import { encryptChange } from "../provider.mjs";
 import { connectionId, generation } from "../ticket.mjs";
-import { contents, slotNames } from "../values.mjs";
+import { accountTypes, contents, slotNames } from "../values.mjs";
 import { check, exact, fingerprint, stampOf } from "../wire.mjs";
 import { freshAccount, renewSnapshot } from "./account.mjs";
 import { snapshotOf } from "./management.mjs";
@@ -321,16 +321,6 @@ function isDate(value) {
     return false;
   }
 }
-
-const accountTypes = [
-  "checking",
-  "savings",
-  "certificateOfDeposit",
-  "lineOfCredit",
-  "investmentBrokerage",
-  "moneyMarket",
-  "other",
-];
 
 function acceptable({ field, value }) {
   if (value === null) return field !== "name";
