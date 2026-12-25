@@ -25,7 +25,7 @@ const [worker, other] = ["1", "2"].map((digit) => "0".repeat(31) + digit);
 const released = (...ids) => text("kogane", ids.join(","));
 const regex = { uri: "bank", match: 4 };
 
-const withPassword = (id) => id + "+password";
+const withPassword = (id) => id + "+username+password";
 const [username, password] = ["user", "secret"];
 const builtin = { username, password };
 function item(patch = {}) {
@@ -99,8 +99,8 @@ test("A Worker gets every login for its page that is released to it, and no othe
   const both = ok(login({ username: "a" }), login({ username: "b" }));
   assert.deepEqual(await ask([a, ...others, b]), both);
   for (const mark of [
-    [other, withPassword(worker)],
-    [withPassword(other), " " + worker + " + password\n"],
+    [other + "+totp", withPassword(worker)],
+    [withPassword(other), " " + worker + " + username+ password\n"],
   ])
     assert.deepEqual(await ask([item({ fields: [released(...mark)] })]), ok(login()));
 });
@@ -112,7 +112,9 @@ test("A wrong mark stops the answer", async () => {
     [text("kogane", null)],
     [released(worker.slice(1))],
     [released(worker + "0")],
-    [released(worker, "")],
+    [released(worker)],
+    [released(other, withPassword(worker))],
+    [released(withPassword(worker), "")],
     [released(worker.slice(0, 16) + " " + worker.slice(16))],
     [released("A".repeat(32))],
     [released("worker:" + worker)],
@@ -122,10 +124,10 @@ test("A wrong mark stops the answer", async () => {
     [released(worker + "++password")],
     [released(worker + "+password+password")],
     [released(worker + "+kogane")],
-    [released(worker, worker + "+password")],
-    [released(worker), released(worker)],
-    [hidden("kogane", worker)],
-    [{ ...released(worker), code: true }],
+    [released(worker + "+totp", withPassword(worker))],
+    [released(withPassword(worker)), released(withPassword(worker))],
+    [hidden("kogane", withPassword(worker))],
+    [{ ...released(withPassword(worker)), code: true }],
     [{ name: "kogane", value: null, type: 3 }],
   ]) {
     const wrong = { fields: mark };
@@ -141,7 +143,10 @@ test("Vault runs no pattern and guesses no setting", async () => {
   assert.deepEqual(await ask([own(possible)]), unsupported);
   assert.deepEqual(await ask([own(), own(possible)]), unsupported);
   assert.deepEqual(await ask([own(), item(possible)]), ok(login()));
-  assert.deepEqual(await ask([item({ ...possible, fields: [released(other)] })]), none);
+  assert.deepEqual(
+    await ask([item({ ...possible, fields: [released(withPassword(other))] })]),
+    none,
+  );
   // Another URI of the same item decides.
   const sure = own({ uris: [regex, { uri: "https://example.test", match: null }] });
   assert.deepEqual(await ask([sure]), ok(login()));
@@ -177,25 +182,27 @@ test("The item alone says what comes along, and it must be there", async () => {
   const get = (names = [], patch = {}) =>
     ask([item({ fields: [released([worker, ...names].join("+")), ...fields], ...patch })]);
   const totp = { value: "123456", validUntilMs: 30_000 };
-  assert.deepEqual(await get(), ok({ username, fields: {} }));
-  assert.deepEqual(await get(["passkey"]), ok({ username, fields: {} }));
-  assert.deepEqual(await get([], { username: null }), ok({ username: null, fields: {} }));
+  assert.deepEqual(await get(["username"]), ok({ username, fields: {} }));
   // The name of a part never means a field.
-  assert.deepEqual(await get(["password"]), ok(login()));
-  assert.deepEqual(await get(["totp"], { totp: "123456" }), ok({ username, totp, fields: {} }));
+  assert.deepEqual(await get(["password"]), ok({ password, fields: {} }));
+  assert.deepEqual(await get(["totp"], { totp: "123456" }), ok({ totp, fields: {} }));
+  assert.deepEqual(await get(["branch"]), ok({ fields: { branch: "001" } }));
+  // Only a signature uses a passkey.
+  assert.deepEqual(await get(["passkey"]), none);
+  assert.deepEqual(await get(["passkey", "username"]), ok({ username, fields: {} }));
+  const signer = item({ fields: [released(worker + "+passkey")] });
+  assert.deepEqual(await ask([signer, own()]), ok(login()));
   assert.deepEqual(
-    await get(["pin", "password", "two words", "branch", "totp"], { totp: "123456" }),
+    await get(["pin", "password", "two words", "username", "branch", "totp"], { totp: "123456" }),
     ok(login({ totp, fields: { pin: "1234", "two words": "a b", branch: "001" } })),
   );
   const odd = await get(["__proto__"]);
   assert.deepEqual(Object.entries(odd.logins[0].fields), [["__proto__", "own"]]);
   for (const name of ["empty", "unset", "Branch", "totp"])
     assert.deepEqual(await get(["pin", name]), { status: "missing", field: name });
-  for (const password of [null, ""])
-    assert.deepEqual(await get(["password"], { password }), {
-      status: "missing",
-      field: "password",
-    });
+  for (const field of ["username", "password"])
+    for (const value of [null, ""])
+      assert.deepEqual(await get([field], { [field]: value }), { status: "missing", field });
   for (const name of ["twice", "flag", "linked", "seed", "otherseed"])
     assert.deepEqual(await get(["pin", name]), unsupported);
   assert.deepEqual(await get(["totp"], { totp: "broken" }), unsupported);
@@ -247,7 +254,7 @@ test("Vault signs with the one released passkey that fits, and with no other", a
   // A password, another Worker or another page releases no passkey.
   for (const items of [
     [],
-    [held(worker, one)],
+    [held(worker + "+username", one)],
     [held(withPassword(worker), one)],
     [held(other + "+passkey", one)],
     [{ ...held(mine, one), uris: [{ uri: "https://other.test", match: null }] }],
@@ -415,8 +422,8 @@ test("A released passkey signs from one confirmed read of the account", (t) =>
     assert.equal(status, "ok");
     checkAssertion(assertion, assertion);
     assert.deepEqual(await read(sign, request, other), none);
-    // The passkey releases no password.
-    assert.deepEqual(await read(collect, { url: page }), ok({ username, fields: {} }));
+    // The passkey releases no login.
+    assert.deepEqual(await read(collect, { url: page }), none);
     const confirm = async () => false;
     await assert.rejects(read(sign, request, worker, { confirm }), { message: "unavailable" });
   }));

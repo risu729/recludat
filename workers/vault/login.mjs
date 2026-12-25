@@ -16,11 +16,11 @@ import { openVerified } from "./operations.mjs";
 const fieldType = { text: 0, hidden: 1 };
 
 // The owner releases an item with a text field of this name, for example
-// "<Worker ID>+password+PIN". The Worker always gets the username, and what
-// follows the ID: one of the parts below, or the field with that name. A comma
-// separates several Workers.
+// "<Worker ID>+username+password+PIN". The Worker gets only what follows its
+// ID: one of the parts below, or the field with that name. A comma separates
+// several Workers.
 export const mark = "kogane";
-const parts = ["password", "totp", "passkey"];
+const parts = ["username", "password", "totp", "passkey"];
 const workerId = /^[0-9a-f]{32}$/u;
 
 /** What the caller asks for, or undefined if it is not a valid request. */
@@ -101,7 +101,7 @@ function parse(value) {
   const released = new Map();
   for (const entry of value.split(",")) {
     const [id, ...names] = entry.split("+").map((part) => part.trim());
-    if (!workerId.test(id) || released.has(id)) return undefined;
+    if (!workerId.test(id) || released.has(id) || names.length === 0) return undefined;
     if (names.includes("") || names.includes(mark) || new Set(names).size !== names.length)
       return undefined;
     released.set(id, names);
@@ -146,13 +146,14 @@ async function currentCode(provider, item, now) {
   }
 }
 
-// Whatever the owner released must be there. Only the username may be absent.
+// Whatever the owner released must be there.
 async function values(provider, { item, names }, now) {
   const text = async (slot) => (await readField(provider, item.id, slot, false, 0)).value;
-  const login = { username: item.username ? await text("login.username") : null };
-  for (const part of ["password", "totp"])
+  const login = {};
+  for (const part of ["username", "password", "totp"])
     if (names.includes(part) && !item[part]) stop("missing", { field: part });
-  if (names.includes("password")) login.password = await text("login.password");
+  for (const part of ["username", "password"])
+    if (names.includes(part)) login[part] = await text("login." + part);
   if (names.includes("totp")) login.totp = await currentCode(provider, item, now);
   const fields = {};
   for (const field of names.filter((name) => !parts.includes(name))) {
@@ -174,11 +175,16 @@ const answering = (work) => async (provider, request, worker, binding) => {
   }
 };
 
-/** Every login that is released to the Worker for its page. */
+/**
+ * What is released to the Worker for its page, for every item that releases
+ * more than a passkey.
+ */
 export const collect = answering(async (provider, _request, chosen) => {
+  const released = chosen.filter(({ names }) => names.some((name) => name !== "passkey"));
+  if (released.length === 0) stop("none");
   const now = Date.now();
   const logins = [];
-  for (const entry of chosen) logins.push(await values(provider, entry, now));
+  for (const entry of released) logins.push(await values(provider, entry, now));
   return { logins };
 });
 

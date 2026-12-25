@@ -282,20 +282,23 @@ and passkeys, and that each item alone says which Worker gets what.
 
 The owner releases an item with a text field called `kogane`:
 
-| Value | What the Worker gets |
+| Part after the ID | What the Worker gets |
 | --- | --- |
-| `<Worker ID>` | The username only |
-| `<Worker ID>+password` | Also the password |
-| `<Worker ID>+totp` | Also the current one-time code, never its seed |
-| `<Worker ID>+passkey` | Also signatures of the saved passkey, never its key |
-| `<Worker ID>+password+PIN` | Also the password and the text or hidden field called `PIN` |
-| `<Worker ID>+password,<other ID>+passkey` | Each Worker gets only its own part |
+| `+username` | The username |
+| `+password` | The password |
+| `+totp` | The current one-time code, never its seed |
+| `+passkey` | Signatures of the saved passkey, never its key |
+| `+PIN` | The text or hidden field called `PIN` |
 
-Nothing else leaves the item. `+passkey` in particular gives no password. A
-field called `password`, `totp`, `passkey` or `kogane` cannot be released, nor
-one with `+`, `,` or a space at either end in its name. If the owner has several
-accounts at one service, each of their items carries the ID. A Worker that is
-deleted and created again has a new ID.
+`<Worker ID>+username+password` releases a usual login, and
+`<Worker ID>+passkey` is enough to sign in with a passkey alone. A comma
+separates several Workers, and each gets only its own part.
+
+Nothing else leaves the item, and an ID with nothing after it is a mistake. A
+field called `username`, `password`, `totp`, `passkey` or `kogane` cannot be
+released, nor one with `+`, `,` or a space at either end in its name. If the
+owner has several accounts at one service, each of their items carries the ID. A
+Worker that is deleted and created again has a new ID.
 
 The token names the [calling Worker](../workers/caller.mjs). Two places outside
 that Worker must allow it: the setting `KOGANE_WORKER_IDS` lists the Workers
@@ -310,12 +313,13 @@ an item that is not released to it.
 of the personal vault and leaves out archived and deleted ones. The answer is a
 plain value. It names no other item and no other Worker.
 
-- `login(token)` gives `logins`, one for every released item that matches the
-  page. Each has `username`, which can be `null`, and `fields`, an object of the
-  released fields. `password` and `totp` are there only if released. `totp` has
+- `login(token)` gives `logins`, one for every item that matches the page and
+  releases more than a passkey. Each has `username`, `password` and `totp` only
+  if released, and always `fields`, an object of the released fields. `totp` has
   the code as `value` and its end as `validUntilMs`. It can be over when the
   answer arrives, so the Worker checks that and asks again. The Worker signs in
-  to each account and tells them apart by `username`.
+  to each account. It can tell them apart by `username`, if every item releases
+  it.
 - `assertion(token, options)` signs what the site asks for and gives `assertion`
   with `credentialId`, `clientDataJSON`, `authenticatorData`, `signature` and
   `userHandle`. The options are `challenge`, `rpId`, `allowCredentials`,
@@ -353,8 +357,6 @@ plain value. It names no other item and no other Worker.
   would stop every page.
 - One released item that is `missing` something or `unsupported` stops the whole
   answer, also if the site names the passkey of another item.
-- About one ID in 10,000 has only the characters of a seed for one-time codes.
-  Alone it is `unsupported`. With any `+` part it works.
 
 All values come from one provider read, which Vault confirms again before any
 answer. A call waits its turn like every other read of the account. An item with

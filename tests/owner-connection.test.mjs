@@ -816,7 +816,7 @@ test("Only the binding with the write scope can change the vault", () => {
 test("A listed Worker gets the login released to it through the packaged Workers", async () => {
   const [worker, another] = collectors;
   const [username, password] = ["user", "secret"];
-  const mark = worker + "+password+totp," + another + "+passkey";
+  const mark = worker + "+username+password+totp," + another + "+passkey";
   let record;
   await compare("uri-passkey", async ({ enrollment }) => {
     record = passkeyRecord(enrollment, { username, password, mark });
@@ -847,8 +847,7 @@ test("A listed Worker gets the login released to it through the packaged Workers
     assert.deepEqual(ops.slice(count), ["sync"]);
     assert.deepEqual(await ask(worker, "assertion", options), { status: "none" });
     // The same item releases only its passkey to the other Worker.
-    const only = { status: "ok", logins: [{ username, fields: {} }] };
-    assert.deepEqual(await ask(another), only);
+    assert.deepEqual(await ask(another), { status: "none" });
     const { status, assertion } = await ask(another, "assertion", options);
     assert.equal(status, "ok");
     checkAssertion(assertion, assertion);
