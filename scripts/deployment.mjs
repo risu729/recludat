@@ -139,25 +139,29 @@ function ready(bindings, expected) {
   return names.length === expected.length && expected.every((name) => names.includes(name));
 }
 
-async function metadata(account, token, worker, path, resource, request) {
+async function metadata(account, token, worker, path, resource, request, body) {
   const root = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/";
   // Do not leak API bodies, headers, parser errors or binding names into job logs.
   try {
     const response = await request(root + resource + "/recludat-" + worker + path, {
-      method: "GET",
-      headers: { Authorization: "Bearer " + token },
+      method: body ? "PUT" : "GET",
+      headers: {
+        Authorization: "Bearer " + token,
+        ...(body && { "Content-Type": "application/json" }),
+      },
+      ...(body && { body: JSON.stringify(body) }),
       redirect: "error",
       signal: AbortSignal.timeout(15_000),
     });
     if (response.status === 200) {
-      const body = await response.json();
+      const answer = await response.json();
       // The versions list can omit errors on success.
       if (
-        body?.success === true &&
-        body.result &&
-        (body.errors == null || (Array.isArray(body.errors) && body.errors.length === 0))
+        answer?.success === true &&
+        answer.result &&
+        (answer.errors == null || (Array.isArray(answer.errors) && answer.errors.length === 0))
       )
-        return body.result;
+        return answer.result;
     }
   } catch {
     // All transport and parsing failures stop deployment.
@@ -172,6 +176,20 @@ export async function workerId(account, token, worker, request = fetch) {
   const { id } = await metadata(account, token, worker, "", "workers", request);
   if (typeof id !== "string" || !hex.test(id)) throw new Error("Unavailable ID for " + worker);
   return id;
+}
+
+// No build declares a schedule, and `cf` leaves an earlier one in place.
+export async function removeSchedules(account, token, request = fetch) {
+  if (!hex.test(account ?? "") || !token)
+    throw new Error("Missing or invalid deployment configuration");
+  const schedules = async (body) => {
+    const result = await metadata(account, token, "mcp", "/schedules", "scripts", request, body);
+    if (!Array.isArray(result.schedules)) throw new Error("Unavailable schedules for mcp");
+    return result.schedules.length;
+  };
+  if ((await schedules()) === 0) return false;
+  if ((await schedules([])) !== 0) throw new Error("Unremoved schedules for mcp");
+  return true;
 }
 
 export function empty(current) {

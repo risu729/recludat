@@ -425,9 +425,11 @@ password where possible.
    separated by commas. It comes from the owner's infrastructure repository.
    Without it nobody can ask. A change takes effect with the next release. The
    checks also stop at any custom domain on Vault or Sync and at any other than
-   the protected host on MCP. They cannot read routes. Check Access, static
-   asset routing, distinct audiences and the zone's routes separately. Avoid
-   concurrent changes to configuration or versions.
+   the protected host on MCP. No Worker has a schedule. `cf` keeps one that a
+   build no longer declares, so the release removes any from the MCP Worker. The
+   checks cannot read routes. Check Access, static asset routing, distinct
+   audiences and the zone's routes separately. Avoid concurrent changes to
+   configuration or versions.
 4. Verify unauthenticated denial, owner access and rejection of each audience on
    the other path. Check both cookies together, direct asset requests and
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth

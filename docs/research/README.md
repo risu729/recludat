@@ -18,20 +18,20 @@ Cloudflare's
 name the Worker they were issued to. The feature is in beta and has no local
 signer. The [local tests](../../tests/caller.test.mjs) use the built Workers
 with a synthetic signer and key. They cannot show that Cloudflare's own tokens
-arrive and verify in Recludat's three Workers, so the MCP Worker tries every
-audience on a schedule.
+arrive and verify in Recludat's three Workers, so the MCP Worker tried every
+audience every 15 minutes.
 
-The trial passes if every scheduled run succeeds, over at least one hour and
+The trial passed if every scheduled run succeeded, over at least one hour and
 one further release. In the first release a receiver kept the signing keys for
-ten minutes, so each run also fetched them. A missing run counts as a failure.
+ten minutes, so each run also fetched them. A missing run counted as a failure.
 
 It passed on December 25. All six runs from 06:30 to 07:45 UTC succeeded, the
 last one after a further release. The three Workers had no failed request in
 that time. The private entrypoints therefore require the token from the next
 release on.
 
-After one more hour without a failure, remove the schedule with a separate API
-call, because a release without a schedule leaves the old one in place.
+After that release the five runs from 08:15 to 09:15 UTC succeeded too. The
+following release removes the schedule.
 
 ## December 24 · MCP 2026-07-28 only
 

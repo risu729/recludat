@@ -42,11 +42,10 @@ enrollment. The audiences are `read-v1`, `write-v1` and `enroll-v1` at Vault and
 `source-v1` and `enroll-v1` at Sync. Without a valid token there is no answer,
 also while Cloudflare's signing keys cannot be read. The owner page is then
 unavailable too, and the owner can end the session at the provider instead.
-Receivers keep the keys for up to an hour to bridge a short failure. A
-[scheduled run](../workers/mcp/probe.mjs) of the MCP Worker opens every of these
-entrypoints every 15 minutes during the
-[trial](research/README.md#december-25--tokens-that-identify-a-worker). It reads
-no account. Cloudflare shows only whether the run succeeded.
+Receivers keep the keys for up to an hour to bridge a short failure. Before the
+token was required, a
+[trial](research/README.md#december-25--tokens-that-identify-a-worker) tested it
+on the deployed Workers.
 
 [Kogane](#logins-for-kogane) has the only binding from outside this repository.
 Its Workers send the token with their call, for the audience `kogane-login-v1`.

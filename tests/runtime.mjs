@@ -91,10 +91,7 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
             SOURCE_TOKEN: oidc("recludat-sync/source-v1"),
           },
   );
-  assert.deepEqual(
-    config.triggers,
-    worker === "mcp" ? [{ type: "scheduled", schedule: "*/15 * * * *" }] : undefined,
-  );
+  assert.equal(config.triggers, undefined);
   if (worker === "mcp") {
     assert.deepEqual(config.assets, { htmlHandling: "none", runWorkerFirst: true });
     assert.deepEqual(readdirSync(path + "/assets"), ["enroll"]);
