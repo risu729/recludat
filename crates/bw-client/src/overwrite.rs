@@ -598,11 +598,8 @@ fn encrypted(
 
 /// Read a private key as the official clients import one. They store it in the
 /// OpenSSH format and without a passphrase.
-fn ssh_key(value: Option<String>) -> Outcome<SshKeyView> {
-    value
-        .and_then(|text| import_key(text, None).ok())
-        .map(SshKeyView::from)
-        .ok_or(Stop::Refused("unsupported-value"))
+pub(super) fn ssh_key(text: String) -> Option<SshKeyView> {
+    import_key(text, None).ok().map(SshKeyView::from)
 }
 
 /// Replace values with ones from the caller, or with a new password.
@@ -631,7 +628,8 @@ pub(super) async fn set_values(
                 None => value,
             };
             if field == Slot::PrivateKey && name.is_none() {
-                edit.write_key(ssh_key(value)?, overwrite)?;
+                let key = value.and_then(ssh_key);
+                edit.write_key(key.ok_or(Stop::Refused("unsupported-value"))?, overwrite)?;
                 continue;
             }
             edit.write(&Target { field, name }, |kind, exists| {

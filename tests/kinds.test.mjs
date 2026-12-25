@@ -15,6 +15,7 @@ import { compare } from "./setup.mjs";
 const groups = { 5: "sshKey", 6: "bankAccount", 7: "driversLicense", 8: "passport" };
 const shared = new Set(["name", "notes", "custom"]);
 const dates = new Set(["dateOfBirth", "issueDate", "expirationDate"]);
+const openSsh = /^-----BEGIN OPENSSH PRIVATE KEY-----\n/u;
 const formats = { v1: "separate values", v2: "a single ciphertext" };
 
 const ownSlots = (type) => slots[type].filter((name) => !shared.has(name));
@@ -210,7 +211,7 @@ for (const [name, format] of Object.entries(formats)) {
       const { sshKey } = await view();
       assert.equal(sshKey.publicKey, next.publicKey);
       assert.equal(sshKey.fingerprint, next.fingerprint);
-      assert.match(sshKey.privateKey, /^-----BEGIN OPENSSH PRIVATE KEY-----\n/u);
+      assert.match(sshKey.privateKey, openSsh);
       assert.equal(nodeSdk.import_ssh_key(sshKey.privateKey).publicKey, next.publicKey);
       const names = ["keyFingerprint", "privateKey", "publicKey"];
       if (name === "v1") assert.deepEqual(Object.keys(last().sshKey).toSorted(), names);
@@ -262,6 +263,58 @@ for (const [name, format] of Object.entries(formats)) {
       );
   });
 }
+
+for (const [name, format] of Object.entries(formats))
+  test(`Items of every type can be created with ${format}`, (t) =>
+    compare(name, async ({ prepared, enrollment }) => {
+      const sdk = await sdkOf(t, prepared, enrollment);
+      const { all, raw, snapshot, upstream } = await open(t, name, enrollment);
+      const target = { change: (request) => changeAccount(all, request) };
+      const create = async (content) => {
+        const args = { name: "Document", ...content, folderId: folder };
+        if (name === "v2") delete args.folderId;
+        return changeTool("create_item", { ...args, snapshot: await snapshot() }, target);
+      };
+      const own = ed25519();
+      for (const [type, given, expected] of [
+        [5, { privateKey: own.pem }, { publicKey: own.publicKey, fingerprint: own.fingerprint }],
+        [5, {}, {}],
+        ...[6, 7, 8].map((kind) => [kind, contentOf(kind, 20), contentOf(kind, 20)]),
+      ]) {
+        const group = groups[type];
+        const result = await create({ [group]: given });
+        assert.deepEqual([result.status, result.reason], ["done", null], group);
+        const record = raw.ciphers.at(-1);
+        assert.deepEqual([record.id, record.type], [result.id, type]);
+        assert.equal(Boolean(record.data), name === "v2");
+        const item = await sdk.decrypt(toSdk(record));
+        assert.equal(item.name, "Document");
+        const content = present(item[group]);
+        if (type !== 5) assert.deepEqual(content, expected);
+        else {
+          const { privateKey, ...rest } = content;
+          assert.match(privateKey, openSsh);
+          const { publicKey, fingerprint } = nodeSdk.import_ssh_key(privateKey);
+          assert.deepEqual(rest, { publicKey, fingerprint, ...expected });
+          assert.match(publicKey, /^ssh-ed25519 /u);
+          assert.ok(!JSON.stringify(result).includes(publicKey));
+        }
+      }
+      const [first, second] = raw.ciphers.filter(({ type }) => type === 5);
+      const keys = await Promise.all([first, second].map((key) => sdk.decrypt(toSdk(key))));
+      assert.notEqual(keys[0].sshKey.publicKey, keys[1].sshKey.publicKey);
+      const count = upstream.requests.length;
+      for (const content of [
+        { sshKey: { privateKey: "Not a key" } },
+        { sshKey: { privateKey: own.publicKey } },
+        { passport: { issueDate: "2026-02-29" } },
+        { driversLicense: { dateOfBirth: "28/02/2026" } },
+      ])
+        assert.equal((await create(content)).reason, "unsupported-value");
+      for (const content of [{ sshKey: { publicKey: own.publicKey } }, { bankAccount: {} }])
+        await assert.rejects(create(content));
+      assert.equal(upstream.requests.length, count);
+    }));
 
 test("An SSH key that the official clients could not read is refused", (t) =>
   compare("v1", async (fixture) => {

@@ -163,7 +163,14 @@ const newKeys = "type folderId favorite reprompt key name notes data encryptedBy
 const created = {
   "create-login": { 1: "login" },
   "create-note": { 2: "secureNote" },
-  "create-item": { 3: "card", 4: "identity" },
+  "create-item": {
+    3: "card",
+    4: "identity",
+    5: "sshKey",
+    6: "bankAccount",
+    7: "driversLicense",
+    8: "passport",
+  },
 };
 const updateKeys =
   newKeys +

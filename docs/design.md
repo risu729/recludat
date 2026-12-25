@@ -564,5 +564,4 @@ These decisions cover the remaining
 | Reading passwords, hidden values, earlier ones of either, TOTP seeds and private keys | Excluded. [Their length and kinds of characters](management.md#hidden-values) are shown. |
 | Passkey creation | Not offered. The site waits for the browser to create the key. |
 | Attachments and Send | Deferred, except for the names and sizes of an item's files. Contents and shared links need their own disclosure rules. |
-| Creating SSH keys, bank accounts, driver's licenses and passports | Planned. The owner asked for every kind on 2026-12-24. Recludat can read them. |
 | Cloning | Not offered. The owner decided on 2026-12-24 to add only favorites, folder rename and secure notes at first, and later the creation of every kind. |

@@ -296,7 +296,7 @@ These tools each make one change to the personal vault. Every call needs the
 | Tool | Request |
 | --- | --- |
 | `create_login` | Name and optional username, up to ten HTTP(S) URIs, notes and folder. Optional password length from 8 to 128, 20 by default, and character classes, all on by default. The result never contains the password. |
-| `create_item` | Name, exactly one of `card` and `identity` with at least one property, and optional notes and folder. The properties have the names that `set_item_values` uses. |
+| `create_item` | Name, exactly one of `card`, `identity`, `sshKey`, `bankAccount`, `driversLicense` and `passport` with at least one property, and optional notes and folder. The properties have the names and forms that `set_item_values` uses. An empty `sshKey` generates a new Ed25519 key. |
 | `add_field` | Item ID, an unused field name and a text or Boolean value. `hidden: true` makes a text value a hidden field, which no tool returns. |
 | `create_note` | Name, text of up to 5000 characters and optional folder. The provider limits the encrypted text, so an account in the older format can take only about 2500 Chinese or Japanese characters. Every client can read the text, so never put a secret in it. |
 | `create_folder` | An unused name. `Work/Mail` nests below `Work` in Bitwarden's apps. |
