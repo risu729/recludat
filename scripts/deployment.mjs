@@ -49,7 +49,14 @@ function callerBindings(worker, bindings, ids) {
       ),
     ) &&
     tokens.every(([name, audience]) =>
-      bindings.some((b) => b.name === name && b.type === "oidc_token" && b.audience === audience),
+      // As with service properties, the API may omit these fields.
+      bindings.some(
+        (b) =>
+          b.name === name &&
+          b.type === "oidc_token" &&
+          (b.audience === undefined || b.audience === audience) &&
+          (b.alg === undefined || b.alg === "ES256"),
+      ),
     );
   return valid ? names.length : undefined;
 }

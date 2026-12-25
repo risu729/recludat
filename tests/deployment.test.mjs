@@ -334,6 +334,16 @@ test("Only the version that a release replaces can lack the bindings that identi
         await assert.rejects(checkDeployment(account, "synthetic", host, request, all), refused);
       }
   }
+  // The API may leave out what a token binding was declared with.
+  const omitted = fixture(({ result }, path) => {
+    if (path === "/versions/latest") for (const b of result.bindings) delete b.audience;
+  }, "mcp").request;
+  await checkDeployment(account, "synthetic", host, omitted, all);
+  const weaker = fixture(({ result }, path) => {
+    if (path === "/versions/latest")
+      result.bindings.find(({ name }) => name === "READ_TOKEN").alg = "RS256";
+  }, "mcp").request;
+  await assert.rejects(checkDeployment(account, "synthetic", host, weaker, all), /for mcp/u);
   // Another valid ID passes before a release, which replaces it, but not after.
   const { request } = fixture(({ result }, path) => {
     if (path === "/versions/latest")

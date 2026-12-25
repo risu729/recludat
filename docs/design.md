@@ -30,7 +30,8 @@ owner, audience and expiry independently. It accepts a dedicated browser
 audience for enrollment and a different audience for MCP. The managed
 extension needs its own authenticated transport to Pateat's entrypoint.
 
-Vault and Sync can also identify the calling Worker by a
+As a second identification of the caller, independent of the binding, Vault and
+Sync can check a
 [token from Cloudflare](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/).
 The caller has one binding for each receiving Worker and permission, and each
 token is valid for five minutes. The
@@ -38,8 +39,10 @@ token is valid for five minutes. The
 exact audience and the ID of the Worker, and accepts only a deployed Worker. A
 [scheduled run](../workers/mcp/probe.mjs) of the MCP Worker tries every
 audience on the deployed path every 15 minutes. It reads nothing from the vault
-and records nothing. Cloudflare shows only whether the run succeeded. This is a
-trial of a beta feature, before the entrypoints rely on it.
+and records nothing. Cloudflare shows only whether the run succeeded. The
+feature is in beta, and the
+[trial](research/README.md#december-25--tokens-that-identify-a-worker) decides
+how Recludat uses it.
 
 Rust and WebAssembly do not hide secrets from their hosts. Trust includes the
 enrollment page and its publisher, the managed transport, Pateat, Vault and

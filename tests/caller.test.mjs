@@ -12,7 +12,10 @@ const vault = "c".repeat(32);
 const issuer = "https://oidc.cloudflare.com/accounts/" + account;
 const { privateKey, publicKey } = await generateKeyPair("ES256");
 const other = await generateKeyPair("ES256");
+const rsa = await generateKeyPair("RS256");
 const jwk = { ...(await exportJWK(publicKey)), kid: "test", alg: "ES256", use: "sig" };
+// Cloudflare publishes RSA keys next to these for other receivers.
+const rsaJwk = { ...(await exportJWK(rsa.publicKey)), kid: "rsa", alg: "RS256", use: "sig" };
 
 async function issue(audience, worker, { key = privateKey, skew = 0, header, ...claims } = {}) {
   const now = Math.floor(Date.now() / 1000) + skew;
@@ -56,7 +59,7 @@ function network(state) {
         assert.equal(request.headers.get("authorization"), null);
         state.fetched++;
         if (state.offline) return new Response(null, { status: 503 });
-        return Response.json({ keys: [jwk] });
+        return Response.json({ keys: [rsaJwk, jwk] });
       },
     },
   };
@@ -81,7 +84,7 @@ function suite(state) {
       async handler(request) {
         const [, worker, ...audience] = new URL(request.url).pathname.split("/");
         const name = audience.join("/");
-        return new Response(await issue(name, worker, state.claims?.[name]));
+        return new Response(await issue(name, worker, state.claims?.[name]?.()));
       },
     },
   };
@@ -111,6 +114,10 @@ function suite(state) {
       fixture("tester", relay, {
         READ: bound("vault", "Management", "recludat-mcp", "read-v1"),
         READ_NO_PROPS: service("recludat-vault", "Management"),
+        WRITE_NO_PROPS: service("recludat-vault", "Changes"),
+        ENROLL_VAULT_NO_PROPS: service("recludat-vault", "Enrollment"),
+        ENROLL_SYNC_NO_PROPS: service("recludat-sync", "Enrollment"),
+        SOURCE_NO_PROPS: service("recludat-sync", "Refresh"),
         WRITE: bound("vault", "Changes", "recludat-mcp", "write-v1"),
         ENROLL_VAULT: bound("vault", "Enrollment", "recludat-owner", "enroll-v1"),
         ENROLL_SYNC: bound("sync", "Enrollment", "recludat-owner", "enroll-v1"),
@@ -166,6 +173,11 @@ test("Each private entrypoint recognizes exactly the Worker that may call it", (
         await issue(audience, worker, { skew: -400 }),
         await issue(audience, worker, { skew: 60 }),
         await issue(audience, worker, { exp: undefined }),
+        await issue(audience, worker, { iat: undefined }),
+        await issue(audience, worker, {
+          key: rsa.privateKey,
+          header: { alg: "RS256", kid: "rsa" },
+        }),
         await issue(audience, worker, { key: other.privateKey }),
         await issue(audience, worker, { header: { kid: "other" } }),
         await issue([audience, "other"], worker),
@@ -176,7 +188,7 @@ test("Each private entrypoint recognizes exactly the Worker that may call it", (
     }
     // A clock that runs slightly behind Cloudflare's must not refuse a new token.
     assert.equal(await call("WRITE", "probe", await issue(legs[1][1], mcp, { skew: 3 })), true);
-    // The check is in the object, so it also covers a binding to the class.
+    // The object itself checks the token.
     for (const [state, scope, audience, worker] of [
       ["VAULT_STATE", "write-v1", "recludat-vault/write-v1", mcp],
       ["SYNC_STATE", "source-v1", "recludat-sync/source-v1", vault],
@@ -186,8 +198,8 @@ test("Each private entrypoint recognizes exactly the Worker that may call it", (
       assert.equal(await call(state, "probe", scope, await issue(audience, account)), false);
       assert.equal(await call(state, "probe", "other", await issue(audience, worker)), false);
     }
-    const token = await issue("recludat-vault/read-v1", mcp);
-    assert.equal(await call("READ_NO_PROPS", "probe", token), false);
+    for (const [target, audience, worker] of legs)
+      assert.equal(await call(target + "_NO_PROPS", "probe", await issue(audience, worker)), false);
   }));
 
 test("The scheduled check fails if one Worker is not recognized", async () => {
@@ -198,11 +210,21 @@ test("The scheduled check fails if one Worker is not recognized", async () => {
     "recludat-sync/enroll-v1",
     "recludat-sync/source-v1",
   ]) {
-    const state = { fetched: 0, claims: { [audience]: { sub: "worker:" + account } } };
+    const state = { fetched: 0, claims: { [audience]: () => ({ sub: "worker:" + account }) } };
     await running(state, async ({ scheduled }) => {
       assert.equal(await scheduled(), "exception");
     });
   }
+  // The last leg asks for a second read token, which must not allow a write.
+  let read = 0;
+  const audience = "recludat-vault/read-v1";
+  const claims = {
+    [audience]: () => (++read === 2 ? { aud: "recludat-vault/write-v1" } : {}),
+  };
+  await running({ fetched: 0, claims }, async ({ scheduled }) => {
+    assert.equal(await scheduled(), "exception");
+    assert.equal(read, 2);
+  });
   const state = { fetched: 0, offline: true };
   await running(state, async ({ scheduled }) => {
     assert.equal(await scheduled(), "exception");
