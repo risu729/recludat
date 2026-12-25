@@ -355,8 +355,9 @@ plain value. It names no other item and no other Worker.
   `unsupported`, for every listed Worker. A mistake then does not look like a
   missing item. If the item only may match, it is left out instead, because it
   would stop every page.
-- One released item that is `missing` something or `unsupported` stops the whole
-  answer, also if the site names the passkey of another item.
+- One released item that is `unsupported`, or `missing` something that the call
+  would use, stops the whole answer, also if the site names the passkey of
+  another item.
 
 All values come from one provider read, which Vault confirms again before any
 answer. A call waits its turn like every other read of the account. An item with
