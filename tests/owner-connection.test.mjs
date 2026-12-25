@@ -17,8 +17,9 @@ import { email as serverEmail, seed, start } from "./vaultwarden.mjs";
 import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
 import { rawFixture } from "./fixtures.mjs";
 import { guest } from "./guest.mjs";
-import { loginRecord } from "./records.mjs";
+import { passkeyRecord } from "./records.mjs";
 import { compare } from "./setup.mjs";
+import { checkAssertion, request as options } from "./webauthn.mjs";
 import {
   callers,
   collectors,
@@ -815,22 +816,28 @@ test("Only the binding with the write scope can change the vault", () => {
 test("A listed Worker gets the login released to it through the packaged Workers", async () => {
   const [worker, another] = collectors;
   const [username, password] = ["user", "secret"];
-  const login = { username, password, uris: [{ uri: "https://synthetic.example.test" }] };
-  const fields = [{ name: "kogane", value: worker, type: 0 }];
+  const mark = worker + "+password+totp," + another + "+passkey";
   let record;
-  await compare("uri-totp", async ({ prepared, enrollment }) => {
-    record = await loginRecord(prepared, enrollment, { login, fields });
+  await compare("uri-passkey", async ({ enrollment }) => {
+    record = passkeyRecord(enrollment, { username, password, mark });
   });
   const records = () => {
-    const { sync } = rawFixture("uri-totp");
+    const { sync } = rawFixture("uri-passkey");
     Object.assign(sync.ciphers[0], record);
     return sync;
   };
   const check = async ({ search, change, mf, ops }) => {
     const call = await testerOf(mf);
-    const ask = async (id) => {
+    const ask = async (id, method = "login", ...args) => {
       const token = await caller("recludat-vault/kogane-login-v1", id);
-      return (await call({ target: "LOGIN", token, method: "login" })).answer;
+      const { answer } = await call({ target: "LOGIN", token, method, args });
+      const totp = answer.logins?.[0].totp;
+      if (totp) {
+        assert.match(totp.value, /^\d{6,8}$/u);
+        assert.ok(Number.isSafeInteger(totp.validUntilMs));
+        delete answer.logins[0].totp;
+      }
+      return answer;
     };
     const count = ops.length;
     assert.deepEqual(await ask(mcpWorker), { status: "refused" });
@@ -838,8 +845,13 @@ test("A listed Worker gets the login released to it through the packaged Workers
     const found = { status: "ok", logins: [{ username, password, fields: {} }] };
     assert.deepEqual(await ask(worker), found);
     assert.deepEqual(ops.slice(count), ["sync"]);
-    // It is listed, but the item is not released to it.
-    assert.deepEqual(await ask(another), { status: "none" });
+    assert.deepEqual(await ask(worker, "assertion", options), { status: "none" });
+    // The same item releases only its passkey to the other Worker.
+    const only = { status: "ok", logins: [{ username, fields: {} }] };
+    assert.deepEqual(await ask(another), only);
+    const { status, assertion } = await ask(another, "assertion", options);
+    assert.equal(status, "ok");
+    checkAssertion(assertion, assertion);
     // Reads of the account wait for each other.
     const [again, listed] = await Promise.all([ask(worker), search()]);
     assert.ok(again.status === "ok" && !listed.isError);

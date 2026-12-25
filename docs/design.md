@@ -163,7 +163,7 @@ connection.
 | Hypothetical exposure | Consequence and response |
 | --- | --- |
 | Management Worker or enrollment publisher | Assume exposure of all permitted reads and unwanted use of the typed changes. A changed publisher could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
-| Listed Worker of Kogane | It could read the items released to it. Remove its ID from those items and from the list, and replace the affected passwords. |
+| Listed Worker of Kogane | It could use what the items release to it, and act in the accounts that it signs in to. Remove its ID from those items and from the list, end its sessions at the sites and look for passkeys added there, and replace the released passwords. |
 | Lustret's Worker, or a credential that can deploy it | It could read the whole catalog and every password, current TOTP code and passkey assertion in it. Vault cannot tell an invented launch from a real one. Unset `LUSTRET_WORKER_ID`, release, and replace every login in the vault. |
 | Site cookie, Chrome or site TLS termination | Revoke affected site sessions and assess any values visible while filling. |
 | Sync token | Revoke the provider connection. Review the upstream actions authorized by the token. |
@@ -277,52 +277,76 @@ signing operations stay outside the consumer interface.
 ## Logins for Kogane
 
 Kogane collects the owner's own account data with one Worker for each service.
-The owner decided on 2026-12-25 that these Workers may read the logins that they
-sign in with, and that each item says which Worker may read it.
+The owner decided on 2026-12-25 that these Workers may sign in with saved logins
+and passkeys, and that each item alone says which Worker gets what.
 
-The owner releases an item with a text field called `kogane`. Its value is the
-ID of the Worker, or several IDs separated by commas. If the owner has several
-accounts at one service, each of their items carries the ID. A Worker that is
-deleted and created again has a new ID.
+The owner releases an item with a text field called `kogane`:
 
-`KoganeLogin` has one method, `login(token)`. The token names the
-[calling Worker](../workers/caller.mjs). Two places outside that Worker must
-allow it: the setting `KOGANE_WORKER_IDS` lists the Workers that may ask at all,
-and the item names the Worker. The list stays because the change tools can also
-write the field. It does not stop them from releasing more items to a Worker
-that is already listed. Fixed properties of the binding say what the Worker asks
-for: the `url` of the sign-in page, as `new URL(url).href` writes it, and
-optionally `fields`. They do not identify the caller and cannot reach an item
-that is not released to it.
+| Value | What the Worker gets |
+| --- | --- |
+| `<Worker ID>` | The username only |
+| `<Worker ID>+password` | Also the password |
+| `<Worker ID>+totp` | Also the current one-time code, never its seed |
+| `<Worker ID>+passkey` | Also signatures of the saved passkey, never its key |
+| `<Worker ID>+password+PIN` | Also the password and the text or hidden field called `PIN` |
+| `<Worker ID>+password,<other ID>+passkey` | Each Worker gets only its own part |
+
+Nothing else leaves the item. `+passkey` in particular gives no password. A
+field called `password`, `totp` or `passkey`, or one with `+` or `,` in its
+name, cannot be released. If the owner has several accounts at one service, each
+of their items carries the ID. A Worker that is deleted and created again has a
+new ID.
+
+The token names the [calling Worker](../workers/caller.mjs). Two places outside
+that Worker must allow it: the setting `KOGANE_WORKER_IDS` lists the Workers
+that may ask at all, and the item names the Worker. The list stays because the
+change tools can also write the field. It does not stop them from releasing more
+to a Worker that is already listed. The only property of the binding is the
+`url` of the sign-in page, as `new URL(url).href` writes it. It does not
+identify the caller and cannot reach an item that is not released to it.
 
 [Vault chooses the items](../workers/vault/login.mjs). It opens only the logins
 of the personal vault and leaves out archived and deleted ones. The answer is a
 plain value. It names no other item and no other Worker.
 
+- `login(token)` gives `logins`, one for every released item that matches the
+  page. Each has `username`, which can be `null`, and `fields`, an object of the
+  released fields. `password` and `totp` are there only if released. `totp` has
+  the code as `value` and its end as `validUntilMs`. The Worker signs in to each
+  account and tells them apart by `username`.
+- `assertion(token, options)` signs what the site asks for and gives
+  `assertion` with `credentialId`, `clientDataJSON`, `authenticatorData`,
+  `signature` and `userHandle`. The options are `challenge`, `rpId`,
+  `allowCredentials`, `userVerification` and `timeout`, with bytes as base64url.
+  Anything else is refused. The origin comes from `url`, so a page on another
+  origin gets nothing. Vault signs only if exactly one released passkey fits.
+  With an empty `allowCredentials` that must be a discoverable one.
+
 | Status | Meaning |
 | --- | --- |
-| `ok` | `logins`, each with `username`, `password` and the named `fields`. A missing username or password is `null`. |
-| `none` | No item matches the page and is released to this Worker. |
-| `missing` | An item lacks the named `field`. |
-| `unsupported` | The match cannot be decided, a field cannot be returned as text, or the mark of an item is wrong. |
-| `refused` | The token, the Worker or the properties are wrong. |
+| `ok` | The answer has `logins` or `assertion`. |
+| `none` | No item matches the page and releases a login, or for `assertion` a passkey, to this Worker. |
+| `missing` | An item lacks what it releases. `field` names it. |
+| `unsupported` | The match cannot be decided, a value cannot be used, several passkeys fit, or the mark of an item is wrong. |
+| `refused` | The token, the Worker, the property or the options are wrong, or no released passkey fits the options. |
 | `disconnected` | Only a new enrollment by the owner helps. |
 | `unavailable` | Try again later. |
 
-- `logins` holds every released item that matches the page. The Worker signs in
-  to each and tells them apart by `username`.
+- An assertion tells the site that the owner was present and verified, although
+  no person took part. Vault cannot see what the Worker does after it signed in,
+  or whether the site asks for a sign-in or for approval of something else. Some
+  sites ask for no further check after a passkey. The owner accepted that on
+  2026-12-25.
 - Vault runs no regular expressions and guesses no missing setting. A released
   item that matches only through such a URI gives `unsupported`.
-- `fields` names up to 16 text or hidden fields. Each must occur once in every
-  returned item. A field that looks like a seed for one-time codes is
-  `unsupported`. The field `kogane` itself cannot be named.
+- A released field must occur once. One that looks like a seed for one-time
+  codes is `unsupported`. So is an item with several passkeys, or one whose
+  passkey counts its uses.
 - If an item that surely matches the page has a `kogane` field that is hidden,
-  occurs twice or holds anything but Worker IDs, the whole answer is
+  occurs twice or does not have the form above, the whole answer is
   `unsupported`, for every listed Worker. A mistake then does not look like a
   missing item. If the item only may match, it is left out instead, because it
   would stop every page.
-- About one ID in 10,000 has only the characters of a seed for one-time codes
-  and is `unsupported` as well. Write such an ID twice, with a comma.
 
 All values come from one provider read, which Vault confirms again before any
 answer. A call waits its turn like every other read of the account. An item with

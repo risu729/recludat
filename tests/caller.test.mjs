@@ -191,9 +191,9 @@ test("The exported classes have no other remote method", async () => {
       Browser: open,
       Changes: open,
       Enrollment: open,
-      KoganeLogin: ["constructor", "login"],
+      KoganeLogin: ["assertion", "constructor", "login"],
       Management: open,
-      VaultState: ["alarm", "constructor", "login", "open"],
+      VaultState: ["alarm", "assertion", "constructor", "login", "open"],
       ...Object.fromEntries(
         Object.entries(harness).map(([name, methods]) => [
           name,
@@ -249,6 +249,8 @@ test("Only a listed Worker can ask for a login, and it always gets an answer", (
   running({}, async ({ call }) => {
     const ask = async (token, target = "LOGIN", rest = {}) =>
       (await call({ target, token, method: "login", ...rest })).answer;
+    const options = { challenge: "A".repeat(43), rpId: "example.test", allowCredentials: [] };
+    const passkey = { method: "assertion", args: [options] };
     // No account is connected in this test.
     for (const worker of collectors)
       assert.deepEqual(await ask(await issue(audience, worker)), { status: "disconnected" });
@@ -266,9 +268,15 @@ test("Only a listed Worker can ask for a login, and it always gets an answer", (
       await issue(audience, worker, { signer: other.privateKey }),
       await issue("recludat-vault/read-v1", worker),
     ])
-      assert.deepEqual(await ask(wrong), { status: "refused" });
+      for (const rest of [{}, passkey])
+        assert.deepEqual(await ask(wrong, "LOGIN", rest), { status: "refused" });
     for (const target of ["LOGIN_NO_PROPS", "LOGIN_OTHER", "LOGIN_WRONG"])
-      assert.deepEqual(await ask(token, target), { status: "refused" });
+      for (const rest of [{}, passkey])
+        assert.deepEqual(await ask(token, target, rest), { status: "refused" });
+    assert.deepEqual(await ask(token, "LOGIN", passkey), { status: "disconnected" });
+    const elsewhere = { ...options, rpId: "other.test" };
+    for (const args of [[], [null], [elsewhere]])
+      assert.deepEqual(await ask(token, "LOGIN", { ...passkey, args }), { status: "refused" });
     // The object itself checks the token.
     const args = [{ url: "https://bank.example.test/login" }];
     const direct = { state: true, args };

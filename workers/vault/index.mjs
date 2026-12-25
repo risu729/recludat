@@ -12,7 +12,7 @@ import { Journal } from "./journal.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
 import { check, identifier } from "../wire.mjs";
-import { disconnected, loginRequest, readLogin } from "./login.mjs";
+import { collect, disconnected, loginRequest, readLogin, sign, signRequest } from "./login.mjs";
 import { manage } from "./management.mjs";
 import { Notes } from "./notes.mjs";
 import { publish, exchange } from "./operations.mjs";
@@ -71,26 +71,31 @@ export class VaultState extends DurableObject {
     check(await calledBy(token, { account, workers: [worker], audience }));
     return grant(operations[scope]);
   }
-  // The logins released to a Worker outside Recludat, or a reason. The caller gets a
-  // plain value in one call, so nothing stays open for it.
-  async login(token, input) {
+  // What the owner released to a Worker outside Recludat, or a reason. The caller
+  // gets a plain value in one call, so nothing stays open for it.
+  login(token, input) {
+    return this.#released(token, collect, loginRequest(input));
+  }
+  assertion(token, input, options) {
+    return this.#released(token, sign, signRequest(input, options));
+  }
+  async #released(token, answer, request) {
     const { ACCOUNT_ID: account, KOGANE_WORKER_IDS: ids } = this.env;
     const audience = "recludat-vault/kogane-login-v1";
-    const request = loginRequest(input);
     if (!request) return { status: "refused" };
     try {
       const worker = await calledBy(token, { account, workers: ids.split(","), audience });
       if (!worker) return { status: "refused" };
-      return await this.#turns(() => this.#login(request, worker));
+      return await this.#turns(() => this.#login(answer, request, worker));
     } catch {
       return { status: "unavailable" };
     }
   }
-  async #login(request, worker) {
+  async #login(...asked) {
     if ((await this.#store.ownerStatus()).phase !== "active") return { status: "disconnected" };
     return await this.#source(async (source) => {
       try {
-        return await readLogin({ store: this.#store, source, openSnapshot }, request, worker);
+        return await readLogin({ store: this.#store, source, openSnapshot }, ...asked);
       } catch (error) {
         if (await disconnected(this.#store, source)) return { status: "disconnected" };
         throw error;
@@ -247,11 +252,18 @@ export class Browser extends WorkerEntrypoint {
 // binding names the sign-in page. It does not prove who calls. Only the token
 // does.
 export class KoganeLogin extends WorkerEntrypoint {
-  async login(token) {
+  login(token) {
+    return this.#ask("login", token);
+  }
+  assertion(token, options) {
+    return this.#ask("assertion", token, options);
+  }
+  async #ask(method, token, ...options) {
     try {
       const { consumer, ...input } = this.ctx.props;
       if (consumer !== "kogane") return { status: "refused" };
-      return await this.ctx.exports.VaultState.getByName("primary").login(token, input);
+      const state = this.ctx.exports.VaultState.getByName("primary");
+      return await state[method](token, input, ...options);
     } catch {
       return { status: "unavailable" };
     }
