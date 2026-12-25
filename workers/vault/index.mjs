@@ -38,8 +38,6 @@ export class VaultState extends DurableObject {
     const operations = {
       "read-v1": {
         read: (request) => this.#read(request),
-        // For the scheduled check: whether Sync recognizes this Worker.
-        connected: () => this.#source(() => true),
       },
       "write-v1": { change: (request) => this.#change(request) },
       "enroll-v1": {

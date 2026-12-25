@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkDeployment, workerId } from "../scripts/deployment.mjs";
+import { checkDeployment, removeSchedules, workerId } from "../scripts/deployment.mjs";
 import { firstRelease } from "../scripts/first-release.mjs";
 
 const account = "a".repeat(32);
@@ -387,6 +387,40 @@ test("The build gets the ID of a calling Worker from Cloudflare", async () => {
   await assert.rejects(workerId(undefined, "synthetic", "mcp", assert.fail), /configuration/u);
   await assert.rejects(workerId(account, "", "mcp", assert.fail), /configuration/u);
   await assert.rejects(workerId(account, "synthetic", "other", assert.fail), /configuration/u);
+});
+
+test("A release removes the schedules of the MCP Worker", async () => {
+  const run = async (...answers) => {
+    const sent = [];
+    const removed = await removeSchedules(account, "synthetic", async (url, options) => {
+      assert.ok(url.endsWith("/accounts/" + account + "/workers/scripts/recludat-mcp/schedules"));
+      assert.equal(options.redirect, "error");
+      assert.equal(options.headers.Authorization, "Bearer synthetic");
+      sent.push([options.method, options.body]);
+      return answers.shift();
+    });
+    return { removed, sent };
+  };
+  const answer = (...schedules) =>
+    Response.json({ success: true, errors: [], result: { schedules } });
+  const cron = { cron: "*/15 * * * *" };
+  assert.deepEqual(await run(answer()), { removed: false, sent: [["GET", undefined]] });
+  assert.deepEqual(await run(answer(cron), answer()), {
+    removed: true,
+    sent: [
+      ["GET", undefined],
+      ["PUT", "[]"],
+    ],
+  });
+  await assert.rejects(run(answer(cron), answer(cron)), { message: "Unremoved schedules for mcp" });
+  await assert.rejects(run(answer(cron), new Response("private details", { status: 403 })), {
+    message: "Unavailable deployment metadata for mcp",
+  });
+  await assert.rejects(run(Response.json({ success: true, errors: [], result: {} })), {
+    message: "Unavailable schedules for mcp",
+  });
+  await assert.rejects(removeSchedules("wrong", "synthetic", assert.fail), /configuration/u);
+  await assert.rejects(removeSchedules(account, "", assert.fail), /configuration/u);
 });
 
 test("Only the check before a release accepts an MCP Worker that was never deployed", async () => {

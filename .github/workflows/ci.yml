@@ -267,6 +267,12 @@ jobs:
               then error("A setting has space around it") else . end')"
           if [[ "${json}" == "{}" ]]; then json=""; fi
           echo "json=${json}" >> "${GITHUB_OUTPUT}"
+      - name: Remove schedules that no build declares
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/remove-schedules.mjs
       - name: Deploy the MCP Worker
         id: mcp
         if: ${{ steps.current.outputs.release == 'true' }}

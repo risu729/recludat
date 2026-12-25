@@ -408,29 +408,30 @@ password where possible.
    release overwrites the five settings with the secrets of the GitHub
    `production` environment that have the same names. The Worker keeps its value
    for a name that GitHub does not have, except `MCP_HOST`, without which no
-   release starts. An empty Worker has no version to update, so the [first
-   release](../scripts/first-release.mjs) uses `cf deploy` with the settings in
-   a temporary file and needs all five. The check before the first upload
-   accepts an MCP Worker that was never deployed. This step runs after Vault and
-   Sync are verified. Once the MCP Worker is deployed it does nothing. The five
-   secrets are declared in the owner's infrastructure repository. They identify
-   the host, the applications and the owner, and grant no access. After a change
-   there, run the CI workflow on main to send the new values. Keep the values
-   out of the workflow file, the repository and logs. Every check of a deployed
-   MCP Worker requires the assets binding, the service bindings and the five
-   settings at full traffic. The check before a release also accepts a deployed
-   version of any of the three Workers without the bindings that identify
-   callers. The released version must have them. To take them out again, release
-   a change of these checks and of the bindings together. A plain revert stops
-   at the first check. The variable `KOGANE_WORKER_IDS` of the GitHub
-   `production` environment lists the Workers that may ask for a
+   release starts. An empty Worker has no version to update, so the
+   [first release](../scripts/first-release.mjs) uses `cf deploy` with the
+   settings in a temporary file and needs all five. The check before the first
+   upload accepts an MCP Worker that was never deployed. This step runs after
+   Vault and Sync are verified. Once the MCP Worker is deployed it does nothing.
+   The five secrets are declared in the owner's infrastructure repository. They
+   identify the host, the applications and the owner, and grant no access. After
+   a change there, run the CI workflow on main to send the new values. Keep the
+   values out of the workflow file, the repository and logs. Every check of a
+   deployed MCP Worker requires the assets binding, the service bindings and the
+   five settings at full traffic. The check before a release also accepts a
+   deployed version of any of the three Workers without the bindings that
+   identify callers. The released version must have them. To take them out
+   again, release a change of these checks and of the bindings together. A plain
+   revert stops at the first check. The variable `KOGANE_WORKER_IDS` of the
+   GitHub `production` environment lists the Workers that may ask for a
    [login](design.md#logins-for-kogane), separated by commas. It comes from the
    owner's infrastructure repository. Without it nobody can ask. A change takes
    effect with the next release. The checks also stop at any custom domain on
-   Vault or Sync and at any other than the protected host on MCP. They cannot
-   read routes. Check Access, static asset routing, distinct audiences and the
-   zone's routes separately. Avoid concurrent changes to configuration or
-   versions.
+   Vault or Sync and at any other than the protected host on MCP. No Worker has
+   a schedule. `cf` keeps one that a build no longer declares, so the release
+   removes any from the MCP Worker. The checks cannot read routes. Check Access,
+   static asset routing, distinct audiences and the zone's routes separately.
+   Avoid concurrent changes to configuration or versions.
 4. Verify unauthenticated denial, owner access and rejection of each audience on
    the other path. Check both cookies together, direct asset requests and
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth

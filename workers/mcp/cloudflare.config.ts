@@ -1,4 +1,4 @@
-import { bindings, defineConfig, triggers } from "cf/config";
+import { bindings, defineConfig } from "cf/config";
 import * as entrypoint from "../../.build/mcp.mjs" with { type: "cf-worker" };
 
 export default defineConfig({
@@ -8,7 +8,6 @@ export default defineConfig({
     compatibilityDate: "2026-12-17",
     workersDev: false,
     previewUrls: false,
-    triggers: [triggers.scheduled({ schedule: "*/15 * * * *" })],
     assets: { runWorkerFirst: true, htmlHandling: "none" },
     env: {
       MCP_HOST: bindings.secret(),

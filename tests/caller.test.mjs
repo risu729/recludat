@@ -21,7 +21,7 @@ import {
 
 const other = await generateKeyPair("ES256");
 const legs = [
-  ["READ", "recludat-vault/read-v1", mcp, ["read", "connected"]],
+  ["READ", "recludat-vault/read-v1", mcp, ["read"]],
   ["WRITE", "recludat-vault/write-v1", mcp, ["change"]],
   [
     "ENROLL_VAULT",
@@ -89,7 +89,6 @@ async function running({ claims, keys = signingKeys }, check) {
     log: new Log(LogLevel.ERROR),
     cf: false,
     workers: [
-      output("mcp", callers.mcp),
       output("vault", { PROTECTION_KEY: key(), ...callers.vault }, "recludat-vault", network(keys)),
       output("sync", { PROTECTION_KEY: key(), ...callers.sync }, "recludat-sync", network(keys)),
       signer(claims),
@@ -115,11 +114,7 @@ async function running({ claims, keys = signingKeys }, check) {
     ],
   });
   try {
-    const caller = await mf.getWorker("recludat-mcp");
-    await check({
-      call: await tester(mf),
-      scheduled: async () => (await caller.scheduled({ cron: "*/15 * * * *" })).outcome,
-    });
+    await check({ call: await tester(mf) });
   } finally {
     await mf.dispose();
   }
@@ -128,8 +123,7 @@ async function running({ claims, keys = signingKeys }, check) {
 const refused = { refused: true };
 const opened = { answer: null };
 test("Each private entrypoint opens only for the Worker that may call it", () =>
-  running({}, async ({ call, scheduled }) => {
-    assert.equal(await scheduled(), "ok");
+  running({}, async ({ call }) => {
     for (const [target, audience, worker] of legs) {
       assert.deepEqual(await call({ target, token: await issue(audience, worker) }), opened);
       const wrong = [
@@ -279,11 +273,13 @@ test("Only a listed Worker can ask for a login, and it always gets an answer", (
     for (const [target] of legs) assert.deepEqual(await call({ target, token }), refused);
   }));
 
-test("Without the signing keys a login is unavailable, not refused", () =>
+test("Without the signing keys nothing opens, and a login is unavailable, not refused", () =>
   running({ keys: () => new Response(null, { status: 503 }) }, async ({ call }) => {
     const token = await issue(audience, collectors[0]);
     const { answer } = await call({ target: "LOGIN", token, method: "login" });
     assert.deepEqual(answer, { status: "unavailable" });
+    for (const [target, scope, worker] of legs)
+      assert.deepEqual(await call({ target, token: await issue(scope, worker) }), refused);
   }));
 
 test("A change is refused if Sync does not recognize Vault", async () => {
@@ -297,32 +293,5 @@ test("A change is refused if Sync does not recognize Vault", async () => {
       args: [{ op: "archive", snapshot: "a".repeat(64), args }],
     });
     assert.deepEqual([answer.status, answer.reason], ["refused", "unavailable"]);
-  });
-});
-
-test("The scheduled check fails if one Worker is not recognized", async () => {
-  for (const [, audience] of legs) {
-    const claims = { [audience]: () => ({ sub: "worker:" + account }) };
-    await running({ claims }, async ({ scheduled }) => {
-      assert.equal(await scheduled(), "exception");
-    });
-  }
-  // The last leg asks for a third read token, which must not allow a write.
-  let read = 0;
-  const claims = {
-    "recludat-vault/read-v1": () => (++read === 3 ? { aud: "recludat-vault/write-v1" } : {}),
-  };
-  await running({ claims }, async ({ scheduled }) => {
-    assert.equal(await scheduled(), "exception");
-    assert.equal(read, 3);
-  });
-  let asked = 0;
-  const keys = () => {
-    asked++;
-    return new Response(null, { status: 503 });
-  };
-  await running({ keys }, async ({ scheduled }) => {
-    assert.equal(await scheduled(), "exception");
-    assert.ok(asked > 0);
   });
 });
