@@ -30,8 +30,8 @@ last one after a further release. The three Workers had no failed request in
 that time. The private entrypoints therefore require the token from the next
 release on.
 
-After that release the five runs from 08:15 to 09:15 UTC succeeded too. The
-following release removes the schedule.
+After that release the five runs from 08:15 to 09:15 UTC succeeded too. A later
+release removes the schedule.
 
 ## December 24 · MCP 2026-07-28 only
 

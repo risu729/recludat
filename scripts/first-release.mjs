@@ -1,5 +1,6 @@
 // Installs the MCP Worker's settings with its first deployment. A deployed Worker is left alone:
-// later versions inherit the settings. A version that was uploaded but never activated is replaced.
+// the CI workflow sends the settings with each later version. A version that was uploaded but never
+// activated is replaced.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

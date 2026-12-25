@@ -228,8 +228,8 @@ jobs:
           SYNC_VERSION: ${{ steps.sync.outputs.version-id }}
           SYNC_DEPLOYMENT: ${{ steps.sync.outputs.deployment-id }}
         run: node scripts/check-deployment.mjs sync
-      # An empty Worker has no settings to inherit. This does nothing once the
-      # MCP Worker is deployed.
+      # An empty Worker has no version to update. This does nothing once the MCP
+      # Worker is deployed.
       - name: Publish the first MCP version with its settings
         if: ${{ steps.current.outputs.release == 'true' }}
         env:
@@ -241,6 +241,32 @@ jobs:
           ENROLL_AUDIENCE: ${{ secrets.ENROLL_AUDIENCE }}
           OWNER_SUBJECT: ${{ secrets.OWNER_SUBJECT }}
         run: mise exec -- node scripts/install-settings.mjs
+      # Every release overwrites the settings with GitHub's values. The Worker
+      # keeps its value for a name that GitHub does not have, except MCP_HOST,
+      # which the checks above need. A space or newline around a value stops the
+      # release. PROTECTION_KEY of Vault and Sync never goes here.
+      - name: Collect the settings of the MCP Worker
+        id: settings
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          MCP_HOST: ${{ secrets.MCP_HOST }}
+          ACCESS_ISSUER: ${{ secrets.ACCESS_ISSUER }}
+          ACCESS_AUDIENCE: ${{ secrets.ACCESS_AUDIENCE }}
+          ENROLL_AUDIENCE: ${{ secrets.ENROLL_AUDIENCE }}
+          OWNER_SUBJECT: ${{ secrets.OWNER_SUBJECT }}
+        # GitHub masks each value in the log, also inside this JSON.
+        run: |-
+          json="$(jq --null-input --compact-output '
+            env
+            | {
+                MCP_HOST, ACCESS_ISSUER, ACCESS_AUDIENCE, ENROLL_AUDIENCE,
+                OWNER_SUBJECT
+              }
+            | with_entries(select(.value != ""))
+            | if any(.[]; test("^\\s|\\s$"))
+              then error("A setting has space around it") else . end')"
+          if [[ "${json}" == "{}" ]]; then json=""; fi
+          echo "json=${json}" >> "${GITHUB_OUTPUT}"
       - name: Remove schedules that no build declares
         if: ${{ steps.current.outputs.release == 'true' }}
         env:
@@ -260,6 +286,7 @@ jobs:
           deploy-triggers: 'true'
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          secrets-json: ${{ steps.settings.outputs.json }}
       - name: Verify hosts, bindings and active versions after release
         if: ${{ steps.current.outputs.release == 'true' }}
         env:
