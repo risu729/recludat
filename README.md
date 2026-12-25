@@ -110,10 +110,10 @@ It verifies the release IDs, bindings and active traffic after each stage.
 Prepare the [protected deployment](docs/management.md#deployment-and-recovery)
 before enabling the release. Vault and Sync need their secret bindings installed
 beforehand. The first MCP release installs its own from the production
-environment. The shared action verifies each version at full traffic. Only the
-MCP release applies a hostname, which the build takes from the production
-environment. Preserve compatibility between adjacent versions. Verify each
-deployment after an interrupted release.
+environment. The shared action verifies each version at full traffic. The
+owner's infrastructure repository manages the hostname, and no release changes
+it. Preserve compatibility between adjacent versions. Verify each deployment
+after an interrupted release.
 
 ## License
 

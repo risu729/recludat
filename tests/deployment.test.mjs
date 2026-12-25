@@ -491,20 +491,24 @@ test("The first release deploys the prebuilt MCP Worker and stops when cf fails"
   await assert.rejects(firstRelease(env, request), /first MCP release failed/u);
 });
 
-test("Only MCP has a host, and it is the protected one after a release", async () => {
+test("Only MCP can have a custom domain, and only the protected host", async () => {
   const release = { version: id, deployment: deployment.id };
   const all = { ids, vault: release, sync: release, mcp: release };
   const attached = (worker, ...names) =>
     fixture(({ result }, path) => {
       if (path === "") result.references.domains = names.map((name) => ({ hostname: name }));
     }, worker).request;
-  await checkDeployment(account, "synthetic", host, attached("mcp"));
+  for (const names of [[], [host]])
+    for (const released of [undefined, all])
+      await checkDeployment(account, "synthetic", host, attached("mcp", ...names), released);
   for (const [worker, names, released] of [
     ["vault", [host], undefined],
     ["sync", [host], undefined],
+    ["vault", [host], all],
+    ["sync", [host], all],
     ["mcp", ["other.example.test"], undefined],
     ["mcp", [host, "other.example.test"], all],
-    ["mcp", [], all],
+    ["mcp", ["other.example.test"], all],
   ])
     await assert.rejects(
       checkDeployment(account, "synthetic", host, attached(worker, ...names), released),

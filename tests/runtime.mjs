@@ -27,17 +27,16 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
     config.compatibilityFlags ?? [],
     worker === "sync" ? ["global_fetch_strictly_public"] : [],
   );
+  // No build declares a host.
   assert.equal(config.routes, undefined);
-  // Only the MCP Worker has a host, and only in a build that names it.
+  assert.equal(config.domains, undefined);
   const none = "0".repeat(32);
   const {
-    MCP_HOST: host,
     CLOUDFLARE_ACCOUNT_ID = none,
     MCP_WORKER_ID = none,
     VAULT_WORKER_ID = none,
   } = process.env;
   const known = { ACCOUNT_ID: text(CLOUDFLARE_ACCOUNT_ID), MCP_WORKER_ID: text(MCP_WORKER_ID) };
-  assert.deepEqual(config.domains, worker === "mcp" && host ? [host] : undefined);
   // Check the release contract before substituting synthetic local bindings.
   // The private protocol fixtures run without any connected owner account.
   const env = { ...config.env };

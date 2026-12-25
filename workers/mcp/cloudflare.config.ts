@@ -1,9 +1,6 @@
 import { bindings, defineConfig, triggers } from "cf/config";
 import * as entrypoint from "../../.build/mcp.mjs" with { type: "cf-worker" };
 
-// The production release supplies the protected host. Other builds declare none.
-const { MCP_HOST: host } = process.env;
-
 export default defineConfig({
   worker: {
     name: "recludat-mcp",
@@ -11,7 +8,6 @@ export default defineConfig({
     compatibilityDate: "2026-12-17",
     workersDev: false,
     previewUrls: false,
-    ...(host ? { domains: [host] } : {}),
     // Longer apart than the ten minutes for which a receiver keeps the signing keys.
     triggers: [triggers.scheduled({ schedule: "*/15 * * * *" })],
     assets: { runWorkerFirst: true, htmlHandling: "none" },

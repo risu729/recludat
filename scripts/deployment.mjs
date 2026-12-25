@@ -171,7 +171,8 @@ export function empty(current) {
   return Array.isArray(current?.deployments) && current.deployments.length === 0;
 }
 
-// host is the only custom domain that a Worker may have, and only the MCP Worker.
+// The infrastructure repository manages the host. It is the only custom domain
+// that a Worker may have, and only the MCP Worker.
 export async function checkDeployment(
   account,
   token,
@@ -206,9 +207,7 @@ export async function checkDeployment(
     if (!Array.isArray(references?.domains))
       throw new Error("Unavailable custom domains for " + worker);
     const hosts = references.domains.map((attached) => attached?.hostname);
-    // The first release that names the host attaches it.
-    const attached = worker === "mcp" && (released !== undefined || hosts.length > 0);
-    if (hosts.length !== (attached ? 1 : 0) || (attached && hosts[0] !== host))
+    if (hosts.length > 1 || hosts.some((name) => worker !== "mcp" || name !== host))
       throw new Error("Unexpected custom domains for " + worker);
     const current = await read("/deployments?per_page=1");
     // Until its first release the MCP Worker answers nothing and has no settings to check.
