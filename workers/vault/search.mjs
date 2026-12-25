@@ -1,9 +1,10 @@
 // Search the readable values of opened items. The input is the projection
 // that get_item shows, so a hidden value, a secret link target or a seed is
-// already gone and cannot influence a result.
+// already gone and cannot influence a result. Only the name of such a field
+// takes part.
 import { kinds } from "../filter.mjs";
 import { finder, sameSpelling, spellings } from "../spelling.mjs";
-import { domains, visibleField, visibleUri } from "../visible.mjs";
+import { domains, shownField, visibleUri } from "../visible.mjs";
 
 // The MCP Worker refuses a result over 256 KiB.
 const sizeLimit = 200 * 1024;
@@ -23,7 +24,8 @@ function alternatives({ query, queryMode }) {
 }
 
 // A long text can still match as a whole. Only its start is shown.
-function shorten(value) {
+function shorten({ value, hidden }) {
+  if (hidden !== undefined) return { hidden };
   if (typeof value !== "string" || value.length <= 300) return { value };
   return { value: clip(value, 300), truncated: true };
 }
@@ -34,16 +36,17 @@ function stateOf({ deleted, archived }) {
 
 // The values outside the summary, each with the texts to search in it.
 function places(item) {
-  const found = item.fields.map(({ name, value }) => ({
+  const found = item.fields.map(({ name, value, hidden }) => ({
     in: "field",
     name,
     value,
+    hidden,
     texts: [name, value],
   }));
   // A term does not cross lines, and one line is enough to show.
   for (const line of (item.notes ?? "").split(/[\r\n]+/u))
     found.push({ in: "notes", name: null, value: line, texts: [line] });
-  for (const uri of item.uris.flatMap(visibleUri))
+  for (const uri of item.uris)
     found.push({ in: "uri", name: null, value: uri, texts: [uri.replace(/^https?:\/\//iu, "")] });
   for (const kind of ["card", "identity"]) {
     for (const [name, value] of Object.entries(item[kind] ?? {}))
@@ -78,9 +81,11 @@ function findQuery(item, hosts, queries) {
     );
   // Show one place for each term before a second one for any.
   const chosen = new Set([...explained.flatMap((found) => found.slice(0, 1)), ...explained.flat()]);
-  return [...chosen]
-    .slice(0, 5)
-    .map(({ in: where, name, value }) => ({ in: where, name: clip(name, 300), ...shorten(value) }));
+  return [...chosen].slice(0, 5).map(({ in: where, name, ...rest }) => ({
+    in: where,
+    name: clip(name, 300),
+    ...shorten(rest),
+  }));
 }
 
 function valueMatcher(value) {
@@ -116,7 +121,7 @@ function findFields(fields, finders) {
   }
   return [...found]
     .slice(0, 20)
-    .map(({ type, name, value }) => ({ type, name: clip(name, 300), ...shorten(value) }));
+    .map(({ type, name, ...rest }) => ({ type, name: clip(name, 300), ...shorten(rest) }));
 }
 
 export function search(items, filter) {
@@ -130,8 +135,10 @@ export function search(items, filter) {
     if (kind !== undefined && kinds[source.type - 1] !== kind) continue;
     if (favorite !== undefined && source.favorite !== favorite) continue;
     if (folderId !== undefined && source.folderId !== folderId) continue;
-    const item = { ...source, fields: source.fields.filter(visibleField) };
-    const hosts = domains(item.uris);
+    const stored = source.uris.flatMap(({ uri }) => uri ?? []);
+    const uris = stored.flatMap(visibleUri);
+    const item = { ...source, uris, fields: source.fields.map(shownField) };
+    const hosts = domains(stored);
     const fields = findFields(item.fields, finders);
     const matches = fields && findQuery(item, hosts, queries);
     if (!matches) continue;

@@ -274,12 +274,20 @@ publishes both packages at one semantic version through GitHub OIDC.
 
 The [management contract](management.md#tool-contract) implements five read
 tools and sixteen changes. The MCP Worker owns policy. Each binding serves one
-purpose, and the read binding cannot change anything. No client can select raw
-passwords, hidden values, secret links, history, TOTP seeds, full card numbers,
-security codes or private keys. Cards show only the
-[first six and last four digits](management.md#card-numbers). Notes, URL
+purpose, and the read binding cannot change anything. No client can read
+passwords, hidden values, earlier ones of either, TOTP seeds, full card numbers,
+security codes or private keys. It sees that they exist, with their
+[length and kinds of characters](management.md#hidden-values). Cards show only
+the [first six and last four digits](management.md#card-numbers). Notes, URL
 queries, identity documents and other ordinary values can contain sensitive
 data. Never search a secret as a yes/no oracle.
+
+The owner chose on 2026-12-24 to describe them. Before, a hidden field left no
+trace in a result, so a client could not tell a missing field from a hidden one
+and learned only from a refused change that a name was in use. The WASM module
+computes the description, so no hidden value leaves it. An item read returns the
+item together with the newest kept versions from one fetch of the account, so
+both belong to the same snapshot.
 
 Vault runs the search, not the MCP Worker. One request reads the account once
 and opens its items once. The WASM module first reduces each item to what an
@@ -361,7 +369,7 @@ takes a password or another secret. Changes apply to personal items only.
 | --- | --- |
 | `done` | The fresh read shows the change and nothing else changed in the item. |
 | `unchanged` | The item already was in that state. Nothing was sent. |
-| `refused` | This call sent nothing. The reason comes from a fixed list. `name-in-use` can reveal the name of a hidden field, never its value. |
+| `refused` | This call sent nothing. The reason comes from a fixed list. |
 | `not-applied` | The change did not happen. The provider rejected it, or everything it could have changed was untouched after 60 seconds. |
 | `conflict` | Another edit came in between, or an accepted change is missing. The change may or may not be there. Read before trying again. |
 | `unknown` | No fresh read could settle it yet. Another change of the same item or folder is refused as `change-pending`. So is creating or renaming any folder while another folder's new name is open. A change call at least 60 seconds later settles it. |
@@ -412,13 +420,16 @@ these tools.
   visible text field is refused.
 - **No comparison.** Writing a secret always encrypts and sends it, even if it
   is the same as before. The result and the listing never say whether it was
-  equal. Otherwise a client could test guesses.
+  equal. Otherwise a client could test guesses. The
+  [length and kinds of characters](management.md#hidden-values) rule out some
+  guesses, which matters for a short value such as a PIN. Showing them is the
+  owner's choice.
 - **Listing.** `list_item_history` names what each change wrote. It shows an old
   value only if the item read shows that field both in the old state and now. A
   password, authenticator key, card number, security code or hidden value is
-  named only. So is a custom field whose name occurs more than once. A client
-  can restore it without seeing it. Bitwarden's own history is not listed. A
-  page ends early rather than exceed the response limit.
+  only described. A custom field whose name occurs more than once is only named.
+  A client can restore both without seeing them. Bitwarden's own history is part
+  of the item read. A page ends early rather than exceed the response limit.
 - **URIs.** They decide where a client offers a password. Their own tools allow
   a separate prompt in the MCP client. A kept URI retains its match rule.
   Clients leave out a URI with a missing or wrong checksum. It keeps its place
@@ -525,7 +536,7 @@ These decisions cover the remaining
 | Permanent deletion of items, emptying the trash, vault purge, deleting a folder with items | Excluded. Bitwarden's clients do this. |
 | Bulk changes | Excluded. One call changes one item. |
 | Import, export, sharing, collections, organization items and administration | Excluded. They change who can read items or move the whole vault. |
-| Reading passwords, hidden values, Bitwarden's history, TOTP seeds and private keys | Excluded |
+| Reading passwords, hidden values, earlier ones of either, TOTP seeds and private keys | Excluded. [Their length and kinds of characters](management.md#hidden-values) are shown. |
 | Hidden field creation, SSH keys, passkey creation | Not offered. An MCP argument would show the secret to the model. |
-| Attachments and Send | Deferred. Files and shared links need their own disclosure rules. |
+| Attachments and Send | Deferred, except for the names and sizes of an item's files. Contents and shared links need their own disclosure rules. |
 | Creating cards and identities, cloning | Not offered. The owner decided on 2026-12-24 to add only favorites, folder rename and secure notes. |

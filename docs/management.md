@@ -124,7 +124,7 @@ password.
 | Tool | Request and result |
 | --- | --- |
 | `search_items` | [Search](#search) every readable value, filter by custom field, state, kind, folder and favorite status, or browse. Return a summary, username, hosts, the [card number parts](#card-numbers) and the values that matched. |
-| `get_item` | Select one ID. Include the search snapshot to detect a change. Request `totp: true` only when the owner explicitly wants a current numeric code. |
+| `get_item` | Select one ID and get [everything about the item](#item-details) in one call, with its history and a description of its [hidden values](#hidden-values). Include the search snapshot to detect a change. Request `totp: true` only when the owner explicitly wants a current numeric code. |
 | `list_folders` | List personal folders, including empty ones. |
 
 ### Search
@@ -133,7 +133,8 @@ One call searches the whole vault, up to 2,000 items. The owner asked for this
 on 2026-12-24, to find with few calls which services hold an old address.
 `search_items` looks at every value that `get_item` shows. Passwords, hidden
 values, links to them, authenticator keys and [card numbers](#card-numbers) do
-not take part, not even as "found" or "not found".
+not take part, not even as "found" or "not found". The name of a hidden field
+does.
 
 | Argument | Meaning |
 | --- | --- |
@@ -163,9 +164,9 @@ value. `name` and `value` can also be lists. Each row then has the fields found.
 | `{"name": "住所", "match": "any"}` | All, with the field where there is one |
 
 The owner chose to match parts of a value on 2026-12-24. The returned value
-tells 京都市 and 東京都 apart. A hidden field counts as missing, so adding a
-field of the same name can fail with `name-in-use`. A missing field does not
-show that the service has no address.
+tells 京都市 and 東京都 apart. A hidden field is found by its name and has
+[`hidden`](#hidden-values) in place of a value. A condition with a `value` never
+finds it. A missing field does not show that the service has no address.
 
 [Spelling differences](../workers/spelling.mjs) do not matter for queries, names
 and values: width, case, hiragana and katakana, spaces, hyphens, サーバー and
@@ -192,16 +193,54 @@ listing.
 
 ### Item details
 
+The owner asked on 2026-12-24 for one call that returns everything about an
+item, including its history. The answer names every part of the item. If a value
+stays hidden, its place says so.
+
 | Detail data | Disclosure |
 | --- | --- |
-| Login | Username and eligible URI strings, including their query and fragment. Strip user information from URL authorities. Omit OTP URIs. |
+| Dates and settings | Creation, revision, archive, trash and password dates, the master password prompt and the login's fill settings |
+| Login | Username and URI strings, including their query and fragment, with their match rule. Strip user information from URL authorities. An OTP URI and text that is not a URL with a host have `uri: null`. |
 | Notes | Ordinary notes and secure-note content. The supported schema has no independent hidden flag for the notes property. |
-| Custom fields | Visible text and Boolean values, and links resolved from the allowed fields of this same item. Never copy a stored linked value. Exclude hidden values, secret targets and recognized seed fields. |
-| Card | Cardholder, brand, expiry month and year, and the [card number parts](#card-numbers). Withhold the rest of the number and the security code. |
+| Custom fields | Names and types of all fields. Visible text and Boolean values, and links resolved from the allowed fields of this same item. Never copy a stored linked value. Hidden fields, links to secrets, recognized seeds and URLs with credentials have [`hidden`](#hidden-values) in place of the value. |
+| Card | Cardholder, brand, expiry month and year, and the [card number parts](#card-numbers). Describe the number and the security code in `hidden`. |
 | Identity | All supported identity properties, including document numbers. |
 | Passkeys | Relying party, user display information and creation date. No private key, signing capability or reusable assertion. |
+| Bitwarden's history | For each replaced password or hidden value the date and [`hidden`](#hidden-values). `field` names the hidden field if the item still has one of that name. |
+| Recludat's history | Up to ten of the newest versions, as `list_item_history` shows them. Fewer if they do not fit into the response. `more` says whether there are others. |
+| Attachments | File names and sizes in bytes. No content, link or key. |
 | One-time code | Current eligible numeric TOTP on explicit request, validity boundary and period. No seed, setup URI, future codes or caller-supplied clock. Archived and trashed items are ineligible. Respect organization and collection limitations. |
-| Other types | SSH keys and newer unsupported item types contribute only to the count. Passwords, Bitwarden's history, raw attachments, private keys and unrecognized properties are excluded. |
+| Other types | SSH keys and newer unsupported item types contribute only to the count. Unrecognized properties are excluded. |
+
+### Hidden values
+
+Hiding means that no tool returns the value. The owner decided on 2026-12-24
+that a client can still see everything else about it, because otherwise it
+cannot create or replace values sensibly. `hidden` takes the place of the
+value:
+
+```json
+{ "type": "hidden", "name": "PIN", "hidden": { "length": 4, "characters": ["digits"] } }
+```
+
+| `hidden` | Meaning |
+| --- | --- |
+| `null` | There is no value. |
+| `length` | Number of characters |
+| `characters` | Which kinds occur, always in this order: `lowercase` (a to z), `uppercase` (A to Z), `digits` (0 to 9), `symbols` (other ASCII), `space` and `other` |
+| Both `null` | There is a value, but an organization does not let this user see it, or it is a URL with credentials. |
+
+`item.hidden` describes `password` and `totp` of a login, and `number` and
+`code` of a card. These names are the ones that `set_item_values` takes. The
+same description appears for custom fields, in both histories and in search
+results. In Bitwarden's history a hidden value is stored together with its name.
+If the item has no hidden field of that name any more, the description covers
+both.
+
+The length and kinds narrow down a short value. A PIN of four digits has 10,000
+possibilities either way, but a client now knows that it is one. Nothing else
+about the value is told, such as a part, a hash, its strength or whether it
+equals another value.
 
 ### Card numbers
 
@@ -222,7 +261,9 @@ can have eight, but the extra two only narrow down the issuer. The first six
 and last four are also the baseline of the payment card industry's
 [truncation formats](https://www.pcisecuritystandards.org/faqs/1091/).
 
-Vault cuts the number, so the middle digits never reach the MCP Worker. A
+`hidden.number` gives the length of the stored text, which the network mostly
+fixes anyway. Vault cuts the number, so the middle digits never reach the MCP
+Worker. A
 query does not match these digits, and a custom field linked to the number
 stays absent. Digits that a person typed after the number, such as a security
 code, can end up in `last4` while the total stays within 19 digits.
@@ -275,7 +316,8 @@ The read tool `list_item_history` lists the
 first. For a folder's ID it lists the earlier names. The item or
 folder must still exist. Pass `nextBefore` as
 `before` for the next page. A `withheld` value is one that the tools never show
-or that `get_item` does not show now.
+or that `get_item` does not show now. [`hidden`](#hidden-values) describes it,
+or is absent if the value was readable then or its field is not certain.
 
 The read tool `list_changes` lists the
 [records of changes](design.md#change-records) that Recludat sent, 50 per page,

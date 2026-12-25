@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { filterEntries, hasTerms, kinds, maxRows } from "../filter.mjs";
-import { operations, slotNames } from "../values.mjs";
-import { visibleField, visibleUri } from "../visible.mjs";
+import { operations, secretNames, secrets, slotNames } from "../values.mjs";
+import { shownField, visibleField, visibleUri } from "../visible.mjs";
 import { check } from "../wire.mjs";
 
 const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
@@ -42,6 +42,17 @@ const cardNumber = v.strictObject({
   first6: v.nullable(v.pipe(v.string(), v.regex(/^[0-9]{6}$/))),
   last4: v.pipe(v.string(), v.regex(/^[0-9]{4}$/)),
 });
+// What a withheld value may tell. Null stands for a value that does not exist.
+const length = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
+const characters = v.pipe(
+  v.array(v.picklist(["lowercase", "uppercase", "digits", "symbols", "space", "other"])),
+  v.minLength(1),
+  v.maxLength(6),
+);
+const hidden = v.nullable(
+  v.strictObject({ length: v.nullable(length), characters: v.nullable(characters) }),
+);
+const matchRules = ["domain", "host", "startsWith", "exact", "regularExpression", "never"];
 const common = {
   id: uuid,
   name: text,
@@ -54,12 +65,25 @@ const common = {
   archived: v.boolean(),
   deleted: v.boolean(),
   username: optionalText,
-  uris: v.array(text),
+  uris: v.array(
+    v.strictObject({
+      uri: optionalText,
+      match: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5))),
+    }),
+  ),
   hasTotp: v.boolean(),
   cardNumber: v.nullable(cardNumber),
 };
 const folder = v.strictObject({ id: uuid, name: text, revisionDate: text });
 const field = v.variant("type", [
+  v.strictObject({ type: v.literal("hidden"), name: optionalText, hidden }),
+  v.strictObject({ type: v.literal("text"), name: optionalText, hidden }),
+  v.strictObject({
+    type: v.literal("linked"),
+    name: optionalText,
+    linkedId: v.optional(v.pipe(v.number(), v.integer(), v.minValue(100), v.maxValue(499))),
+    hidden,
+  }),
   v.strictObject({ type: v.literal("text"), name: optionalText, value: optionalText }),
   v.strictObject({
     type: v.literal("boolean"),
@@ -115,21 +139,7 @@ const code = v.strictObject({
   validUntilMs: v.pipe(v.number(), v.safeInteger()),
 });
 const unsupportedCount = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(10_000));
-const detail = v.strictObject({
-  snapshot,
-  unsupportedCount,
-  item: v.strictObject({
-    ...common,
-    notes: optionalText,
-    fields: v.array(field),
-    card: v.nullable(card),
-    identity: v.nullable(identity),
-    passkeys: v.array(passkey),
-    totp: v.nullable(code),
-  }),
-});
-const history = v.strictObject({
-  snapshot,
+const kept = {
   more: v.boolean(),
   versions: v.pipe(
     v.array(
@@ -145,12 +155,45 @@ const history = v.strictObject({
             name: optionalText,
             withheld: v.boolean(),
             oldValue: v.nullable(v.union([text, v.boolean(), v.array(text)])),
+            hidden: v.optional(hidden),
           }),
         ),
       }),
     ),
     v.maxLength(10),
   ),
+};
+const history = v.strictObject({ snapshot, ...kept });
+const detail = v.strictObject({
+  snapshot,
+  unsupportedCount,
+  history: v.strictObject(kept),
+  item: v.strictObject({
+    ...common,
+    creationDate: text,
+    archivedDate: optionalText,
+    deletedDate: optionalText,
+    passwordRevisionDate: optionalText,
+    reprompt: v.boolean(),
+    autofillOnPageLoad: v.nullable(v.boolean()),
+    httpAuthenticationEnabled: v.nullable(v.boolean()),
+    attachments: v.array(
+      v.strictObject({
+        fileName: optionalText,
+        size: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
+      }),
+    ),
+    passwordHistory: v.array(v.strictObject({ lastUsedDate: text, field: optionalText, hidden })),
+    hidden: v.partial(
+      v.strictObject(Object.fromEntries(secretNames.map((slot) => [slot, hidden]))),
+    ),
+    notes: optionalText,
+    fields: v.array(field),
+    card: v.nullable(card),
+    identity: v.nullable(identity),
+    passkeys: v.array(passkey),
+    totp: v.nullable(code),
+  }),
 });
 const time = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const revision = v.nullable(v.pipe(v.string(), v.maxLength(64)));
@@ -185,6 +228,7 @@ const shown = {
   value: v.nullable(v.union([excerpt, v.boolean()])),
   truncated: v.optional(v.literal(true)),
 };
+const concealed = { name: optionalText, hidden };
 const { id, name, type, folderId, favorite, revisionDate, username, hasTotp } = common;
 const row = v.strictObject({
   id,
@@ -200,14 +244,22 @@ const row = v.strictObject({
   hosts: v.array(text),
   matches: v.pipe(
     v.array(
-      v.strictObject({
-        in: v.picklist(["field", "notes", "uri", "card", "identity", "passkey"]),
-        ...shown,
-      }),
+      v.union([
+        v.strictObject({
+          in: v.picklist(["field", "notes", "uri", "card", "identity", "passkey"]),
+          ...shown,
+        }),
+        v.strictObject({ in: v.literal("field"), ...concealed }),
+      ]),
     ),
     v.maxLength(5),
   ),
-  fields: v.array(v.strictObject({ type: v.picklist(["text", "boolean", "linked"]), ...shown })),
+  fields: v.array(
+    v.union([
+      v.strictObject({ type: v.picklist(["text", "boolean", "linked"]), ...shown }),
+      v.strictObject({ type: v.picklist(["text", "hidden", "linked"]), ...concealed }),
+    ]),
+  ),
 });
 const searchPage = v.strictObject({
   ...page,
@@ -221,8 +273,11 @@ function assertDetails(item, input, now) {
   if (item.type !== 4) check(item.identity === null);
   if (item.type !== 1)
     check(!item.hasTotp && item.username === null && !item.uris.length && !item.passkeys.length);
+  const named = Object.keys(item.hidden);
+  check(named.length === secrets[item.type].length);
+  check(named.every((slot) => secrets[item.type].includes(slot)));
   for (const f of item.fields) {
-    if (f.type === "linked") check(Math.floor(f.linkedId / 100) === item.type);
+    if (f.type === "linked" && "value" in f) check(Math.floor(f.linkedId / 100) === item.type);
   }
   if (item.totp !== null) {
     const { period, validUntilMs } = item.totp;
@@ -242,16 +297,26 @@ function coverage(count, last = true) {
 }
 
 // Apply the same rules to an old value as to the current one.
-function oldValue({ field, name, withheld, oldValue: value }) {
+function oldValue({ field, name, withheld, oldValue: value, hidden: facts }) {
   const target = name === null ? { field } : { field, name };
-  check(!withheld || value === null);
-  check(!["password", "totp", "number", "code"].includes(field) || withheld);
+  check(withheld ? value === null : facts === undefined);
+  check(!secretNames.includes(field) || withheld);
   check(Array.isArray(value) === (field === "uris" && !withheld));
   if (field === "uris" && !withheld)
     return { ...target, withheld, oldValue: value.flatMap(visibleUri) };
   if (withheld || (field === "custom" && !visibleField({ value })))
-    return { ...target, withheld: true };
+    return { ...target, withheld: true, ...(facts === undefined ? {} : { hidden: facts }) };
   return { ...target, withheld, oldValue: value };
+}
+
+function showVersions(versions) {
+  return versions.map(({ id: from, savedAt, restoredFrom, written, ...rest }) => ({
+    version: from,
+    savedAt: new Date(savedAt).toISOString(),
+    ...rest,
+    ...(restoredFrom ? { restoredFrom } : {}),
+    written: written.map(oldValue),
+  }));
 }
 
 async function readHistory({ id, before = null }, expected, source) {
@@ -263,13 +328,7 @@ async function readHistory({ id, before = null }, expected, source) {
   check(!output.more || output.versions.length > 0);
   return {
     snapshot: output.snapshot,
-    versions: output.versions.map(({ id: from, savedAt, restoredFrom, written, ...rest }) => ({
-      version: from,
-      savedAt: new Date(savedAt).toISOString(),
-      ...rest,
-      ...(restoredFrom ? { restoredFrom } : {}),
-      written: written.map(oldValue),
-    })),
+    versions: showVersions(output.versions),
     nextBefore: output.more ? output.versions.at(-1).id : null,
   };
 }
@@ -355,6 +414,7 @@ export async function readTool(name, args, source, now = Date.now) {
       snapshot: stamp,
       item,
       unsupportedCount: count,
+      history: { versions, more },
     } = v.parse(
       detail,
       await source.read({
@@ -371,9 +431,17 @@ export async function readTool(name, args, source, now = Date.now) {
       ...coverage(count),
       item: {
         ...item,
-        uris: item.uris.flatMap(visibleUri),
-        fields: item.fields.filter(visibleField),
+        uris: item.uris.map(({ uri, match }) => ({
+          uri: visibleUri(uri ?? "")[0] ?? null,
+          match: match === null ? null : matchRules[match],
+        })),
+        fields: item.fields.map(shownField),
         kind: kinds[item.type - 1],
+      },
+      history: {
+        versions: showVersions(versions),
+        more,
+        nextBefore: more ? (versions.at(-1)?.id ?? null) : null,
       },
     };
   }

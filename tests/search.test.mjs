@@ -135,7 +135,7 @@ test("One query covers every readable value and names where it was found", () =>
   const rows = [
     item(1, { fields: [field("住所", "京都市"), field("Region", "west")] }),
     item(2, { notes: "first line\nsent to 京都 office\nlast" }),
-    item(3, { uris: ["https://shop.example.test/area?place=京都"] }),
+    item(3, { uris: [{ uri: "https://shop.example.test/area?place=京都", match: 0 }] }),
     item(4, { type: 4, identity: { city: "京都市", state: null } }),
     item(5, { type: 3, card: { cardholderName: "京都 花子", brand: null } }),
     item(6, {
@@ -218,14 +218,14 @@ test("Field filters list values and items without the field", () => {
   assert.deepEqual(found(rows, { ...both, query: "大阪" }), [ids(2)]);
 });
 
-test("Values that get_item withholds cannot influence a search", () => {
+test("Values that get_item withholds cannot influence a search, but their names can", () => {
   const url = new URL("https://example.test/");
   const [name, hidden] = ["owner", "needle"];
   Object.assign(url, { username: name, password: hidden });
   const rows = [
-    item(1, { fields: [field("Link", url.href)], uris: [url.href] }),
+    item(1, { fields: [field("Link", url.href)], uris: [{ uri: url.href, match: null }] }),
     item(2, { fields: [field("Link", "otpauth://totp/a?secret=needle")] }),
-    item(3, { uris: ["otpauth://totp/a?secret=needle"] }),
+    item(3, { uris: [{ uri: "otpauth://totp/a?secret=needle", match: null }] }),
     item(4, { type: 3, cardNumber: { first6: "411111", last4: "9876" } }),
   ];
   for (const filter of [
@@ -233,13 +233,33 @@ test("Values that get_item withholds cannot influence a search", () => {
     { query: "owner" },
     { query: "9876" },
     { query: "411111" },
-    { fields: [{ name: "Link" }] },
     { fields: [{ name: "Link", value: "needle" }] },
   ])
     assert.deepEqual(found(rows, filter), []);
-  const missing = found(rows, { fields: [{ name: "Link", match: "missing" }] });
-  assert.equal(missing.length, rows.length);
+  assert.deepEqual(found(rows, { fields: [{ name: "Link", match: "missing" }] }), [ids(3), ids(4)]);
+  const concealed = { type: "text", name: "Link", hidden: { length: null, characters: null } };
+  const named = find(rows, { fields: [{ name: "link" }] }).rows;
+  assert.deepEqual(
+    named.map((row) => row.fields),
+    [[concealed], [concealed]],
+  );
   assert.deepEqual(find(rows, { query: "example.test" }).rows[0].matches, []);
+});
+
+test("A hidden field is found by its name alone and never by its value", () => {
+  const hidden = { length: 8, characters: ["digits"] };
+  const secret = { type: "hidden", name: "第2パスワード", hidden };
+  const rows = [item(1, { fields: [secret] }), item(2)];
+  const fields = [{ name: "第２ぱすわーど" }];
+  assert.deepEqual(find(rows, { fields }).rows[0].fields, [secret]);
+  assert.deepEqual(find(rows, { query: "第2パス" }).rows[0].matches, [
+    { in: "field", name: secret.name, hidden },
+  ]);
+  assert.deepEqual(found(rows, { fields: [{ ...fields[0], match: "missing" }] }), [ids(2)]);
+  assert.deepEqual(find(rows, { fields: [{ ...fields[0], match: "any" }] }).rows.length, 2);
+  for (const value of ["8", "digits", "1", true, false])
+    assert.deepEqual(found(rows, { fields: [{ ...fields[0], value }] }), []);
+  for (const query of ["digits", "length"]) assert.deepEqual(found(rows, { query }), []);
 });
 
 test("A search returns matches up to its limit and names where to continue", () => {

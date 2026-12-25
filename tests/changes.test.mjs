@@ -34,7 +34,10 @@ test("A new login carries a generated password that no reply contains", (t) =>
     const item = await detail(result.id);
     assert.equal(item.name, login.name);
     assert.equal(item.username, login.username);
-    assert.deepEqual(item.uris, login.uris);
+    assert.deepEqual(
+      item.uris,
+      login.uris.map((uri) => ({ uri, match: null })),
+    );
     assert.equal(item.folderId, folder);
     const password = decrypt(enrollment, created.key, created.login.password);
     assert.match(password, /^[!-~]{24}$/u);

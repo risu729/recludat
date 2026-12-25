@@ -1,5 +1,6 @@
 // What a client may see of a stored URI or custom field. Vault applies these
-// rules before it searches, and the MCP Worker before it answers.
+// rules before it searches, and the MCP Worker before it answers. A field has
+// either a `value` or, if that is withheld, `hidden` in its place.
 function otpUri(text, url) {
   return (
     ["otpauth:", "otpauth-migration:", "steam:"].includes(url?.protocol) ||
@@ -16,6 +17,14 @@ export function visibleField(field) {
   // A scheme-relative or malformed authority can contain credentials even
   // when it cannot be parsed as a standalone URL.
   return url !== null || !/^(?:[a-z][a-z0-9+.-]*:)?\/\/[^/?#]*@/iu.test(normalized);
+}
+
+// Name a field whose value is withheld. No part of its text is described,
+// because only a URL with credentials gets here.
+export function shownField(field) {
+  if (visibleField(field)) return field;
+  const { value: _withheld, ...rest } = field;
+  return { ...rest, hidden: { length: null, characters: null } };
 }
 
 export function visibleUri(raw) {
