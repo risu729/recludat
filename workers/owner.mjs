@@ -7,49 +7,11 @@ import { check } from "./wire.mjs";
 export function authorized(props, consumer, scope) {
   check(props?.consumer === consumer && props.scope === scope);
 }
-export function registration(ctx, role) {
-  authorized(ctx.props, "recludat-owner", "enroll-v1");
-  return (role === "sync" ? ctx.exports.SyncState : ctx.exports.VaultState).getByName("primary");
-}
-export function ownerEntry(role) {
+export function ownerEntry(state) {
   return class Owner extends WorkerEntrypoint {
-    #account() {
-      return registration(this.ctx, role);
-    }
-    async probe(token) {
-      try {
-        return (await this.#account().probe("enroll-v1", token)) === true;
-      } catch {
-        return false;
-      }
-    }
-    async status() {
-      try {
-        return await this.#account().status();
-      } catch {
-        return null;
-      }
-    }
-    async begin(expected, ticket) {
-      try {
-        return await this.#account().begin(expected, ticket);
-      } catch {
-        return null;
-      }
-    }
-    async stage(id, payload) {
-      try {
-        return (await this.#account().stage(id, payload)) === true;
-      } catch {
-        return false;
-      }
-    }
-    async revoke(id) {
-      try {
-        return (await this.#account().revoke(id)) === true;
-      } catch {
-        return false;
-      }
+    async open(token) {
+      authorized(this.ctx.props, "recludat-owner", "enroll-v1");
+      return await this.ctx.exports[state].getByName("primary").open("enroll-v1", token);
     }
   };
 }

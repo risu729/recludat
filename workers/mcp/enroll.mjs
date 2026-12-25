@@ -1,5 +1,6 @@
 import { authorize } from "./access.mjs";
 import { accountLabel, check, exact, fingerprint } from "../wire.mjs";
+import { opened } from "../open.mjs";
 import { generation, newTicket } from "../ticket.mjs";
 
 const base = "/enroll";
@@ -98,8 +99,11 @@ async function connectedAccount(sync) {
 }
 async function operation(request, env) {
   const input = await json(request);
-  const sync = env.OWNER_SYNC;
-  const vault = env.OWNER_VAULT;
+  return await opened(env.OWNER_SYNC, env.ENROLL_SYNC_TOKEN, (sync) =>
+    opened(env.OWNER_VAULT, env.ENROLL_VAULT_TOKEN, (vault) => perform(input, sync, vault)),
+  );
+}
+async function perform(input, sync, vault) {
   const { op, id } = input;
   if (op === "state") {
     exact(input, ["op"]);
@@ -118,8 +122,8 @@ async function operation(request, env) {
   if (op === "clear-saved") {
     exact(input, ["op"]);
     // Each store reports its own failure. The page then counts what is left.
-    const cleared = await Promise.all([sync.clearVersions(), vault.clearReceipts()]);
-    check(cleared.every((done) => done === true));
+    const cleared = await Promise.allSettled([sync.clearVersions(), vault.clearReceipts()]);
+    check(cleared.every(({ value }) => value === true));
     return { ok: true };
   }
   if (op === "start" || op === "revoke") {
@@ -134,10 +138,12 @@ async function operation(request, env) {
     }
     check(visible.state === "empty");
     const ticket = newTicket(input.server);
-    const [syncKey, vaultKey] = await Promise.all([
+    // Wait for both, so that nothing can begin after the cleanup below.
+    const begun = await Promise.allSettled([
       sync.begin(syncId, ticket),
       vault.begin(vaultId, ticket),
     ]);
+    const [syncKey, vaultKey] = begun.map(({ value }) => value);
     try {
       for (const key of [syncKey, vaultKey]) {
         exact(key, ["kty", "crv", "x", "y"]);

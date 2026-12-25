@@ -63,9 +63,9 @@ async function accountDigest(data) {
     ]),
   );
 }
-// Vault deploys before Sync. An old Sync returns the existing string
-// response. Allow that only for an unversioned enrollment without a managed
-// caller. Once pinned, every subsequent read must confirm the same protocol.
+// A source without versions returns a string. Allow that only for an
+// unversioned enrollment without a managed caller. Once pinned, every
+// subsequent read must confirm the same protocol.
 async function pullSource(source, id, pinned) {
   const current = await source.pull(id, "snapshot-v1");
   if (typeof current === "string") {

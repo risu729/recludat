@@ -1,3 +1,4 @@
+import { RpcTarget } from "cloudflare:workers";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
 // Cloudflare signs a token that names the Worker it was issued to. Only that
@@ -9,7 +10,11 @@ let cached;
 function signingKeys(issuer) {
   if (cached?.issuer !== issuer) {
     const address = new URL(issuer + "/.well-known/jwks.json");
-    cached = { issuer, keys: createRemoteJWKSet(address, { timeoutDuration: 5000 }) };
+    // A key that is not known yet is fetched, at most every 30 seconds. The
+    // cache bridges a short failure of the address. A withdrawn key stays valid
+    // here for up to an hour.
+    const options = { timeoutDuration: 5000, cacheMaxAge: 60 * 60 * 1000 };
+    cached = { issuer, keys: createRemoteJWKSet(address, options) };
   }
   return cached.keys;
 }
@@ -33,4 +38,11 @@ export async function calledBy(token, { account, worker, audience }) {
   } catch {
     return false;
   }
+}
+
+// What an accepted caller gets. It can call these operations and nothing else.
+export function grant(operations) {
+  class Grant extends RpcTarget {}
+  Object.assign(Grant.prototype, operations);
+  return new Grant();
 }

@@ -1,6 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { calledBy } from "../caller.mjs";
-import { authorized, ownerEntry, registration } from "../owner.mjs";
+import { calledBy, grant } from "../caller.mjs";
+import { opened } from "../open.mjs";
+import { authorized, ownerEntry } from "../owner.mjs";
 import { expireKept } from "../retention.mjs";
 import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
@@ -10,7 +11,7 @@ import { readHistory, readItem } from "./history.mjs";
 import { Journal } from "./journal.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
-import { identifier } from "../wire.mjs";
+import { check, identifier } from "../wire.mjs";
 import { manage } from "./management.mjs";
 import { Notes } from "./notes.mjs";
 import { publish, exchange } from "./operations.mjs";
@@ -30,98 +31,104 @@ export class VaultState extends DurableObject {
     this.#notes = new Notes(env.PROTECTION_KEY);
     this.#receipts = new Receipts(ctx.storage, env.PROTECTION_KEY);
   }
-  status() {
-    return this.#store.ownerStatus();
-  }
-  // Whether the token identifies the MCP Worker for this permission. For a
-  // reader it also asks the same of Sync about this Worker.
-  async probe(scope, token) {
+  // Returns the operations of one scope to the MCP Worker. The scope names the
+  // audience of its token.
+  async open(scope, token) {
+    const operations = {
+      "read-v1": {
+        read: (request) => this.#read(request),
+        // For the scheduled check: whether Sync recognizes this Worker.
+        connected: () => this.#source(() => true),
+      },
+      "write-v1": { change: (request) => this.#change(request) },
+      "enroll-v1": {
+        status: () => this.#store.ownerStatus(),
+        begin: (expected, ticket) => this.#begin(expected, ticket),
+        stage: (id, payload) => this.#stage(id, payload),
+        revoke: (id) => this.#revoke(id),
+        // Change records outlive a revoke, so the owner needs a way to delete them.
+        receiptCount: () => this.#receipts.count(),
+        clearReceipts: () => this.#clearReceipts(),
+      },
+    };
+    check(Object.hasOwn(operations, scope));
     const { ACCOUNT_ID: account, MCP_WORKER_ID: worker } = this.env;
-    if (!["read-v1", "write-v1", "enroll-v1"].includes(scope)) return false;
-    if (!(await calledBy(token, { account, worker, audience: "recludat-vault/" + scope })))
-      return false;
-    if (scope !== "read-v1") return true;
-    return (await this.env.PROVIDER.probe(await this.env.SOURCE_TOKEN.getToken())) === true;
+    check(await calledBy(token, { account, worker, audience: "recludat-vault/" + scope }));
+    return grant(operations[scope]);
+  }
+  async #source(use) {
+    return await opened(this.env.PROVIDER, this.env.SOURCE_TOKEN, use);
   }
   async alarm() {
     await this.#store.expire(this.ctx.storage);
     await expireKept(this.#receipts, this.ctx.storage);
   }
-  receiptCount() {
-    return this.#receipts.count();
-  }
-  clearReceipts() {
+  #clearReceipts() {
     this.#receipts.clear();
     return this.#receipts.count() === 0;
   }
-  async begin(expected, ticket) {
+  async #begin(expected, ticket) {
     const key = await this.#store.begin(expected, ticket);
     await this.ctx.storage.setAlarm(ticket.expiresAt);
     return key;
   }
-  revoke(id) {
+  #revoke(id) {
     const revoked = this.#store.revoke(id);
     if (revoked) this.#journal.clear();
     return revoked;
   }
-  async stage(id, payload) {
+  async #stage(id, payload) {
     try {
-      return await activate(this.#store, this.env.PROVIDER, openSnapshot, id, payload);
+      return await this.#source((source) =>
+        activate(this.#store, source, openSnapshot, id, payload),
+      );
     } catch {
       return false;
     }
   }
-  async read(request) {
+  async #read(request) {
     try {
       if (request.op === "changes")
         return await readReceipts({ store: this.#store, receipts: this.#receipts }, request);
-      const source = this.env.PROVIDER;
-      const deps = { store: this.#store, notes: this.#notes, source, openSnapshot };
       const withVersions = { history: readHistory, item: readItem }[request.op];
-      return await this.#turns(() =>
+      const read = (source) =>
         withVersions
-          ? withVersions(deps, request)
-          : readAccount(this.#store, source, openSnapshot, request),
-      );
+          ? withVersions({ store: this.#store, notes: this.#notes, source, openSnapshot }, request)
+          : readAccount(this.#store, source, openSnapshot, request);
+      return await this.#turns(() => this.#source(read));
     } catch {
       return null;
     }
   }
-  async change(request) {
+  async #change(request) {
     const deps = {
       store: this.#store,
       journal: this.#journal,
       notes: this.#notes,
       receipts: this.#receipts,
-      source: this.env.PROVIDER,
       openSnapshot,
       prepareChange,
       scheduleExpiry: () => expireKept(this.#receipts, this.ctx.storage),
     };
     try {
-      return await this.#turns(() => changeAccount(deps, request));
+      return await this.#turns(() => {
+        let started = false;
+        const run = (source) => {
+          started = true;
+          return changeAccount({ ...deps, source }, request);
+        };
+        // Without Sync nothing is sent. The journal still knows an earlier call.
+        return this.#source(run).catch((error) => {
+          if (started) throw error;
+          return run({});
+        });
+      });
     } catch {
       return null;
     }
   }
 }
-export class Enrollment extends ownerEntry("vault") {
-  // Change records outlive a revoke, so the owner needs a way to delete them.
-  async receiptCount() {
-    try {
-      return await registration(this.ctx, "vault").receiptCount();
-    } catch {
-      return null;
-    }
-  }
-  async clearReceipts() {
-    try {
-      return (await registration(this.ctx, "vault").clearReceipts()) === true;
-    } catch {
-      return false;
-    }
-  }
-}
+export class Enrollment extends ownerEntry("VaultState") {}
 
 export class SyncIngress extends WorkerEntrypoint {
   async begin(connectionId) {
@@ -155,55 +162,34 @@ export class Pateat extends WorkerEntrypoint {
 // are deployment controls. The MCP Worker authenticates the owner and applies
 // the tool policy. Request arguments never select a connection or an interface.
 export class Management extends WorkerEntrypoint {
-  async probe(token) {
-    try {
-      authorized(this.ctx.props, "recludat-mcp", "read-v1");
-      const account = this.ctx.exports.VaultState.getByName("primary");
-      return (await account.probe("read-v1", token)) === true;
-    } catch {
-      return false;
-    }
+  async open(token) {
+    authorized(this.ctx.props, "recludat-mcp", "read-v1");
+    // Only the local acceptance harness supplies CONTROL. No failed live
+    // request ever switches to another data set.
+    if (this.env.CONTROL && !this.env.PROTECTION_KEY)
+      return grant({ read: (request) => this.#harness(request) });
+    return await this.ctx.exports.VaultState.getByName("primary").open("read-v1", token);
   }
-  async read(request) {
+  async #harness(request) {
     try {
-      const props = this.ctx.props;
-      if (props?.consumer !== "recludat-mcp" || props.scope !== "read-v1") return null;
-      // Only the local acceptance harness supplies CONTROL. No failed live
-      // request ever switches to another data set.
-      if (this.env.CONTROL && !this.env.PROTECTION_KEY) {
-        const connection = this.env.MANAGEMENT_CONNECTION;
-        const reply = await manage(this.env.CONTROL, openSnapshot, connection, request);
-        // The harness has no Sync, so no change and no version either.
-        const history = { versions: [], more: false };
-        return request.op === "item" ? { ...reply, history } : reply;
-      }
-      return await this.ctx.exports.VaultState.getByName("primary").read(request);
+      const connection = this.env.MANAGEMENT_CONNECTION;
+      const reply = await manage(this.env.CONTROL, openSnapshot, connection, request);
+      // The harness has no Sync, so no change and no version either.
+      const history = { versions: [], more: false };
+      return request.op === "item" ? { ...reply, history } : reply;
     } catch {
       return null;
     }
   }
 }
 
-// The only way to change the vault. It has its own binding, so that a reader's
-// binding can never write. A request names one typed operation. It cannot name
+// The only way to change the vault. It has its own binding and audience, so that
+// a reader can never write. A request names one typed operation. It cannot name
 // a route, ciphertext or an account.
 export class Changes extends WorkerEntrypoint {
-  async probe(token) {
-    try {
-      authorized(this.ctx.props, "recludat-mcp", "write-v1");
-      const account = this.ctx.exports.VaultState.getByName("primary");
-      return (await account.probe("write-v1", token)) === true;
-    } catch {
-      return false;
-    }
-  }
-  async change(request) {
-    try {
-      authorized(this.ctx.props, "recludat-mcp", "write-v1");
-      return await this.ctx.exports.VaultState.getByName("primary").change(request);
-    } catch {
-      return null;
-    }
+  async open(token) {
+    authorized(this.ctx.props, "recludat-mcp", "write-v1");
+    return await this.ctx.exports.VaultState.getByName("primary").open("write-v1", token);
   }
 }
 

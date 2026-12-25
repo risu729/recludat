@@ -4,6 +4,7 @@ import * as v from "valibot";
 import { authorize } from "./access.mjs";
 import { changes, changeTool } from "./change.mjs";
 import { inputs, readTool } from "./read.mjs";
+import { opened } from "../open.mjs";
 
 const descriptions = {
   search_items:
@@ -78,11 +79,11 @@ export function makeServer(env) {
       descriptions[name],
       schema,
       { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-      (args) => readTool(name, args, env.MANAGEMENT),
+      (args) => opened(env.MANAGEMENT, env.READ_TOKEN, (account) => readTool(name, args, account)),
     );
   for (const [name, { description, schema, hints }] of Object.entries(changes))
     register(name, description, schema, { readOnlyHint: false, ...hints }, (args) =>
-      changeTool(name, args, env.CHANGES),
+      opened(env.CHANGES, env.WRITE_TOKEN, (account) => changeTool(name, args, account)),
     );
   return server;
 }

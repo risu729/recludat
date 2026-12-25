@@ -446,18 +446,19 @@ password where possible.
    protected with a retired key make `list_changes` fail. An online restoration
    with the prior keys has no independent revocation guarantee.
 
-During the Vault-first rollout an unversioned enrollment or management read can
-still use the former Sync response. The upgraded Sync also accepts the earlier
-Vault call. The first versioned read of an existing row upgrades it in place and
-retires old page handles. Restart that search if necessary. A change needs an
-upgraded Sync. Before that it sends nothing and reports `unknown` or a refusal
-as `unavailable`. An owner page that was open before the release has the earlier
-account mapper. Reload it before connecting an account. Managed reads require
-versioned responses from the outset. A pinned record rejects an older peer or an
-unversioned response. A boolean confirmation cannot validate a versioned read.
-Keep a compatible Sync build when recovering a partially upgraded release. The
-previous Sync code cannot open upgraded records. Restore service by deploying
-the compatible code without rewriting or restoring account data.
+A release that changes the methods between the Workers interrupts Recludat for
+the seconds between the uploads, or until the release is repeated if a step
+fails. Reads fail, the owner page answers an error, and a change sends nothing
+and reports `unknown`, a refusal as `unavailable` or an error. The first
+versioned read of an existing row upgrades it in place and retires old page
+handles. Restart that search if necessary. An owner page that was open before
+the release has the earlier account mapper. Reload it before connecting an
+account. Managed reads require versioned responses from the outset. A pinned
+record rejects an older peer or an unversioned response. A boolean confirmation
+cannot validate a versioned read. Keep a compatible Sync build when recovering a
+partially upgraded release. The previous Sync code cannot open upgraded records.
+Restore service by deploying the compatible code without rewriting or restoring
+account data.
 
 Review the [verification record](research/README.md) before enabling real
 traffic. Keep enrollment outside AI-controlled clients and previews.
