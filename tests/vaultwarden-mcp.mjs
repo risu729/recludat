@@ -167,8 +167,7 @@ async function checkKinds(tool, create, data) {
     }),
   );
   assert.equal(hidden.privateKey.length, "private-marker-key".length);
-  // Changes of the values of an SSH key are not there yet.
-  return [note, card, identity, passkey].map(({ id }) => id);
+  return [note, card, identity, ssh, passkey].map(({ id }) => id);
 }
 
 export async function mcpFixture(t) {

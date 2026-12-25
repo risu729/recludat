@@ -695,36 +695,6 @@ for (const name of ["uri-totp", "v2"])
       assert.deepEqual(results[2].items, []);
     }));
 
-test("An item of a newer type can be moved and trashed, but its values stay as they are", (t) =>
-  compare("v1", async ({ enrollment }) => {
-    const { raw, change, upstream, id } = await open(t, "v1", enrollment, ({ ciphers: [item] }) => {
-      const { password: privateKey, username: publicKey } = item.login;
-      const sshKey = { privateKey, publicKey, keyFingerprint: publicKey };
-      Object.assign(item, { type: 5, login: null, data: null, sshKey });
-    });
-    const before = structuredClone(raw.ciphers[0].sshKey);
-    for (const [op, args] of [
-      ["move", { folderId: folder }],
-      ["favorite", { favorite: true }],
-      ["archive", {}],
-      ["unarchive", {}],
-      ["trash", {}],
-      ["restore", {}],
-    ])
-      assert.equal((await change(op, { id, ...args })).status, "done", op);
-    const sent = upstream.requests.length;
-    const values = [{ field: "name", name: null, value: "New", generate: null }];
-    for (const [op, args] of [
-      ["add-field", { name: "Label", type: "text", value: "Open" }],
-      ["set-values", { values, overwrite: true }],
-    ]) {
-      const { status, reason } = await change(op, { id, ...args });
-      assert.deepEqual([status, reason], ["refused", "unsupported-item"]);
-    }
-    assert.equal(upstream.requests.length, sent);
-    assert.deepEqual(raw.ciphers[0].sshKey, before);
-  }));
-
 test("A new card with a lost answer is found again and never sent twice", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { raw, change, snapshot, upstream } = await open(t, "v1", enrollment);

@@ -241,12 +241,11 @@ value:
 
 `item.hidden` describes `password` and `totp` of a login, `number` and `code` of
 a card, `privateKey` of an SSH key and `pin` of a bank account. These are the
-names that `set_item_values` uses, which cannot change the last two yet. The
-same description appears for custom fields, in both histories and in search
-results. In Bitwarden's history a hidden value is stored together with its name.
-If the item has no hidden field of that name any more, the description covers
-both. An old password that starts with such a name, a colon and a space looks
-the same as an old hidden value.
+names that `set_item_values` takes. The same description appears for custom
+fields, in both histories and in search results. In Bitwarden's history a hidden
+value is stored together with its name. If the item has no hidden field of that
+name any more, the description covers both. An old password that starts with
+such a name, a colon and a space looks the same as an old hidden value.
 
 The length and kinds narrow down a short value. A PIN of four digits has 10,000
 possibilities either way, but a client now knows that it is one. Nothing else
@@ -307,7 +306,7 @@ These tools each make one change to the personal vault. Every call needs the
 | `move_item` | Item ID and folder ID, or null for no folder |
 | `archive_item`, `unarchive_item` | Item ID |
 | `trash_item`, `restore_item` | Item ID. Bitwarden empties the trash after 30 days. |
-| `set_item_values` | Item ID and up to 20 values for name, notes, login, card, identity or existing custom fields. `generate` creates a password. Null clears a value. `overwrite: true` allows replacing existing values. Items of the other types are refused as `unsupported-item`, also by `add_field`. |
+| `set_item_values` | Item ID and up to 20 values for name, notes, existing custom fields and the [values of its type](../workers/values.mjs). Dates have the form `YYYY-MM-DD`. For an SSH key only the private key can be set. `generate` creates a password. Null clears a value. `overwrite: true` allows replacing existing values. |
 | `edit_item_uris` | Item ID, HTTP(S) URIs to add, and URIs to remove as `get_item` shows them |
 | `restore_item_values`, `restore_item_uris` | Item ID and a version from `list_item_history`, with the fields to restore |
 

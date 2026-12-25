@@ -421,6 +421,15 @@ these tools.
   clients, because the item read shows the dates. So five such writes push out
   all older entries. Older entries keep their exact ciphertext. The official
   clients record nothing for other values. The versions in Sync cover those.
+- **Every item type.** The owner decided on 2026-12-24 that Recludat has to
+  handle all of Bitwarden's item types, and that hiding a value must not hide
+  that it exists. For an SSH key a client sets only the private key. Vault reads
+  it with the SDK's importer, as the official clients do, and writes or restores
+  it together with the public key and fingerprint that the importer returns.
+  A key with a passphrase is refused, because the official clients store keys
+  without one. In the newer item types the SDK leaves out a value or date that
+  it cannot read. Vault neither writes there nor restores such a value, because
+  it only looks empty.
 - **Hidden values stay hidden.** No operation changes the name or type of
   a custom field or copies one value into another place. Restoring puts
   a value back only into the field that it came from, and refuses if that

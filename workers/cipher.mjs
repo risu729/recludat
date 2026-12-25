@@ -73,7 +73,22 @@ function covers(admitted, raw) {
   );
 }
 
-const kinds = ["login", "secureNote", "card", "identity"];
+// The content of each item type has a name of its own.
+const kinds = [
+  "login",
+  "secureNote",
+  "card",
+  "identity",
+  "sshKey",
+  "bankAccount",
+  "driversLicense",
+  "passport",
+];
+
+// The provider's name for an SSH key's fingerprint differs from the SDK's.
+function sshKeyOf({ fingerprint: keyFingerprint = null, ...rest }) {
+  return { ...rest, keyFingerprint };
+}
 
 // A full replacement drops every property that this code does not know.
 // Report whether the admitted copy carries all that the provider returned.
@@ -84,10 +99,13 @@ export function complete(raw, admitted) {
   );
   const kind = kinds[admitted.type - 1];
   const own = admitted[kind];
+  let content = own;
   // Legacy responses repeat the first URI outside the list.
+  if (own && kind === "login") content = { ...own, uri: own.uris?.[0]?.uri };
+  if (own && kind === "sshKey") content = sshKeyOf(own);
   const known = {
     ...admitted,
-    [kind]: own && kind === "login" ? { ...own, uri: own.uris?.[0]?.uri } : own,
+    [kind]: content,
     attachments: admitted.attachments?.map((entry) => ({ ...entry, object: "attachment" })),
   };
   if (!covers(known, top)) return false;
@@ -120,8 +138,6 @@ export function patch(item, { values = [], history = [], uris }) {
   return Object.fromEntries([...names].map((name) => [name, next[name]]));
 }
 
-const contents = ["name", "notes", "login", "card", "identity", "secureNote", "fields"];
-
 // Build the provider's update from the encrypted record itself. Whatever the
 // change does not name keeps its exact stored text.
 export function updateOf(item, change) {
@@ -135,7 +151,7 @@ export function updateOf(item, change) {
     lastKnownRevisionDate: item.revisionDate,
     archivedDate: item.archivedDate ?? null,
   };
-  for (const name of [...contents, "passwordHistory", "data"])
+  for (const name of ["name", "notes", ...kinds, "fields", "passwordHistory", "data"])
     if (!empty(item[name])) request[name] = item[name];
   // Providers leave files alone that the request does not name. Old files
   // have no key of their own, and naming one would need a key.
@@ -144,5 +160,6 @@ export function updateOf(item, change) {
     request.attachments2 = Object.fromEntries(
       files.map(({ id, fileName, key }) => [id, { fileName, key }]),
     );
-  return { ...request, ...change };
+  const next = { ...request, ...change };
+  return next.sshKey ? { ...next, sshKey: sshKeyOf(next.sshKey) } : next;
 }

@@ -72,6 +72,11 @@ export const slots = {
   2: shared,
   3: [...shared, ...contents.card],
   4: [...shared, ...contents.identity],
+  // The public key and the fingerprint follow from the private key.
+  5: [...shared, "privateKey"],
+  6: [...shared, ...newer.bankAccount, "pin"],
+  7: [...shared, ...newer.driversLicense],
+  8: [...shared, ...newer.passport],
 };
 
 // The values among them that no tool returns. An item read describes them

@@ -167,7 +167,8 @@ const created = {
 };
 const updateKeys =
   newKeys +
-  " login card identity secureNote fields passwordHistory attachments2 lastKnownRevisionDate archivedDate";
+  " login card identity secureNote sshKey bankAccount driversLicense passport" +
+  " fields passwordHistory attachments2 lastKnownRevisionDate archivedDate";
 
 function closed(body, keys) {
   const known = keys.split(" ");

@@ -711,6 +711,7 @@ dependencies = [
  "bitwarden-core",
  "bitwarden-crypto",
  "bitwarden-random",
+ "bitwarden-ssh",
  "bitwarden-vault",
  "chrono",
  "ciborium",

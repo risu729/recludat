@@ -162,6 +162,8 @@ const limits = {
   uri: 10_000,
   password: 5000,
   value: 5000,
+  privateKey: 5000,
+  publicKey: 5000,
 };
 
 function tooLong(value, name) {
@@ -293,8 +295,6 @@ function admitItem(op, found) {
   if (found.organizationId || !found.edit) return refuse("not-personal");
   const trashed = found.deletedDate != null;
   if (trashed && !["trash", "restore"].includes(op)) return refuse("in-trash");
-  // The update for an item of a newer type cannot be built yet.
-  if (found.type > 4 && !single[op]) return refuse("unsupported-item");
   return null;
 }
 
