@@ -421,6 +421,10 @@ const NEWER: [Newer; 4] = [
     },
 ];
 
+pub(super) fn is_newer(r#type: CipherType) -> bool {
+    NEWER.iter().any(|kind| kind.r#type == r#type)
+}
+
 /// What an item of a newer type contributes to its own read.
 #[derive(Default)]
 struct Properties {
@@ -431,8 +435,8 @@ struct Properties {
 
 impl Newer {
     /// Take only the named properties out of the SDK's object. The pinned SDK
-    /// opens these types leniently: a value that it cannot open is missing
-    /// from the view, although the stored item has one.
+    /// opens a bank account, license or passport leniently: a value that it
+    /// cannot open is missing from the view, although the stored item has one.
     fn read(&self, item: &CipherView, stored: &Cipher) -> Result<Properties, JsValue> {
         let (view, stored) = match self.r#type {
             CipherType::SshKey => (

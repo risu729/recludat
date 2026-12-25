@@ -107,8 +107,9 @@ builds, browser and encrypted durable state with a simulated provider.
    snapshot ID by conditional write. A return to identical bytes still
    invalidates older handles after an intervening change. Reject malformed
    items and unknown key ownership. Unknown item types contribute only to
-   a coverage count. So does a malformed SSH key, bank account, driver's
-   license or passport, because one of them must not block the account.
+   a coverage count. So does an SSH key, bank account, driver's license or
+   passport that is malformed or cannot be opened, because one of them must
+   not block the account.
    The managed Pateat path requires complete admission. Its catalog leaves
    these four types out, because Pateat fills nothing from them.
 6. For management, open at most 2,000 supported items for one search, or a

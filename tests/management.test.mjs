@@ -998,12 +998,13 @@ test("A value of a newer type that cannot be opened is reported, and Pateat neve
   compare("v1", async ({ enrollment }) => {
     const raw = rawFixture("v1");
     const items = newerItems(enrollment);
-    const [, bank, license, passport] = items;
+    const [ssh, bank, license, passport] = items;
     const broken = (text) => text.replace(/^2\..{2}/u, "2.DF");
     bank.bankAccount.bankName = broken(bank.bankAccount.bankName);
     bank.bankAccount.pin = broken(bank.bankAccount.pin);
     license.driversLicense.issueDate = seal(enrollment, "28 February 2020");
-    // One item that cannot be admitted leaves the others readable.
+    // One item that cannot be admitted or opened leaves the others readable.
+    ssh.sshKey.publicKey = broken(ssh.sshKey.publicKey);
     passport.passport.surname = "not encrypted";
     raw.sync.ciphers.push(...items);
     const prepared = newerTypes(raw);
@@ -1018,7 +1019,13 @@ test("A value of a newer type that cannot be opened is reported, and Pateat neve
     assert.equal(account.bankAccount.accountNumber, "1234567");
     assert.deepEqual(account.hidden.pin, { length: null, characters: null });
     assert.deepEqual((await get(license)).unreadable, ["issueDate"]);
-    assert.equal((await readTool("search_items", {}, api)).unsupportedCount, 1);
+    const listed = await readTool("search_items", {}, api);
+    assert.equal(listed.unsupportedCount, 2);
+    assert.deepEqual(
+      listed.items.map(({ kind }) => kind),
+      ["login", "bankAccount", "driversLicense"],
+    );
+    await assert.rejects(readTool("get_item", { id: ssh.id }, api), unavailable);
 
     raw.sync.ciphers.pop();
     const whole = newerTypes(raw);

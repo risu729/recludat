@@ -131,6 +131,7 @@ export function search(items, filter) {
   const rows = [];
   let size = 0;
   for (const [index, source] of items.entries()) {
+    if (source === null) continue;
     if (state !== "all" && stateOf(source) !== state) continue;
     if (kind !== undefined && kinds[source.type - 1] !== kind) continue;
     if (favorite !== undefined && source.favorite !== favorite) continue;

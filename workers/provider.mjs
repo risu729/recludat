@@ -182,7 +182,8 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
       // unrestricted verification handle to the management read path.
       if (
         items.length !== ciphers.length ||
-        items.some((item, index) => item.id !== ciphers[index].id)
+        // Null stands for an item of a newer type that does not open.
+        items.some((item, index) => item !== null && item.id !== ciphers[index].id)
       )
         throw new Error("unavailable");
       return { securityVersion, close: () => opened.free() };
