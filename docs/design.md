@@ -292,18 +292,19 @@ The owner releases an item with a text field called `kogane`:
 | `<Worker ID>+password,<other ID>+passkey` | Each Worker gets only its own part |
 
 Nothing else leaves the item. `+passkey` in particular gives no password. A
-field called `password`, `totp` or `passkey`, or one with `+` or `,` in its
-name, cannot be released. If the owner has several accounts at one service, each
-of their items carries the ID. A Worker that is deleted and created again has a
-new ID.
+field called `password`, `totp`, `passkey` or `kogane` cannot be released, nor
+one with `+`, `,` or a space at either end in its name. If the owner has several
+accounts at one service, each of their items carries the ID. A Worker that is
+deleted and created again has a new ID.
 
 The token names the [calling Worker](../workers/caller.mjs). Two places outside
 that Worker must allow it: the setting `KOGANE_WORKER_IDS` lists the Workers
 that may ask at all, and the item names the Worker. The list stays because the
 change tools can also write the field. It does not stop them from releasing more
-to a Worker that is already listed. The only property of the binding is the
-`url` of the sign-in page, as `new URL(url).href` writes it. It does not
-identify the caller and cannot reach an item that is not released to it.
+to a Worker that is already listed. Besides `consumer`, which is `kogane`, the
+only property of the binding is the `url` of the sign-in page, as
+`new URL(url).href` writes it. It does not identify the caller and cannot reach
+an item that is not released to it.
 
 [Vault chooses the items](../workers/vault/login.mjs). It opens only the logins
 of the personal vault and leaves out archived and deleted ones. The answer is a
@@ -312,15 +313,18 @@ plain value. It names no other item and no other Worker.
 - `login(token)` gives `logins`, one for every released item that matches the
   page. Each has `username`, which can be `null`, and `fields`, an object of the
   released fields. `password` and `totp` are there only if released. `totp` has
-  the code as `value` and its end as `validUntilMs`. The Worker signs in to each
-  account and tells them apart by `username`.
-- `assertion(token, options)` signs what the site asks for and gives
-  `assertion` with `credentialId`, `clientDataJSON`, `authenticatorData`,
-  `signature` and `userHandle`. The options are `challenge`, `rpId`,
-  `allowCredentials`, `userVerification` and `timeout`, with bytes as base64url.
-  Anything else is refused. The origin comes from `url`, so a page on another
-  origin gets nothing. Vault signs only if exactly one released passkey fits.
-  With an empty `allowCredentials` that must be a discoverable one.
+  the code as `value` and its end as `validUntilMs`. It can be over when the
+  answer arrives, so the Worker checks that and asks again. The Worker signs in
+  to each account and tells them apart by `username`.
+- `assertion(token, options)` signs what the site asks for and gives `assertion`
+  with `credentialId`, `clientDataJSON`, `authenticatorData`, `signature` and
+  `userHandle`. The options are `challenge`, `rpId`, `allowCredentials`,
+  `userVerification` and `timeout`, with bytes as base64url. A `transports` list
+  may stay. The Worker leaves out everything else, because a conditional or
+  immediate request and unknown members are refused. The origin comes from
+  `url`, so a page on another origin gets nothing. Vault signs only if exactly
+  one released passkey fits. With an empty `allowCredentials` that must be a
+  discoverable one.
 
 | Status | Meaning |
 | --- | --- |
@@ -347,6 +351,10 @@ plain value. It names no other item and no other Worker.
   `unsupported`, for every listed Worker. A mistake then does not look like a
   missing item. If the item only may match, it is left out instead, because it
   would stop every page.
+- One released item that is `missing` something or `unsupported` stops the whole
+  answer, also if the site names the passkey of another item.
+- About one ID in 10,000 has only the characters of a seed for one-time codes.
+  Alone it is `unsupported`. With any `+` part it works.
 
 All values come from one provider read, which Vault confirms again before any
 answer. A call waits its turn like every other read of the account. An item with

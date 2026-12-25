@@ -834,7 +834,7 @@ test("A listed Worker gets the login released to it through the packaged Workers
       const totp = answer.logins?.[0].totp;
       if (totp) {
         assert.match(totp.value, /^\d{6,8}$/u);
-        assert.ok(Number.isSafeInteger(totp.validUntilMs));
+        assert.ok(Math.abs(totp.validUntilMs - Date.now()) < 120_000);
         delete answer.logins[0].totp;
       }
       return answer;

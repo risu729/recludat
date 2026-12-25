@@ -283,6 +283,9 @@ test("Vault takes only options that a browser would answer for the page", () => 
   const site = { ...options, rpId: "example.test" };
   assert.equal(signRequest({ url }, site).scope.origin, "https://bank.example.test");
   assert.equal(signRequest({ url }, { ...site, rpId: undefined }).scope.rpId, "bank.example.test");
+  const transports = ["internal"];
+  const allowCredentials = [{ type: "public-key", id: "AQID", transports }];
+  assert.ok(signRequest({ url }, { ...site, mediation: "required", allowCredentials }));
   for (const patch of [
     { rpId: "other.test" },
     { rpId: "test" },
@@ -291,6 +294,8 @@ test("Vault takes only options that a browser would answer for the page", () => 
     { challenge: new Uint8Array(32) },
     { allowCredentials: undefined },
     { mediation: "conditional" },
+    { uiMode: "immediate" },
+    { hints: [] },
     { origin: "https://bank.example.test" },
     { extensions: {} },
   ])
