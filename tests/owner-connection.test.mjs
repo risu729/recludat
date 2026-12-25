@@ -16,6 +16,17 @@ import { mcpFixture } from "./vaultwarden-mcp.mjs";
 import { email as serverEmail, seed, start } from "./vaultwarden.mjs";
 import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
 import { rawFixture } from "./fixtures.mjs";
+import {
+  callers,
+  issue as caller,
+  keysAddress,
+  mcp as mcpWorker,
+  network,
+  relay,
+  signer,
+  signingKeys,
+  tester as testerOf,
+} from "./signer.mjs";
 import { owner } from "../workers/mcp/enroll.mjs";
 import { serve } from "../workers/mcp/server.mjs";
 
@@ -53,6 +64,21 @@ const apiHeaders = {
   "cf-access-jwt-assertion": jwt,
 };
 const endpoint = origin + "/enroll/api";
+// A private entrypoint of the owner page. It counts what the page released.
+const released = [];
+const entrypoint = (operations) => ({
+  open(value) {
+    assert.equal(value, "synthetic");
+    return { ...operations, [Symbol.dispose]: () => released.push(operations) };
+  },
+});
+const ownToken = { getToken: async () => "synthetic" };
+const ownerBindings = (sync, vault) => ({
+  OWNER_SYNC: entrypoint(sync),
+  OWNER_VAULT: entrypoint(vault),
+  ENROLL_SYNC_TOKEN: ownToken,
+  ENROLL_VAULT_TOKEN: ownToken,
+});
 test("The owner state names the connected account and survives an unreadable one", async () => {
   const id = crypto.randomUUID();
   const phase = (name) => ({ status: async () => ({ phase: name, id }) });
@@ -72,12 +98,50 @@ test("The owner state names the connected account and survives an unreadable one
       body: '{"op":"state"}',
       headers: apiHeaders,
     });
-    const bindings = { OWNER_SYNC: { ...phase(name), account: answer }, OWNER_VAULT: phase(name) };
+    const bindings = ownerBindings({ ...phase(name), account: answer }, phase(name));
+    released.length = 0;
     const response = await owner(request, { ...conf, ...bindings }, () => async () => publicKey);
     assert.equal(response.status, 200);
     const { revision, ...shown } = await response.json();
     assert.match(revision, /^[0-9a-f]{64}$/u);
     assert.deepEqual(shown, { state: name, account: expected });
+    assert.equal(released.length, 2);
+  }
+});
+test("An enrollment that starts in one store only is cleared in both", async () => {
+  const key = { kty: "EC", crv: "P-256", x: "a", y: "b" };
+  for (const broken of ["sync", "vault"]) {
+    const events = [];
+    const store = (name) => ({
+      status: async () => ({ phase: "empty", id: "90000000-0000-4000-8000-000000000001" }),
+      async begin() {
+        if (name === broken) throw new Error("unavailable");
+        // The other store fails first.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        events.push("begin " + name);
+        return key;
+      },
+      async revoke() {
+        events.push("revoke " + name);
+        return true;
+      },
+    });
+    const bindings = ownerBindings(store("sync"), store("vault"));
+    const send = (message) =>
+      owner(
+        new Request(endpoint, {
+          method: "POST",
+          body: JSON.stringify(message),
+          headers: apiHeaders,
+        }),
+        { ...conf, ...bindings },
+        () => async () => publicKey,
+      );
+    const { revision } = await (await send({ op: "state" })).json();
+    const response = await send({ op: "start", revision, server: "cloud-eu" });
+    assert.equal(response.status, 409);
+    const other = broken === "sync" ? "vault" : "sync";
+    assert.deepEqual(events, ["begin " + other, "revoke sync", "revoke vault"]);
   }
 });
 test("Owner assets and state changes require a separate owner audience and same-origin requests", async () => {
@@ -163,23 +227,6 @@ function protectedKey() {
   return text(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url"));
 }
 
-// The proxy returned by getBindings blocks this thread, which also has to
-// answer the provider's requests. Call the binding inside workerd.
-const relay = `export default {
-  async fetch(request, env) {
-    const [binding, method, ...args] = await request.json();
-    return Response.json(await env[binding][method](...args));
-  },
-};`;
-async function writer(mf, name) {
-  const worker = await mf.getWorker("tester");
-  return async (request) => {
-    const body = JSON.stringify([name, "change", request]);
-    const response = await worker.fetch("https://unit.invalid/", { method: "POST", body });
-    return await response.json();
-  };
-}
-
 const identity = "https://identity.bitwarden.eu";
 const api = "https://api.bitwarden.eu";
 // Pass each request of Sync to the offline Vaultwarden container.
@@ -212,7 +259,7 @@ function forward(request, ops) {
   };
 }
 
-function cloud(base, { records, forwarding, vaultwarden }) {
+function cloud(base, { records, forwarding, vaultwarden, claims }) {
   const ops = [];
   const events = [];
   const raw = rawFixture(records ? "uri-totp" : "v2");
@@ -220,6 +267,7 @@ function cloud(base, { records, forwarding, vaultwarden }) {
   let changed = false;
   const passOn = vaultwarden && forward(vaultwarden, ops);
   const provider = async (req) => {
+    if (req.url === keysAddress) return signingKeys(req);
     try {
       if (passOn) return await passOn(req);
       const body = await req.text();
@@ -291,20 +339,34 @@ function cloud(base, { records, forwarding, vaultwarden }) {
     workers: [
       output(
         "mcp",
-        Object.fromEntries(
-          Object.entries({ ...conf, MCP_HOST: new URL(base).host }).map(([key, v]) => [
-            key,
-            text(v),
-          ]),
-        ),
+        {
+          ...Object.fromEntries(
+            Object.entries({ ...conf, MCP_HOST: new URL(base).host }).map(([key, v]) => [
+              key,
+              text(v),
+            ]),
+          ),
+          ...callers.mcp,
+        },
         "recludat-mcp",
         runtime((req) => {
           assert.ok(req.url === conf.ACCESS_ISSUER + "/cdn-cgi/access/certs");
           return Response.json({ keys: [jwk] });
         }),
       ),
-      output("vault", { PROTECTION_KEY: protectedKey() }),
-      output("sync", { PROTECTION_KEY: protectedKey() }, "recludat-sync", runtime(provider)),
+      output(
+        "vault",
+        { PROTECTION_KEY: protectedKey(), ...callers.vault },
+        "recludat-vault",
+        network(),
+      ),
+      output(
+        "sync",
+        { PROTECTION_KEY: protectedKey(), ...callers.sync },
+        "recludat-sync",
+        runtime(provider),
+      ),
+      signer(claims),
       fixture("tester", relay, {
         GUEST: service("recludat-sync", "Enrollment"),
         OWNER: {
@@ -454,9 +516,13 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
   });
   try {
     const tester = await mf.getBindings("tester");
-    assert.equal(await tester.GUEST.status(), null);
-    assert.equal(await tester.SNOOP.status(), null);
-    assert.equal(await tester.SOURCE.pull(crypto.randomUUID()), null);
+    const call = await testerOf(mf);
+    for (const target of ["GUEST", "SNOOP", "SOURCE", "OWNER", "WRITER"])
+      assert.deepEqual(await call({ target }), { refused: true });
+    const asOwner = async (method, ...args) => {
+      const token = await caller("recludat-sync/enroll-v1", mcpWorker);
+      return await call({ target: "OWNER", token, method, args });
+    };
     assert.equal((await mf.dispatchFetch(base + "/enroll/provider.wasm")).status, 401);
     assert.equal((await mf.dispatchFetch(base + "/enroll/index.html")).status, 404);
     for (const [path, grant] of [
@@ -500,7 +566,7 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     const { revision: seen, ...before } = await ownerState();
     assert.deepEqual(before, { state: "empty", account: null });
     // Only the exact origin of a server is accepted, even past the page.
-    const { id: unused } = await tester.OWNER.status();
+    const { id: unused } = (await asOwner("status")).answer;
     for (const server of [
       "http://vaultwarden.example.test",
       vaultwardenOrigin + "/",
@@ -509,7 +575,7 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
       assert.equal((await submit({ op: "start", revision: seen, server })).status, 409);
       // Sync refuses it as well, without the check in MCP.
       const ticket = { id: crypto.randomUUID(), expiresAt: Date.now() + 60_000, server };
-      assert.equal(await tester.OWNER.begin(unused, ticket), null);
+      assert.deepEqual(await asOwner("begin", unused, ticket), { failed: true });
     }
     const fillIn = async () => {
       await page.fill("#email", email);
@@ -704,19 +770,34 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
     assert.ok(!(await search()).isError);
   }));
 
-test("Only the binding with the write scope can change the vault", () =>
-  withOwner(async ({ search, mf, ops }) => {
+test("Only the binding with the write scope can change the vault", () => {
+  let unknown = false;
+  const claims = {
+    "recludat-sync/source-v1": () => (unknown ? { sub: "worker:" + "d".repeat(32) } : {}),
+  };
+  const check = async ({ search, mf, ops }) => {
     const { items, snapshot } = JSON.parse((await search()).content[0].text);
     const request = { op: "archive", snapshot, args: { id: items[0].id } };
     const count = ops.length;
+    const call = await testerOf(mf);
+    const token = await caller("recludat-vault/write-v1", mcpWorker);
+    const change = (target, message) => call({ target, token, method: "change", args: [message] });
     for (const name of ["WRITER_NO_PROPS", "WRITER_READ_ONLY"])
-      assert.equal(await (await writer(mf, name))(request), null);
+      assert.deepEqual(await change(name, request), { refused: true });
+    // Without Sync nothing can be read or sent.
+    unknown = true;
+    const { answer: stopped } = await change("WRITER", request);
+    assert.deepEqual([stopped.status, stopped.reason], ["refused", "unavailable"]);
+    assert.equal((await search()).isError, true);
+    unknown = false;
     assert.equal(ops.length, count);
     const missing = { ...request, args: { id: crypto.randomUUID() } };
-    const reply = await (await writer(mf, "WRITER"))(missing);
+    const { answer: reply } = await change("WRITER", missing);
     assert.deepEqual([reply.status, reply.reason], ["refused", "not-found"]);
     assert.deepEqual(ops.slice(count), ["sync"]);
-  }));
+  };
+  return withOwner(check, { claims });
+});
 
 test("MCP observes edits in isolated Vaultwarden through the packaged Workers", async (t) => {
   const { check, upstream } = await mcpFixture(t);

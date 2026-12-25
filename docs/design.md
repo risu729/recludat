@@ -30,19 +30,23 @@ owner, audience and expiry independently. It accepts a dedicated browser
 audience for enrollment and a different audience for MCP. The managed
 extension needs its own authenticated transport to Pateat's entrypoint.
 
-As a second identification of the caller, independent of the binding, Vault and
-Sync can check a
+Vault and Sync also identify the calling Worker by a
 [token from Cloudflare](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/).
 The caller has one binding for each receiving Worker and permission, and each
-token is valid for five minutes. The
-[Durable Object checks](../workers/caller.mjs) the signature, the issuer, the
-exact audience and the ID of the Worker, and accepts only a deployed Worker. A
-[scheduled run](../workers/mcp/probe.mjs) of the MCP Worker tries every
-audience on the deployed path every 15 minutes. It reads nothing from the vault
-and records nothing. Cloudflare shows only whether the run succeeded. The
-feature is in beta, and the
-[trial](research/README.md#december-25--tokens-that-identify-a-worker) decides
-how Recludat uses it.
+token is valid for five minutes. The Durable Object
+[checks](../workers/caller.mjs) the signature, the issuer, the exact audience
+and the ID of the Worker, and accepts only a deployed Worker. Its method `open`
+takes the token and returns the operations of that one permission, for as long
+as the caller holds them. Each operation on an account still checks the current
+enrollment. The audiences are `read-v1`, `write-v1` and `enroll-v1` at Vault and
+`source-v1` and `enroll-v1` at Sync. Without a valid token there is no answer,
+also while Cloudflare's signing keys cannot be read. The owner page is then
+unavailable too, and the owner can end the session at the provider instead.
+Receivers keep the keys for up to an hour to bridge a short failure. A
+[scheduled run](../workers/mcp/probe.mjs) of the MCP Worker opens every of these
+entrypoints every 15 minutes during the
+[trial](research/README.md#december-25--tokens-that-identify-a-worker). It reads
+no account. Cloudflare shows only whether the run succeeded.
 
 Rust and WebAssembly do not hide secrets from their hosts. Trust includes the
 enrollment page and its publisher, the managed transport, Pateat, Vault and
@@ -340,20 +344,19 @@ personal items only.
 | Add and remove URIs, restore the URIs of a version | `PUT /ciphers/{id}` | A URI to remove is not visible in the item |
 
 1. **Authorize.** The MCP Worker uses the `CHANGES` binding with the properties
-   `recludat-mcp` and `write-v1`. A request names one operation, its typed
-   values and the snapshot of the client's last read or change. A different
-   current snapshot stops it, and the refusal does not return the current one.
-   The client has to read again. One call can therefore change only a state that
-   the client has read or that its own last change produced, and only once.
-   Recludat has no approval page. The owner decided on 2026-12-24 to have none
-   for overwriting values. The changes here follow the same rule because each
-   one can be undone, except that a
+   `recludat-mcp` and `write-v1` and a token for that audience. A request names
+   one operation, its typed values and the snapshot of the client's last read or
+   change. A different current snapshot stops it, and the refusal does not
+   return the current one. The client has to read again. One call can therefore
+   change only a state that the client has read or that its own last change
+   produced, and only once. Recludat has no approval page. The owner decided on
+   2026-12-24 to have none for overwriting values. The changes here follow the
+   same rule because each one can be undone, except that a
    [deleted folder](#favorites-folders-and-new-items) comes back only as a new
    empty one. By 2026-12-25 the owner had approved every change tool, including
    `create_item` for all kinds of items, for regular use through the MCP Portal.
-   A further change tool needs its own approval there.
-   Tool annotations let a client ask first. Recludat does not know whether it
-   did.
+   A further change tool needs its own approval there. Tool annotations let a
+   client ask first. Recludat does not know whether it did.
 2. **Prepare.** [Vault](../workers/vault/changes.mjs) reads the account again
    and checks the item in its latest state. The
    [WASM module](../crates/bw-client/src/change.rs) generates the password from

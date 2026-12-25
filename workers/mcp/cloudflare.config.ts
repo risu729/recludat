@@ -8,7 +8,6 @@ export default defineConfig({
     compatibilityDate: "2026-12-17",
     workersDev: false,
     previewUrls: false,
-    // Longer apart than the ten minutes for which a receiver keeps the signing keys.
     triggers: [triggers.scheduled({ schedule: "*/15 * * * *" })],
     assets: { runWorkerFirst: true, htmlHandling: "none" },
     env: {

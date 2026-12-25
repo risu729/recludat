@@ -22,11 +22,16 @@ arrive and verify in Recludat's three Workers, so the MCP Worker tries every
 audience on a schedule.
 
 The trial passes if every scheduled run succeeds, over at least one hour and
-one further release. The schedule is longer than the ten minutes for which a
-receiver keeps the signing keys, so each run also fetches them. A missing run
-counts as a failure. After that, decide on the use of the check and remove the
-schedule with a separate API call, because a release without a schedule leaves
-the old one in place.
+one further release. In the first release a receiver kept the signing keys for
+ten minutes, so each run also fetched them. A missing run counts as a failure.
+
+It passed on December 25. All six runs from 06:30 to 07:45 UTC succeeded, the
+last one after a further release. The three Workers had no failed request in
+that time. The private entrypoints therefore require the token from the next
+release on.
+
+After one more hour without a failure, remove the schedule with a separate API
+call, because a release without a schedule leaves the old one in place.
 
 ## December 24 · MCP 2026-07-28 only
 

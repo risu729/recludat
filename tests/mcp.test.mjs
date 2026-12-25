@@ -12,6 +12,7 @@ import { compare } from "./setup.mjs";
 import { setupSnapshot } from "./managed.mjs";
 import { repeatCipher } from "./fixtures.mjs";
 import { output, fixture, service, text } from "./runtime.mjs";
+import { callers, network, relay, signer, tester } from "./signer.mjs";
 import { changeTools, checkAnnotations, readTools } from "./vaultwarden-changes.mjs";
 
 const conf = {
@@ -80,7 +81,7 @@ test("The owner Access application is mandatory before the MCP transport", async
 });
 
 test("An older protocol version can neither start nor call a tool", async () => {
-  const env = { ...conf, MANAGEMENT: { read: () => assert.fail("The vault was read") } };
+  const env = { ...conf, MANAGEMENT: { open: () => assert.fail("The vault was read") } };
   const headers = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
@@ -480,7 +481,7 @@ async function instance(record, ciphertext) {
     log: new Log(LogLevel.ERROR),
     cf: false,
     workers: [
-      output("mcp", bindings, "recludat-mcp", {
+      output("mcp", { ...bindings, ...callers.mcp }, "recludat-mcp", {
         outboundService: {
           type: "fetcher",
           handler(req) {
@@ -490,16 +491,23 @@ async function instance(record, ciphertext) {
           },
         },
       }),
-      output("vault", {
-        CONTROL: service("authority", "Control"),
-        MANAGEMENT_CONNECTION: text(record.connectionId),
-      }),
-      output("sync", {}),
+      output(
+        "vault",
+        {
+          CONTROL: service("authority", "Control"),
+          MANAGEMENT_CONNECTION: text(record.connectionId),
+          ...callers.vault,
+        },
+        "recludat-vault",
+        network(),
+      ),
+      output("sync", callers.sync, "recludat-sync", network()),
+      signer(),
       fixture("authority", readFileSync("tests/control.mjs", "utf8"), {
         FIXTURE: text(JSON.stringify(record)),
         OLD: text(ciphertext),
       }),
-      fixture("tester", "export default {fetch(){return new Response(null,{status:404})}}", {
+      fixture("tester", relay, {
         AUTH: service("authority"),
         NO_PROPS: service("recludat-vault", "Management"),
       }),
@@ -548,7 +556,7 @@ test("An MCP client can list and call the packaged tools through authenticated W
       assert.equal((await invoke("search_items", {})).isError, true);
       const env = await mf.getBindings("tester");
       await env.AUTH.restoreOldData();
-      assert.equal(await env.NO_PROPS.read({ op: "folders", offset: 0, snapshot: null }), null);
+      assert.deepEqual(await (await tester(mf))({ target: "NO_PROPS" }), { refused: true });
       const page = await read("search_items", { limit: 64 });
       assert.equal(page.items.length, 64);
       assert.equal(page.nextOffset, 64);
