@@ -57,7 +57,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           # Test the declarations that only the production build uses.
-          MCP_HOST: mcp.example.test
           CLOUDFLARE_ACCOUNT_ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           MCP_WORKER_ID: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
           VAULT_WORKER_ID: cccccccccccccccccccccccccccccccc
@@ -144,15 +143,12 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node scripts/worker-ids.mjs
       # The deploy action uploads the Build Output; it does not build.
-      # The MCP build declares the host. A build without it would skip it.
       - name: Build and validate the production Workers
         env:
-          MCP_HOST: ${{ secrets.MCP_HOST }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
           VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
         run: |-
-          : "${MCP_HOST:?Missing the protected host}"
           : "${CLOUDFLARE_ACCOUNT_ID:?Missing the account ID}"
           : "${MCP_WORKER_ID:?Missing the ID of the MCP Worker}"
           : "${VAULT_WORKER_ID:?Missing the ID of the Vault Worker}"
