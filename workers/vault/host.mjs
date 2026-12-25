@@ -1,5 +1,4 @@
-// What a browser host may ask Vault on behalf of one managed Pateat. No
-// entrypoint exposes createHost until a Worker needs it.
+// What a browser host may ask Vault on behalf of one managed Pateat.
 // The host keeps the session from its own launch record. The guest supplies
 // only the body, which never selects an account, an enrollment or a launch.
 import { connectionId, generation } from "../ticket.mjs";

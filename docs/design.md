@@ -5,8 +5,9 @@ master password. The management Worker offers five read tools, seventeen tools
 that each make one typed change and a separate
 [owner registration page](management.md). Register only in a trusted
 browser outside AI control. A browser MCP operates the managed browser.
-It receives no vault RPC or enrollment UI. See the
-[verification record](research/README.md) for tests and remaining limits.
+It receives no vault RPC or enrollment UI. Only the private Worker that hosts
+the browser does. See the [verification record](research/README.md) for tests
+and remaining limits.
 
 ## Responsibilities
 
@@ -38,17 +39,19 @@ token is valid for five minutes. The Durable Object
 and the ID of the Worker, and accepts only a deployed Worker. Its method `open`
 takes the token and returns the operations of that one permission, for as long
 as the caller holds them. Each operation on an account still checks the current
-enrollment. The audiences are `read-v1`, `write-v1` and `enroll-v1` at Vault and
-`source-v1` and `enroll-v1` at Sync. Without a valid token there is no answer,
-also while Cloudflare's signing keys cannot be read. The owner page is then
-unavailable too, and the owner can end the session at the provider instead.
-Receivers keep the keys for up to an hour to bridge a short failure. Before the
-token was required, a
+enrollment. The audiences are `read-v1`, `write-v1`, `enroll-v1` and
+`browser-v1` at Vault and `source-v1` and `enroll-v1` at Sync. Without a valid
+token there is no answer, also while Cloudflare's signing keys cannot be read.
+The owner page is then unavailable too, and the owner can end the session at the
+provider instead. Receivers keep the keys for up to an hour to bridge a short
+failure. Before the token was required, a
 [trial](research/README.md#december-25--tokens-that-identify-a-worker) tested it
 on the deployed Workers.
 
-[Kogane](#logins-for-kogane) has the only binding from outside this repository.
-Its Workers send the token with their call, for the audience `kogane-login-v1`.
+Two bindings come from outside this repository.
+[Lustret](#managed-pateat) opens `Browser`, for the audience `browser-v1`. The
+Workers of [Kogane](#logins-for-kogane) send the token with their call, for the
+audience `kogane-login-v1`.
 
 Rust and WebAssembly do not hide secrets from their hosts. Trust includes the
 enrollment page and its publisher, the managed transport, Pateat, Vault and
@@ -161,6 +164,7 @@ connection.
 | --- | --- |
 | Management Worker or enrollment publisher | Assume exposure of all permitted reads and unwanted use of the typed changes. A changed publisher could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
 | Listed Worker of Kogane | It could read the items released to it. Remove its ID from those items and from the list, and replace the affected passwords. |
+| Lustret's Worker, or a credential that can deploy it | It could read the whole catalog and every password, current TOTP code and passkey assertion in it. Vault cannot tell an invented launch from a real one. Unset `LUSTRET_WORKER_ID`, release, and replace every login in the vault. |
 | Site cookie, Chrome or site TLS termination | Revoke affected site sessions and assess any values visible while filling. |
 | Sync token | Revoke the provider connection. Review the upstream actions authorized by the token. |
 | Authorization signing key or epoch | Invalidate affected grants and generations independently of the stored records. |
@@ -186,13 +190,14 @@ running attempt, tab, documents, page and top-level destination before release.
 
 [Private registered reads](../workers/vault/managed.mjs) use the same
 protected account and freshness checks as management. A
-[host module](../workers/vault/host.mjs) turns them into the calls below. No
-entrypoint of Vault exposes it, because no Worker uses it yet. One will be added
-together with its first caller. The `Pateat`
-entrypoint requires the isolated comparison authority and answers nothing in
-production. Neither MCP may supply a session or obtain a catalog.
+[host module](../workers/vault/host.mjs) turns them into the calls below. The
+`Browser` entrypoint gives them to one Worker, the host of the managed browsers
+in [Lustret](https://github.com/risu729/lustret). The setting
+`LUSTRET_WORKER_ID` names it, and without the setting nobody gets an answer. The
+`Pateat` entrypoint requires the isolated comparison authority and answers
+nothing in production. Neither MCP may supply a session or obtain a catalog.
 
-The host will authenticate the launch before it calls Vault:
+The host authenticates the launch before it calls Vault:
 
 1. At launch, `session()` returns the enrolled user, the enrollment generation
    and either the cloud `region` or the origin of the Vaultwarden `server`. The
@@ -216,8 +221,8 @@ once, each launch can have four unanswered requests and the account 32. A scan's
 request nor blocks one that waits or comes later. The host must check the launch
 before it calls Vault and again before it releases the reply.
 
-A refused or failed call answers without a reason: `end` with `false`, the
-others with `null`. A new enrollment needs a new launch.
+A refused or failed call answers `null` without a reason. `end` answers
+nothing. A new enrollment needs a new launch.
 
 - A cold or changed scan requests one provider sync, admits the complete account
   and opens every cipher together. Close the provider before delivering

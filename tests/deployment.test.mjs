@@ -29,6 +29,7 @@ const secret = (name) => ({ type: "secret_text", name });
 const ids = {
   MCP_WORKER_ID: "b".repeat(32),
   VAULT_WORKER_ID: "c".repeat(32),
+  LUSTRET_WORKER_ID: "f".repeat(32),
   KOGANE_WORKER_IDS: "d".repeat(32) + "," + "e".repeat(32),
 };
 const plain = (name, value = ids[name]) => ({ type: "plain_text", name, text: value });
@@ -37,6 +38,7 @@ const callers = {
   vault: () => [
     plain("ACCOUNT_ID", account),
     plain("MCP_WORKER_ID"),
+    plain("LUSTRET_WORKER_ID"),
     plain("KOGANE_WORKER_IDS"),
     oidc("SOURCE_TOKEN", "recludat-sync/source-v1"),
   ],
@@ -337,9 +339,9 @@ test("Only the version that a release replaces can lack the bindings that identi
           ),
         );
         await assert.rejects(checkDeployment(account, "synthetic", host, request, all), refused);
-        // The list of Kogane's Workers came later than the other bindings.
+        // The ID of Lustret's Worker came later than the other bindings.
         const before = checkDeployment(account, "synthetic", host, request);
-        if (name === "KOGANE_WORKER_IDS" && alter === remove) await before;
+        if (name === "LUSTRET_WORKER_ID" && alter === remove) await before;
         else await assert.rejects(before, refused);
       }
   }
@@ -361,7 +363,8 @@ test("Only the version that a release replaces can lack the bindings that identi
   await checkDeployment(account, "synthetic", host, request);
   await assert.rejects(checkDeployment(account, "synthetic", host, request, all), /for sync/u);
   const unnamed = { ...ids, KOGANE_WORKER_IDS: "" };
-  for (const wrong of [undefined, {}, { ...ids, VAULT_WORKER_ID: "" }, unnamed])
+  const without = ["VAULT_WORKER_ID", "LUSTRET_WORKER_ID"].map((name) => ({ ...ids, [name]: "" }));
+  for (const wrong of [undefined, {}, ...without, unnamed])
     await assert.rejects(
       checkDeployment(account, "synthetic", host, assert.fail, { ...all, ids: wrong }),
       { message: "Missing or invalid Worker IDs" },

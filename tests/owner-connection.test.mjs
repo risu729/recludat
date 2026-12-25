@@ -16,6 +16,7 @@ import { mcpFixture } from "./vaultwarden-mcp.mjs";
 import { email as serverEmail, seed, start } from "./vaultwarden.mjs";
 import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
 import { rawFixture } from "./fixtures.mjs";
+import { guest } from "./guest.mjs";
 import { loginRecord } from "./records.mjs";
 import { compare } from "./setup.mjs";
 import {
@@ -23,6 +24,7 @@ import {
   collectors,
   issue as caller,
   keysAddress,
+  lustret,
   mcp as mcpWorker,
   network,
   relay,
@@ -384,6 +386,10 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
           props: { consumer: "recludat-mcp", scope: "write-v1" },
         },
         WRITER_NO_PROPS: service("recludat-vault", "Changes"),
+        BROWSER: {
+          ...service("recludat-vault", "Browser"),
+          props: { consumer: "lustret-runtime", scope: "browser-v1" },
+        },
         LOGIN: {
           ...service("recludat-vault", "KoganeLogin"),
           props: { consumer: "kogane", url: "https://synthetic.example.test/login" },
@@ -845,6 +851,45 @@ test("A listed Worker gets the login released to it through the packaged Workers
     assert.deepEqual(await ask(worker), found);
   };
   await withOwner(check, { records });
+});
+
+test("Lustret's Worker reads the catalog and a value through the packaged Workers", () => {
+  const records = () => rawFixture("uri-totp").sync;
+  const check = async ({ change, mf, ops }) => {
+    const call = await testerOf(mf);
+    const ask = async (method, ...args) => {
+      const token = await caller("recludat-vault/browser-v1", lustret);
+      return (await call({ target: "BROWSER", token, method, args })).answer;
+    };
+    const { region, ...account } = await ask("session");
+    assert.equal(region, "eu");
+    const session = { launchId: crypto.randomUUID(), ...account };
+    const host = {
+      async request(...args) {
+        const reply = await ask("request", ...args);
+        if (!reply) throw new Error("unavailable");
+        return reply;
+      },
+    };
+    const { scan, selection } = guest(host, session);
+    const count = ops.length;
+    const { catalog, revision } = await scan();
+    assert.ok(catalog.items.length > 0);
+    const [{ id }] = catalog.items;
+    const { value } = await selection(revision).field(catalog, id, "login.password", false);
+    assert.ok(value.length > 0);
+    assert.deepEqual(await scan(revision), { kind: "unchanged", revision });
+    assert.deepEqual(ops.slice(count), ["sync", "sync", "sync"]);
+    // A failure gives no reason, and an ended launch loses its scan.
+    const other = { ...session, userId: crypto.randomUUID() };
+    assert.equal(await ask("request", other, { op: "scan", previous: null }), null);
+    const opened = await ask("request", session, { op: "scan", previous: null });
+    await ask("end", session.launchId);
+    assert.equal(await ask("request", session, { op: "finish", scan: opened.scan }), null);
+    change("offline");
+    await assert.rejects(scan(), { message: "unavailable" });
+  };
+  return withOwner(check, { records });
 });
 
 test("MCP observes edits in isolated Vaultwarden through the packaged Workers", async (t) => {
