@@ -4,7 +4,7 @@ import { expireKept } from "../retention.mjs";
 import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
 import { changeAccount } from "./changes.mjs";
-import { createHost, createTurns } from "./host.mjs";
+import { createTurns } from "./host.mjs";
 import { readHistory, readItem } from "./history.mjs";
 import { Journal } from "./journal.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
@@ -21,7 +21,6 @@ export class VaultState extends DurableObject {
   #journal;
   #notes;
   #receipts;
-  #host;
   #turns = createTurns();
   constructor(ctx, env) {
     super(ctx, env);
@@ -29,10 +28,6 @@ export class VaultState extends DurableObject {
     this.#journal = new Journal(ctx.storage, env.PROTECTION_KEY);
     this.#notes = new Notes(env.PROTECTION_KEY);
     this.#receipts = new Receipts(ctx.storage, env.PROTECTION_KEY);
-    this.#host = createHost(
-      { store: this.#store, source: env.PROVIDER, openSnapshot },
-      this.#turns,
-    );
   }
   status() {
     return this.#store.ownerStatus();
@@ -64,23 +59,6 @@ export class VaultState extends DurableObject {
     } catch {
       return false;
     }
-  }
-  async pateatSession() {
-    try {
-      return await this.#host.session();
-    } catch {
-      return null;
-    }
-  }
-  async pateatRequest(session, body) {
-    try {
-      return await this.#host.request(session, body);
-    } catch {
-      return null;
-    }
-  }
-  pateatEnd(launchId) {
-    this.#host.end(launchId);
   }
   async read(request) {
     try {
@@ -134,36 +112,6 @@ export class Enrollment extends ownerEntry("vault") {
   }
 }
 
-// The browser host's binding. The host authenticates the launch and supplies
-// its session on every request. A guest's request reaches only the body.
-export class PateatHost extends WorkerEntrypoint {
-  #vault() {
-    authorized(this.ctx.props, "lustret", "pateat-v1");
-    return this.ctx.exports.VaultState.getByName("primary");
-  }
-  async session() {
-    try {
-      return await this.#vault().pateatSession();
-    } catch {
-      return null;
-    }
-  }
-  async request(session, body) {
-    try {
-      return await this.#vault().pateatRequest(session, body);
-    } catch {
-      return null;
-    }
-  }
-  async end(launchId) {
-    try {
-      await this.#vault().pateatEnd(launchId);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
 export class SyncIngress extends WorkerEntrypoint {
   async begin(connectionId) {
     try {

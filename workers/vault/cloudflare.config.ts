@@ -11,7 +11,6 @@ export default defineConfig({
     exports: {
       SyncIngress: exports.worker(),
       Pateat: exports.worker(),
-      PateatHost: exports.worker(),
       Management: exports.worker(),
       Changes: exports.worker(),
       Enrollment: exports.worker(),

@@ -4,15 +4,13 @@ import { execFileSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:https";
-import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright";
 import { Miniflare, Log, LogLevel } from "miniflare";
-import { decodeJwt, generateKeyPair, exportJWK, SignJWT } from "jose";
+import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { accountUserId, syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
-import { createClient, initSync } from "../packages/client/src/index.ts";
 import { output, text, service, fixture } from "./runtime.mjs";
 import { mcpFixture } from "./vaultwarden-mcp.mjs";
 import { email as serverEmail, seed, start } from "./vaultwarden.mjs";
@@ -21,7 +19,6 @@ import { rawFixture } from "./fixtures.mjs";
 import { owner } from "../workers/mcp/enroll.mjs";
 import { serve } from "../workers/mcp/server.mjs";
 
-initSync({ module: new WebAssembly.Module(readFileSync(".build/credential_client_bg.wasm")) });
 const host = "owner.example.test";
 const origin = "https://" + host;
 const conf = {
@@ -167,25 +164,19 @@ function protectedKey() {
 }
 
 // The proxy returned by getBindings blocks this thread, which also has to
-// answer the provider's requests. Call the host's binding inside workerd.
-const relayHost = `export default {
+// answer the provider's requests. Call the binding inside workerd.
+const relay = `export default {
   async fetch(request, env) {
     const [binding, method, ...args] = await request.json();
     return Response.json(await env[binding][method](...args));
   },
 };`;
-async function hostOf(mf, name = "HOST") {
+async function writer(mf, name) {
   const worker = await mf.getWorker("tester");
-  const call = async (...message) => {
-    const body = JSON.stringify([name, ...message]);
+  return async (request) => {
+    const body = JSON.stringify([name, "change", request]);
     const response = await worker.fetch("https://unit.invalid/", { method: "POST", body });
     return await response.json();
-  };
-  return {
-    session: () => call("session"),
-    request: (session, body) => call("request", session, body),
-    end: (launchId) => call("end", launchId),
-    change: (request) => call("change", request),
   };
 }
 
@@ -314,7 +305,7 @@ function cloud(base, { records, forwarding, vaultwarden }) {
       ),
       output("vault", { PROTECTION_KEY: protectedKey() }),
       output("sync", { PROTECTION_KEY: protectedKey() }, "recludat-sync", runtime(provider)),
-      fixture("tester", relayHost, {
+      fixture("tester", relay, {
         GUEST: service("recludat-sync", "Enrollment"),
         OWNER: {
           ...service("recludat-sync", "Enrollment"),
@@ -323,11 +314,6 @@ function cloud(base, { records, forwarding, vaultwarden }) {
         SNOOP: service("recludat-vault", "Enrollment"),
         SOURCE: service("recludat-sync", "Refresh"),
         PATEAT: service("recludat-vault", "Pateat"),
-        HOST: {
-          ...service("recludat-vault", "PateatHost"),
-          props: { consumer: "lustret", scope: "pateat-v1" },
-        },
-        HOST_NO_PROPS: service("recludat-vault", "PateatHost"),
         WRITER: {
           ...service("recludat-vault", "Changes"),
           props: { consumer: "recludat-mcp", scope: "write-v1" },
@@ -335,10 +321,6 @@ function cloud(base, { records, forwarding, vaultwarden }) {
         WRITER_NO_PROPS: service("recludat-vault", "Changes"),
         WRITER_READ_ONLY: {
           ...service("recludat-vault", "Changes"),
-          props: { consumer: "recludat-mcp", scope: "read-v1" },
-        },
-        HOST_OTHER: {
-          ...service("recludat-vault", "PateatHost"),
           props: { consumer: "recludat-mcp", scope: "read-v1" },
         },
       }),
@@ -373,19 +355,6 @@ function cloud(base, { records, forwarding, vaultwarden }) {
       changed = next;
     },
   };
-}
-
-// Send every message of one scan through the binding.
-async function scanThrough(binding, session) {
-  const { launchId: _, ...account } = session;
-  const { scan } = await binding.request(session, { op: "scan", previous: null });
-  const catalog = await createClient({
-    connectionId: "primary",
-    ...account,
-    exchange: async (raw) => (await binding.request(session, { op: "page", scan, raw })).reply,
-  }).catalog();
-  const { revision } = await binding.request(session, { op: "finish", scan });
-  return { catalog, revision };
 }
 
 async function withOwner(check, { changed = false, ...upstream } = {}) {
@@ -488,7 +457,6 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     assert.equal(await tester.GUEST.status(), null);
     assert.equal(await tester.SNOOP.status(), null);
     assert.equal(await tester.SOURCE.pull(crypto.randomUUID()), null);
-    assert.equal(await tester.HOST.session(), null);
     assert.equal((await mf.dispatchFetch(base + "/enroll/provider.wasm")).status, 401);
     assert.equal((await mf.dispatchFetch(base + "/enroll/index.html")).status, 404);
     for (const [path, grant] of [
@@ -660,7 +628,6 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     await page.click("#confirm");
     await checkUi("#reconnect");
     await restart(true);
-    assert.equal(await tester.HOST.session(), null);
     const count = ops.length;
     assert.equal((await submit(saved)).status, 409);
     assert.equal((await search()).isError, true);
@@ -743,36 +710,12 @@ test("Only the binding with the write scope can change the vault", () =>
     const request = { op: "archive", snapshot, args: { id: items[0].id } };
     const count = ops.length;
     for (const name of ["WRITER_NO_PROPS", "WRITER_READ_ONLY"])
-      assert.equal(await (await hostOf(mf, name)).change(request), null);
+      assert.equal(await (await writer(mf, name))(request), null);
     assert.equal(ops.length, count);
     const missing = { ...request, args: { id: crypto.randomUUID() } };
-    const reply = await (await hostOf(mf, "WRITER")).change(missing);
+    const reply = await (await writer(mf, "WRITER"))(missing);
     assert.deepEqual([reply.status, reply.reason], ["refused", "not-found"]);
     assert.deepEqual(ops.slice(count), ["sync"]);
-  }));
-
-test("Only the browser host's binding serves a managed launch", () =>
-  withOwner(async ({ tester, mf }) => {
-    const browserHost = await hostOf(mf);
-    const { region, ...pinned } = await browserHost.session();
-    assert.equal(region, "eu");
-    assert.equal(pinned.userId, accountUserId);
-    const session = { launchId: crypto.randomUUID(), ...pinned };
-    const start = { op: "scan", previous: null };
-    for (const name of ["HOST_NO_PROPS", "HOST_OTHER"]) {
-      const binding = await hostOf(mf, name);
-      assert.equal(await binding.session(), null);
-      assert.equal(await binding.request(session, start), null);
-      assert.equal(await binding.end(session.launchId), false);
-    }
-    // Neither the management nor the comparison binding knows these operations.
-    await assert.rejects(async () => tester.PATEAT.request(session, start));
-    const held = await scanThrough(browserHost, session);
-    assert.ok(held.catalog.items.length > 0);
-    assert.equal(held.revision.keyGeneration, session.keyGeneration);
-    const { scan } = await browserHost.request(session, start);
-    assert.equal(await browserHost.end(session.launchId), true);
-    assert.equal(await browserHost.request(session, { op: "finish", scan }), null);
   }));
 
 test("MCP observes edits in isolated Vaultwarden through the packaged Workers", async (t) => {
@@ -786,9 +729,8 @@ for (const accountVersion of ["v1", "v2"]) {
     t.after(stop);
     const { token, input, created } = await seed(send, accountVersion);
     const { id } = created;
-    const userId = decodeJwt(token.access_token).sub;
     await withOwner(
-      async ({ client, ops, search, mf }) => {
+      async ({ client, ops, search }) => {
         const tool = async (name, args) => {
           const result = await client.callTool({ name, arguments: args });
           assert.ok(!result.isError);
@@ -801,17 +743,6 @@ for (const accountVersion of ["v1", "v2"]) {
         );
         const { item } = await tool("get_item", { id, snapshot: first.snapshot, totp: true });
         assert.ok(/^[0-9]{6}$/u.test(item.totp.value));
-        // Pateat in the managed browser learns which server the items are from.
-        const browserHost = await hostOf(mf);
-        const { server, ...pinned } = await browserHost.session();
-        assert.equal(server, vaultwardenOrigin);
-        assert.equal(pinned.userId, userId);
-        const session = { launchId: crypto.randomUUID(), ...pinned };
-        const { catalog } = await scanThrough(browserHost, session);
-        assert.deepEqual(
-          catalog.items.map((entry) => entry.id),
-          [id],
-        );
         // An edit on the server shows on the next read.
         const edit = { ...input, favorite: true, lastKnownRevisionDate: created.revisionDate };
         send("/api/ciphers/" + id, edit, token.access_token, "PUT");

@@ -1,4 +1,4 @@
-// Private operations behind the browser host's binding (host.mjs). The host
+// Private operations behind the browser host (host.mjs). The host
 // supplies the user and enrollment from its own authority on every operation.
 import { connectionId, generation } from "../ticket.mjs";
 import { check, exact, fingerprint, identifier, sameStamp, stampOf } from "../wire.mjs";
