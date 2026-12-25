@@ -16,6 +16,8 @@ import { mcpFixture } from "./vaultwarden-mcp.mjs";
 import { email as serverEmail, seed, start } from "./vaultwarden.mjs";
 import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
 import { rawFixture } from "./fixtures.mjs";
+import { loginRecord } from "./records.mjs";
+import { compare } from "./setup.mjs";
 import {
   callers,
   collectors,
@@ -804,24 +806,34 @@ test("Only the binding with the write scope can change the vault", () => {
   return withOwner(check, { claims });
 });
 
-test("A listed Worker gets the login for its page through the packaged Workers", () => {
+test("A listed Worker gets the login released to it through the packaged Workers", async () => {
+  const [worker, another] = collectors;
+  const [username, password] = ["user", "secret"];
+  const login = { username, password, uris: [{ uri: "https://synthetic.example.test" }] };
+  const fields = [{ name: "kogane", value: worker, type: 0 }];
+  let record;
+  await compare("uri-totp", async ({ prepared, enrollment }) => {
+    record = await loginRecord(prepared, enrollment, { login, fields });
+  });
+  const records = () => {
+    const { sync } = rawFixture("uri-totp");
+    Object.assign(sync.ciphers[0], record);
+    return sync;
+  };
   const check = async ({ search, change, mf, ops }) => {
     const call = await testerOf(mf);
-    const ask = async (worker) => {
-      const token = await caller("recludat-vault/kogane-login-v1", worker);
+    const ask = async (id) => {
+      const token = await caller("recludat-vault/kogane-login-v1", id);
       return (await call({ target: "LOGIN", token, method: "login" })).answer;
     };
     const count = ops.length;
     assert.deepEqual(await ask(mcpWorker), { status: "refused" });
     assert.equal(ops.length, count);
-    const [worker] = collectors;
-    const found = await ask(worker);
-    assert.equal(found.status, "ok");
-    const [login, ...others] = found.logins;
-    assert.equal(others.length, 0);
-    assert.deepEqual(Object.keys(login), ["name", "username", "password", "fields"]);
-    assert.ok(login.name === null && login.username.length > 0 && login.password.length > 0);
+    const found = { status: "ok", logins: [{ username, password, fields: {} }] };
+    assert.deepEqual(await ask(worker), found);
     assert.deepEqual(ops.slice(count), ["sync"]);
+    // It is listed, but the item is not released to it.
+    assert.deepEqual(await ask(another), { status: "none" });
     // Reads of the account wait for each other.
     const [again, listed] = await Promise.all([ask(worker), search()]);
     assert.ok(again.status === "ok" && !listed.isError);
@@ -830,9 +842,9 @@ test("A listed Worker gets the login for its page through the packaged Workers",
     change("archive");
     assert.deepEqual(await ask(worker), { status: "none" });
     change(false);
-    assert.equal((await ask(worker)).status, "ok");
+    assert.deepEqual(await ask(worker), found);
   };
-  return withOwner(check, { records: () => rawFixture("uri-totp").sync });
+  await withOwner(check, { records });
 });
 
 test("MCP observes edits in isolated Vaultwarden through the packaged Workers", async (t) => {

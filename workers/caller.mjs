@@ -29,13 +29,13 @@ function signingKeys(issuer) {
   return cached.keys;
 }
 
-// True only for a current token of one of these deployed Workers and for this
-// audience. Throws if the keys cannot be read, which says nothing about the
-// caller.
+// The ID of the calling Worker, only for a current token of one of these
+// deployed Workers and for this audience. Otherwise undefined. Throws if the
+// keys cannot be read, which says nothing about the caller.
 export async function calledBy(token, { account, workers, audience }) {
   try {
-    if (![account, ...workers].every((id) => hex.test(id))) return false;
-    if (typeof token !== "string" || token.length > 8192) return false;
+    if (![account, ...workers].every((id) => hex.test(id))) return undefined;
+    if (typeof token !== "string" || token.length > 8192) return undefined;
     const issuer = "https://oidc.cloudflare.com/accounts/" + account;
     const { payload } = await jwtVerify(token, signingKeys(issuer), {
       issuer,
@@ -45,14 +45,11 @@ export async function calledBy(token, { account, workers, audience }) {
       // Tokens are valid from the second in which they are issued.
       clockTolerance: 10,
     });
-    return (
-      workers.some((id) => payload.sub === "worker:" + id) &&
-      [payload.aud].flat().length === 1 &&
-      payload.execution === "deployed"
-    );
+    if ([payload.aud].flat().length !== 1 || payload.execution !== "deployed") return undefined;
+    return workers.find((id) => payload.sub === "worker:" + id);
   } catch (error) {
     if (error instanceof Unavailable) throw error;
-    return false;
+    return undefined;
   }
 }
 

@@ -56,25 +56,26 @@ export class VaultState extends DurableObject {
     check(await calledBy(token, { account, workers: [worker], audience }));
     return grant(operations[scope]);
   }
-  // One login, or a reason, for a Worker outside Recludat. The caller gets a
+  // The logins released to a Worker outside Recludat, or a reason. The caller gets a
   // plain value in one call, so nothing stays open for it.
   async login(token, input) {
     const { ACCOUNT_ID: account, KOGANE_WORKER_IDS: ids } = this.env;
     const audience = "recludat-vault/kogane-login-v1";
     const request = loginRequest(input);
+    if (!request) return { status: "refused" };
     try {
-      if (!request || !(await calledBy(token, { account, workers: ids.split(","), audience })))
-        return { status: "refused" };
-      return await this.#turns(() => this.#login(request));
+      const worker = await calledBy(token, { account, workers: ids.split(","), audience });
+      if (!worker) return { status: "refused" };
+      return await this.#turns(() => this.#login(request, worker));
     } catch {
       return { status: "unavailable" };
     }
   }
-  async #login(request) {
+  async #login(request, worker) {
     if ((await this.#store.ownerStatus()).phase !== "active") return { status: "disconnected" };
     return await this.#source(async (source) => {
       try {
-        return await readLogin({ store: this.#store, source, openSnapshot }, request);
+        return await readLogin({ store: this.#store, source, openSnapshot }, request, worker);
       } catch (error) {
         if (await disconnected(this.#store, source)) return { status: "disconnected" };
         throw error;
