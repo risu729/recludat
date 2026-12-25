@@ -379,6 +379,10 @@ test("A hidden value shows its length and kinds of characters and nothing else",
       cipher.fields.push({ name: null, type: 3, linkedId, value: encode("stale") });
     const old = (text) => ({ password: encode(text), lastUsedDate: cipher.revisionDate });
     cipher.passwordHistory = ["Field 0: 98765", "Field 9: 98765", "Field 0:98765"].map(old);
+    // An entry of another key cannot be opened.
+    const other = nodeSdk.PureCrypto.make_user_key_aes256_cbc_hmac();
+    const unreadable = nodeSdk.PureCrypto.symmetric_encrypt_string("x", other);
+    cipher.passwordHistory.push({ ...old("x"), password: unreadable });
     const api = await service(prepared, enrollment);
     const { item } = await readTool("get_item", { id: cipher.id }, api, clock);
     const expected = cases.map(([, length, characters]) =>
@@ -395,6 +399,7 @@ test("A hidden value shows its length and kinds of characters and nothing else",
         ["Field 0", 5],
         [null, 14],
         [null, 13],
+        [null, null],
       ],
     );
     exclude(item, ["1234", "aB1!", "!1Ba", "暗証", "98765", "stale", "Field 9"]);
@@ -506,7 +511,7 @@ test("One unusual item does not stop a search of the others", () =>
       value,
       linkedId,
     });
-    odd.fields = [field(2, encode("neither"))];
+    odd.fields = [field(2, encode("neither")), field(2, encode("true"), 100)];
     links.login.username = encode("x".repeat(20_000));
     links.fields = [100, 100].map((linkedId) => field(3, null, linkedId));
     plain.fields = [field(0, encode("Kyoto"))];
@@ -515,9 +520,17 @@ test("One unusual item does not stop a search of the others", () =>
     const { items } = await readTool("search_items", { fields }, api, clock);
     assert.deepEqual(
       items.map((row) => row.fields.map(({ value }) => value?.length ?? value)),
-      [[null], [300, null], [5]],
+      [[null, true], [300, null], [5]],
     );
-    await assert.rejects(api.read(detail(odd.id)), unavailable);
+    // Neither does it stop the read of the item itself.
+    const { item } = await readTool("get_item", { id: odd.id }, api, clock);
+    assert.deepEqual(
+      item.fields.map(({ type, value }) => [type, value]),
+      [
+        ["boolean", null],
+        ["boolean", true],
+      ],
+    );
   }));
 
 test("One call searches the whole vault, and a continuation needs the same snapshot", () =>
@@ -695,6 +708,11 @@ test("Inactive and protected logins withhold codes; a code cannot outlive final 
       assert.equal(item.totp, null);
       assert.equal(item.hasTotp, false);
     }
+    // An organization can hide the values from this user as well.
+    const { item: protectedItem } = await readTool("get_item", { id: restricted.id }, api, clock);
+    const unknown = { length: null, characters: null };
+    assert.deepEqual(protectedItem.hidden, { password: unknown, totp: unknown });
+    assert.deepEqual(protectedItem.fields.find(({ type }) => type === "hidden").hidden, unknown);
     const request = detail(active.id, null, true);
     const valid = await api.read(request);
     let instant = now;

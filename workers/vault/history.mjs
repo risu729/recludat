@@ -6,6 +6,7 @@
 import { openCopies, openNames } from "../provider.mjs";
 import { connectionId, generation } from "../ticket.mjs";
 import { secretNames, slots } from "../values.mjs";
+import { shownField } from "../visible.mjs";
 import { check, exact, stampOf } from "../wire.mjs";
 import { freshAccount } from "./account.mjs";
 import { manage, snapshotOf } from "./management.mjs";
@@ -64,9 +65,9 @@ function describe(target, view, current) {
 // End a page early rather than exceed the response limit of the MCP Worker.
 // Old values that are too large on their own stay out, but can be restored.
 const pageLimit = 200 * 1024;
-function fit(versions) {
+function fit(versions, used = 0) {
   const page = [];
-  let size = 0;
+  let size = used;
   for (const version of versions) {
     let next = version;
     let length = encoder.encode(JSON.stringify(next)).length;
@@ -80,7 +81,7 @@ function fit(versions) {
       ({ length } = encoder.encode(JSON.stringify(next)));
     }
     size += length;
-    if (size > pageLimit && page.length > 0) break;
+    if (size > pageLimit && (page.length > 0 || used > 0)) break;
     page.push(next);
   }
   return page;
@@ -98,7 +99,10 @@ async function describeFolder(copies, found, open) {
 }
 
 async function describeItem(copies, found, open) {
-  const [current, ...views] = await open(openCopies, found, copies);
+  const opened = await open(openCopies, found, copies);
+  const [current, ...views] = opened.map(
+    (view) => view && { ...view, fields: view.fields.map(shownField) },
+  );
   check(current);
   return (index) => ({
     readable: views[index] !== null,
@@ -148,20 +152,16 @@ export async function readHistory(deps, input) {
 
 // One item with its newest versions, from a single fetch of the account. The
 // item always comes whole. Versions that no longer fit into the response stay
-// out, and `more` says so.
+// out, and `more` says so. If the versions cannot be read, the item still can.
 export async function readItem(deps, input) {
   const { id, snapshot } = input;
   const { control } = await freshAccount(deps.store, deps.source, deps.openSnapshot);
-  const { versions, more } = await listVersions(deps, control, { id, snapshot, before: null });
+  const request = { id, snapshot, before: null };
+  const kept = await listVersions(deps, control, request).catch(() => null);
   // Last, so that a current code has not expired meanwhile.
   const reply = await manage(control, deps.openSnapshot, connectionId, input);
-  let size = encoder.encode(JSON.stringify(reply)).length;
-  const fitting = [];
-  for (const version of versions) {
-    size += encoder.encode(JSON.stringify(version)).length;
-    if (size > pageLimit) break;
-    fitting.push(version);
-  }
-  const history = { versions: fitting, more: more || fitting.length < versions.length };
-  return { ...reply, history };
+  if (!kept) return { ...reply, history: null };
+  const versions = fit(kept.versions, encoder.encode(JSON.stringify(reply)).length);
+  const more = kept.more || versions.length < kept.versions.length;
+  return { ...reply, history: { versions, more } };
 }

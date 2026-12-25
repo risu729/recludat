@@ -82,20 +82,25 @@ struct Uri<'a> {
 /// part of the value, a fingerprint or a comparison with another value.
 #[derive(Serialize)]
 struct Hidden {
-    /// Null if an organization does not let this user see the value.
+    /// Null if there is a value that cannot be described, for example because
+    /// an organization does not let this user see it.
     length: Option<usize>,
     characters: Option<Vec<&'static str>>,
 }
 
 impl Hidden {
+    fn unknown() -> Self {
+        Self {
+            length: None,
+            characters: None,
+        }
+    }
+
     /// A missing or empty value gives nothing.
     fn new(value: Option<&str>, permitted: bool) -> Option<Self> {
         let value = value.filter(|text| !text.is_empty())?;
         if !permitted {
-            return Some(Self {
-                length: None,
-                characters: None,
-            });
+            return Some(Self::unknown());
         }
         let used: HashSet<_> = value
             .chars()
@@ -159,9 +164,6 @@ struct Detail<'a> {
     #[serde(flatten)]
     summary: Summary<'a>,
     notes: Option<&'a str>,
-    /// The built-in values that are never shown, by the name that a change
-    /// uses. Null means that there is none.
-    hidden: BTreeMap<&'static str, Option<Hidden>>,
     fields: Vec<CustomField<'a>>,
     card: Option<Card<'a>>,
     identity: Option<Identity<'a>>,
@@ -178,6 +180,9 @@ struct Detail<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Record<'a> {
+    /// The built-in values that are never shown, by the name that a change
+    /// uses. Null means that there is none.
+    hidden: BTreeMap<&'static str, Option<Hidden>>,
     creation_date: String,
     archived_date: Option<String>,
     deleted_date: Option<String>,
@@ -203,7 +208,7 @@ struct Attachment<'a> {
 struct Earlier<'a> {
     last_used_date: String,
     field: Option<&'a str>,
-    hidden: Option<Hidden>,
+    hidden: Hidden,
 }
 
 impl<'a> Earlier<'a> {
@@ -234,7 +239,10 @@ impl<'a> Earlier<'a> {
                 Self {
                     last_used_date: entry.last_used_date.to_rfc3339(),
                     field,
-                    hidden: Hidden::new(Some(value), item.view_password),
+                    // The pinned SDK turns an entry that it cannot open into
+                    // an empty one.
+                    hidden: Hidden::new(Some(value), item.view_password)
+                        .unwrap_or_else(Hidden::unknown),
                 }
             })
             .collect()
@@ -330,7 +338,7 @@ enum Content<'a> {
 #[serde(untagged)]
 enum FieldValue<'a> {
     Text(Option<&'a str>),
-    /// Null in a search if the stored value is neither true nor false.
+    /// Null if the stored value is neither true nor false.
     Boolean(Option<bool>),
     Linked(Option<String>),
 }
@@ -525,16 +533,18 @@ impl Read {
         let number = card.and_then(|view| view.number.as_deref());
         let security_code = card.and_then(|view| view.code.as_deref());
         let conceal = |value: Option<&str>| Hidden::new(value, item.view_password);
-        let mut hidden = BTreeMap::new();
-        if let Some(view) = login {
-            hidden.insert("password", conceal(password));
-            hidden.insert("totp", conceal(view.totp.as_deref()));
-        }
-        if card.is_some() {
-            hidden.insert("number", conceal(number));
-            hidden.insert("code", conceal(security_code));
-        }
         let record = (!searching).then(|| Record {
+            hidden: match (login, card) {
+                (Some(view), _) => BTreeMap::from([
+                    ("password", conceal(password)),
+                    ("totp", conceal(view.totp.as_deref())),
+                ]),
+                (_, Some(_)) => BTreeMap::from([
+                    ("number", conceal(number)),
+                    ("code", conceal(security_code)),
+                ]),
+                _ => BTreeMap::new(),
+            },
             creation_date: item.creation_date.to_rfc3339(),
             archived_date: item.archived_date.map(|date| date.to_rfc3339()),
             deleted_date: item.deleted_date.map(|date| date.to_rfc3339()),
@@ -573,7 +583,6 @@ impl Read {
         let mut detail = Detail {
             summary,
             notes: item.notes.as_deref(),
-            hidden,
             fields: Vec::new(),
             card,
             identity,
@@ -616,11 +625,10 @@ impl Read {
                         Content::Value(FieldValue::Text(raw))
                     }
                 }
-                (FieldType::Boolean, None) => Content::Value(FieldValue::Boolean(match raw {
+                (FieldType::Boolean, _) => Content::Value(FieldValue::Boolean(match raw {
                     None | Some("false") => Some(false),
                     Some("true") => Some(true),
-                    _ if searching => None,
-                    _ => return Err(denied()),
+                    _ => None,
                 })),
                 (FieldType::Linked, Some(target)) => match detail.linked(target.into()) {
                     Some(value) => {
@@ -643,6 +651,8 @@ impl Read {
                 },
                 // A linked field's own text is stale. Never describe it.
                 (FieldType::Linked, None) => Content::Hidden(None),
+                // A hidden field, or a text field that also names a target. The
+                // text can be a copy of the secret there.
                 _ => Content::Hidden(conceal(raw)),
             };
             detail.fields.push(CustomField {

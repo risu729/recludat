@@ -285,9 +285,10 @@ data. Never search a secret as a yes/no oracle.
 The owner chose on 2026-12-24 to describe them. Before, a hidden field left no
 trace in a result, so a client could not tell a missing field from a hidden one
 and learned only from a refused change that a name was in use. The WASM module
-computes the description, so no hidden value leaves it. An item read returns the
-item together with the newest kept versions from one fetch of the account, so
-both belong to the same snapshot.
+computes the description, so these values never leave it. Vault itself withholds
+a field that is a URL with credentials. An item read returns the item together
+with the newest kept versions from one fetch of the account, so both belong to
+the same snapshot.
 
 Vault runs the search, not the MCP Worker. One request reads the account once
 and opens its items once. The WASM module first reduces each item to what an
@@ -409,10 +410,12 @@ these tools.
   format Vault edits the decrypted content in place, including what the SDK
   does not know, and the SDK must then read exactly the intended item.
 - **Bitwarden's own history.** The provider stores the history that a client
-  sends. Vault therefore adds a replaced login password or named hidden value
-  in the format of the official clients, newest first, with at most five
-  entries. Older entries keep their exact ciphertext. The official clients
-  record nothing for other values. The versions in Sync cover those.
+  sends. Vault therefore adds a replaced login password or named hidden value in
+  the format of the official clients, newest first, with at most five entries.
+  Writing the same value again also adds an entry, unlike in the official
+  clients, because the item read shows the dates. So five such writes push out
+  all older entries. Older entries keep their exact ciphertext. The official
+  clients record nothing for other values. The versions in Sync cover those.
 - **Hidden values stay hidden.** No operation changes the name or type of
   a custom field or copies one value into another place. Restoring puts
   a value back only into the field that it came from, and refuses if that

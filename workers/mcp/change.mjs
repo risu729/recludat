@@ -190,7 +190,7 @@ export const changes = {
   set_item_values: {
     op: "set-values",
     description:
-      "Set values of one personal item. Fields are name and notes, a login's username, password and totp (the authenticator key as an otpauth URI or Base32), a card's or identity's properties, and custom with the exact name of an existing custom field, visible or hidden. Give each a value, null to clear it, or for password generate, which creates a new one that is never returned. Filling an empty field needs nothing else. If any field already has a value, the call is refused as not-empty and nothing changes. Set overwrite to true only if the user wants to replace it. The whole earlier item is kept for one year and can be restored, and Bitwarden's own history keeps a replaced password or hidden value. Field types and custom field names cannot change.",
+      "Set values of one personal item. Fields are name and notes, a login's username, password and totp (the authenticator key as an otpauth URI or Base32), a card's or identity's properties, and custom with the exact name of an existing custom field, visible or hidden. Give each a value, null to clear it, or for password generate, which creates a new one that is never returned. Filling an empty field needs nothing else. If any field already has a value, the call is refused as not-empty and nothing changes. Set overwrite to true only if the user wants to replace it. The whole earlier item is kept for one year and can be restored, and Bitwarden's own history keeps the last five replaced passwords or hidden values. Writing the same value again counts as well. Field types and custom field names cannot change.",
     schema: v.strictObject({
       id: uuid,
       values: v.pipe(

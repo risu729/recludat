@@ -49,9 +49,8 @@ const characters = v.pipe(
   v.minLength(1),
   v.maxLength(6),
 );
-const hidden = v.nullable(
-  v.strictObject({ length: v.nullable(length), characters: v.nullable(characters) }),
-);
+const facts = v.strictObject({ length: v.nullable(length), characters: v.nullable(characters) });
+const hidden = v.nullable(facts);
 const matchRules = ["domain", "host", "startsWith", "exact", "regularExpression", "never"];
 const common = {
   id: uuid,
@@ -167,7 +166,7 @@ const history = v.strictObject({ snapshot, ...kept });
 const detail = v.strictObject({
   snapshot,
   unsupportedCount,
-  history: v.strictObject(kept),
+  history: v.nullable(v.strictObject(kept)),
   item: v.strictObject({
     ...common,
     creationDate: text,
@@ -183,7 +182,9 @@ const detail = v.strictObject({
         size: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
       }),
     ),
-    passwordHistory: v.array(v.strictObject({ lastUsedDate: text, field: optionalText, hidden })),
+    passwordHistory: v.array(
+      v.strictObject({ lastUsedDate: text, field: optionalText, hidden: facts }),
+    ),
     hidden: v.partial(
       v.strictObject(Object.fromEntries(secretNames.map((slot) => [slot, hidden]))),
     ),
@@ -297,15 +298,15 @@ function coverage(count, last = true) {
 }
 
 // Apply the same rules to an old value as to the current one.
-function oldValue({ field, name, withheld, oldValue: value, hidden: facts }) {
+function oldValue({ field, name, withheld, oldValue: value, hidden: old }) {
   const target = name === null ? { field } : { field, name };
-  check(withheld ? value === null : facts === undefined);
+  check(withheld ? value === null : old === undefined);
   check(!secretNames.includes(field) || withheld);
   check(Array.isArray(value) === (field === "uris" && !withheld));
   if (field === "uris" && !withheld)
     return { ...target, withheld, oldValue: value.flatMap(visibleUri) };
   if (withheld || (field === "custom" && !visibleField({ value })))
-    return { ...target, withheld: true, ...(facts === undefined ? {} : { hidden: facts }) };
+    return { ...target, withheld: true, ...(old === undefined ? {} : { hidden: old }) };
   return { ...target, withheld, oldValue: value };
 }
 
@@ -414,7 +415,7 @@ export async function readTool(name, args, source, now = Date.now) {
       snapshot: stamp,
       item,
       unsupportedCount: count,
-      history: { versions, more },
+      history: found,
     } = v.parse(
       detail,
       await source.read({
@@ -438,10 +439,10 @@ export async function readTool(name, args, source, now = Date.now) {
         fields: item.fields.map(shownField),
         kind: kinds[item.type - 1],
       },
-      history: {
-        versions: showVersions(versions),
-        more,
-        nextBefore: more ? (versions.at(-1)?.id ?? null) : null,
+      history: found && {
+        versions: showVersions(found.versions),
+        more: found.more,
+        nextBefore: found.more ? (found.versions.at(-1)?.id ?? null) : null,
       },
     };
   }

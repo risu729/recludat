@@ -131,7 +131,8 @@ password.
 
 One call searches the whole vault, up to 2,000 items. The owner asked for this
 on 2026-12-24, to find with few calls which services hold an old address.
-`search_items` looks at every value that `get_item` shows. Passwords, hidden
+`search_items` looks at the values that `get_item` shows, except dates, settings
+and file names. Passwords, hidden
 values, links to them, authenticator keys and [card numbers](#card-numbers) do
 not take part, not even as "found" or "not found". The name of a hidden field
 does.
@@ -207,7 +208,7 @@ stays hidden, its place says so.
 | Identity | All supported identity properties, including document numbers. |
 | Passkeys | Relying party, user display information and creation date. No private key, signing capability or reusable assertion. |
 | Bitwarden's history | For each replaced password or hidden value the date and [`hidden`](#hidden-values). `field` names the hidden field if the item still has one of that name. |
-| Recludat's history | Up to ten of the newest versions, as `list_item_history` shows them. Fewer if they do not fit into the response. `more` says whether there are others. |
+| Recludat's history | Up to ten of the newest versions, as `list_item_history` shows them. Fewer if they do not fit into the response. `more` says whether there are others. `history` is null if they cannot be read. |
 | Attachments | File names and sizes in bytes. No content, link or key. |
 | One-time code | Current eligible numeric TOTP on explicit request, validity boundary and period. No seed, setup URI, future codes or caller-supplied clock. Archived and trashed items are ineligible. Respect organization and collection limitations. |
 | Other types | SSH keys and newer unsupported item types contribute only to the count. Unrecognized properties are excluded. |
@@ -227,8 +228,8 @@ value:
 | --- | --- |
 | `null` | There is no value. |
 | `length` | Number of characters |
-| `characters` | Which kinds occur, always in this order: `lowercase` (a to z), `uppercase` (A to Z), `digits` (0 to 9), `symbols` (other ASCII), `space` and `other` |
-| Both `null` | There is a value, but an organization does not let this user see it, or it is a URL with credentials. |
+| `characters` | Which kinds occur, always in this order: `lowercase` (a to z), `uppercase` (A to Z), `digits` (0 to 9), `symbols` (ASCII punctuation), `space` and `other` |
+| Both `null` | There is a value that cannot be described: an organization does not let this user see it, it is a URL with credentials, or an entry of Bitwarden's history cannot be opened. |
 
 `item.hidden` describes `password` and `totp` of a login, and `number` and
 `code` of a card. These names are the ones that `set_item_values` takes. The
@@ -263,10 +264,10 @@ and last four are also the baseline of the payment card industry's
 
 `hidden.number` gives the length of the stored text, which the network mostly
 fixes anyway. Vault cuts the number, so the middle digits never reach the MCP
-Worker. A
-query does not match these digits, and a custom field linked to the number
-stays absent. Digits that a person typed after the number, such as a security
-code, can end up in `last4` while the total stays within 19 digits.
+Worker. A query does not match these digits, and a custom field linked to the
+number shows the same `hidden`. Digits that a person typed after the number,
+such as a security code, can end up in `last4` while the total stays within 19
+digits.
 
 ### Untrusted values
 

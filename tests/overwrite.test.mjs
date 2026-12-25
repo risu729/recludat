@@ -174,6 +174,16 @@ test("Writing the same secret again does not reveal that it was the same", (t) =
     const { hidden, ...written } = versions[0].written[0];
     assert.deepEqual(written, { field: "password", withheld: true });
     assert.equal(hidden.length, oldPassword.length);
+    // The same holds for a hidden field and for bringing back an equal value.
+    const pin = { field: "custom", name: "Pin" };
+    assert.equal((await call(...set([{ ...pin, value: oldPin }], true))).status, "done");
+    const [{ version }] = (await history()).versions;
+    const back = { version, fields: [pin] };
+    assert.equal((await call("restore_item_values", back)).status, "done");
+    assert.deepEqual(
+      (await get()).item.passwordHistory.map(({ field }) => field),
+      ["Pin", "Pin", null, null],
+    );
   }));
 
 test("Values of the wrong form or place are refused before anything is stored", (t) =>
@@ -570,7 +580,7 @@ test("A URI that clients leave out keeps its place and its text", (t) =>
 
 test("A history page ends before it exceeds the response limit", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { call, history } = await edit(t, "uri-totp", enrollment, (item, encrypt) => {
+    const { call, history, get } = await edit(t, "uri-totp", enrollment, (item, encrypt) => {
       item.fields = Array.from({ length: 20 }, (_, index) => ({
         type: types.text,
         name: encrypt("Field " + index),
@@ -588,10 +598,56 @@ test("A history page ends before it exceeds the response limit", (t) =>
     const first = await history();
     assert.equal(first.versions.length, 2);
     assert.ok(JSON.stringify(first).length < 200 * 1024);
+    // The item itself leaves room for one version only.
+    const whole = await get();
+    assert.equal(whole.item.fields.length, 20);
+    const [{ version }] = first.versions;
+    assert.deepEqual(whole.history, {
+      versions: first.versions.slice(0, 1),
+      more: true,
+      nextBefore: version,
+    });
+    const next = await history({ before: version });
+    assert.equal(next.versions[0].version, first.versions[1].version);
     const last = await history({ before: first.nextBefore });
     assert.equal(last.versions.length, 2);
     assert.equal(last.nextBefore, null);
     assert.equal(last.versions[1].written[0].oldValue, "a".repeat(3500));
+  }));
+
+test("An item can be read without room for its history or if that is unreadable", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const account = await edit(t, "uri-totp", enrollment, (item, encrypt) => {
+      item.fields = Array.from({ length: 30 }, (_, index) => ({
+        type: types.text,
+        name: encrypt("Field " + index),
+        value: encrypt("a".repeat(3500)),
+        linkedId: null,
+      }));
+      item.notes = encrypt("b".repeat(3500));
+    });
+    const { call, get, item, encrypt, source, history } = account;
+    const names = Array.from({ length: 20 }, (_, index) => "Field " + index);
+    const values = names.map((name) => ({ field: "custom", name, value: "c".repeat(3500) }));
+    assert.equal((await call(...set(values, true))).status, "done");
+    assert.equal((await get()).history.versions.length, 1);
+    item().fields.push(
+      ...Array.from({ length: 10 }, (_, index) => ({
+        type: types.text,
+        name: encrypt("More " + index),
+        value: encrypt("d".repeat(3500)),
+        linkedId: null,
+      })),
+    );
+    const cut = await get();
+    assert.equal(cut.item.fields.length, 40);
+    assert.deepEqual(cut.history, { versions: [], more: true, nextBefore: null });
+    assert.equal((await history()).versions.length, 1);
+    source.versions = async () => null;
+    const alone = await get();
+    assert.equal(alone.item.fields.length, 40);
+    assert.equal(alone.history, null);
+    await assert.rejects(history());
   }));
 
 test("History pages, follows the snapshot and needs a personal item", (t) =>
