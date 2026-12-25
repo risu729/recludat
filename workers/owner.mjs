@@ -16,6 +16,13 @@ export function ownerEntry(role) {
     #account() {
       return registration(this.ctx, role);
     }
+    async probe(token) {
+      try {
+        return (await this.#account().probe("enroll-v1", token)) === true;
+      } catch {
+        return false;
+      }
+    }
     async status() {
       try {
         return await this.#account().status();

@@ -56,8 +56,11 @@ jobs:
         run: mise run ci
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          # Test the host declaration that only the production build uses.
+          # Test the declarations that only the production build uses.
           MCP_HOST: mcp.example.test
+          CLOUDFLARE_ACCOUNT_ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          MCP_WORKER_ID: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          VAULT_WORKER_ID: cccccccccccccccccccccccccccccccc
       - name: Validate the Vault Worker
         uses: risu729/wrangler-deploy-action@v4.2.0
         with:
@@ -133,13 +136,26 @@ jobs:
       # Install the locked dependencies before any step that holds the token.
       - name: Install locked dependencies
         run: mise deps
+      # Cloudflare assigned these IDs, so nobody enters them by hand.
+      - name: Read the IDs of the calling Workers
+        id: workers
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/worker-ids.mjs
       # The deploy action uploads the Build Output; it does not build.
       # The MCP build declares the host. A build without it would skip it.
       - name: Build and validate the production Workers
         env:
           MCP_HOST: ${{ secrets.MCP_HOST }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
+          VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
         run: |-
           : "${MCP_HOST:?Missing the protected host}"
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing the account ID}"
+          : "${MCP_WORKER_ID:?Missing the ID of the MCP Worker}"
+          : "${VAULT_WORKER_ID:?Missing the ID of the Vault Worker}"
           mise run check:output
       - name: Release only the current main head
         id: current
@@ -182,6 +198,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           MCP_HOST: ${{ secrets.MCP_HOST }}
+          MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
+          VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
         run: node scripts/check-deployment.mjs vault
@@ -203,6 +221,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           MCP_HOST: ${{ secrets.MCP_HOST }}
+          MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
+          VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
           SYNC_VERSION: ${{ steps.sync.outputs.version-id }}
@@ -240,6 +260,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           MCP_HOST: ${{ secrets.MCP_HOST }}
+          MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
+          VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
           SYNC_VERSION: ${{ steps.sync.outputs.version-id }}

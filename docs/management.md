@@ -389,6 +389,11 @@ password where possible.
    both before MCP. After each deployment compare the active version and
    deployment IDs with the release outputs so far. The API can omit service
    properties. The build tests check the declared properties separately.
+   Before the build, the job [reads the IDs](../scripts/worker-ids.mjs) that
+   Cloudflare gave the MCP and Vault Workers. The build puts them and the
+   account ID into the Workers that identify their callers, and the checks
+   after each deployment compare them. Vault and Sync read Cloudflare's public
+   signing keys from `oidc.cloudflare.com`.
    Metadata cannot establish key strength or exclude concurrent writes.
 3. Verify the two Access applications and deploy MCP only after the management
    and enrollment entrypoints exist. Bind `MCP_HOST`, `ACCESS_ISSUER`,
@@ -416,8 +421,11 @@ password where possible.
    and the owner, and grant no access. Keep the values out of the workflow file,
    the repository and logs. Every check of a deployed MCP Worker requires the
    assets binding, the service bindings and the five settings at full traffic.
-   The check before a release also accepts a deployed version from before the
-   `CHANGES` binding. The released version must have it. The checks also stop at
+   The check before a release also accepts a deployed version of any of the
+   three Workers without the bindings that identify callers. The released
+   version must have them. To take them out again, release a change of these
+   checks and of the bindings together. A plain revert stops at the first
+   check. The checks also stop at
    any custom domain on Vault or Sync and at any other than the protected host
    on MCP. After a release that host must be attached. They cannot read routes.
    Check Access, static asset routing, distinct audiences and the zone's routes

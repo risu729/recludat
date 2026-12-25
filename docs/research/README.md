@@ -11,6 +11,23 @@ readiness.
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 - [Managed username comparisons, December 21](managed-comparison.md)
 
+## December 25 · Tokens that identify a Worker
+
+Cloudflare's
+[OIDC tokens](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/)
+name the Worker they were issued to. The feature is in beta and has no local
+signer. The [local tests](../../tests/caller.test.mjs) use the built Workers
+with a synthetic signer and key. They cannot show that Cloudflare's own tokens
+arrive and verify in Recludat's three Workers, so the MCP Worker tries every
+audience on a schedule.
+
+The trial passes if every scheduled run succeeds, over at least one hour and
+one further release. The schedule is longer than the ten minutes for which a
+receiver keeps the signing keys, so each run also fetches them. A missing run
+counts as a failure. After that, decide on the use of the check and remove the
+schedule with a separate API call, because a release without a schedule leaves
+the old one in place.
+
 ## December 24 · MCP 2026-07-28 only
 
 The MCP Worker also answered 2025-11-25 and earlier. We looked for a caller that
