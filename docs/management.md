@@ -420,8 +420,12 @@ password where possible.
    three Workers without the bindings that identify callers. The released
    version must have them. To take them out again, release a change of these
    checks and of the bindings together. A plain revert stops at the first check.
-   The checks also stop at any custom domain on Vault or Sync and at any other
-   than the protected host on MCP. They cannot read routes. Check Access, static
+   The variable `KOGANE_WORKER_IDS` of the GitHub `production` environment lists
+   the Workers that may ask for a [login](design.md#logins-for-kogane),
+   separated by commas. It comes from the owner's infrastructure repository.
+   Without it nobody can ask. A change takes effect with the next release. The
+   checks also stop at any custom domain on Vault or Sync and at any other than
+   the protected host on MCP. They cannot read routes. Check Access, static
    asset routing, distinct audiences and the zone's routes separately. Avoid
    concurrent changes to configuration or versions.
 4. Verify unauthenticated denial, owner access and rejection of each audience on

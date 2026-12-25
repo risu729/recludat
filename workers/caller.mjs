@@ -1,11 +1,12 @@
 import { RpcTarget } from "cloudflare:workers";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 
 // Cloudflare signs a token that names the Worker it was issued to. Only that
 // Worker's binding can ask for one, so the token identifies the calling Worker.
 // A caller holds one binding for each audience, which names the receiving
 // Worker and a permission. Never log, store or return a token.
 const hex = /^[0-9a-f]{32}$/u;
+class Unavailable extends Error {}
 let cached;
 function signingKeys(issuer) {
   if (cached?.issuer !== issuer) {
@@ -14,28 +15,43 @@ function signingKeys(issuer) {
     // cache bridges a short failure of the address. A withdrawn key stays valid
     // here for up to an hour.
     const options = { timeoutDuration: 5000, cacheMaxAge: 60 * 60 * 1000 };
-    cached = { issuer, keys: createRemoteJWKSet(address, options) };
+    const remote = createRemoteJWKSet(address, options);
+    const keys = async (...args) => {
+      try {
+        return await remote(...args);
+      } catch (error) {
+        if (error instanceof errors.JWKSNoMatchingKey) throw error;
+        throw new Unavailable("unavailable");
+      }
+    };
+    cached = { issuer, keys };
   }
   return cached.keys;
 }
 
-// True only for a current token of this deployed Worker and for this audience.
-export async function calledBy(token, { account, worker, audience }) {
+// True only for a current token of one of these deployed Workers and for this
+// audience. Throws if the keys cannot be read, which says nothing about the
+// caller.
+export async function calledBy(token, { account, workers, audience }) {
   try {
-    if (!hex.test(account) || !hex.test(worker)) return false;
+    if (![account, ...workers].every((id) => hex.test(id))) return false;
     if (typeof token !== "string" || token.length > 8192) return false;
     const issuer = "https://oidc.cloudflare.com/accounts/" + account;
     const { payload } = await jwtVerify(token, signingKeys(issuer), {
       issuer,
       audience,
-      subject: "worker:" + worker,
       algorithms: ["ES256"],
       requiredClaims: ["exp", "iat", "sub"],
       // Tokens are valid from the second in which they are issued.
       clockTolerance: 10,
     });
-    return [payload.aud].flat().length === 1 && payload.execution === "deployed";
-  } catch {
+    return (
+      workers.some((id) => payload.sub === "worker:" + id) &&
+      [payload.aud].flat().length === 1 &&
+      payload.execution === "deployed"
+    );
+  } catch (error) {
+    if (error instanceof Unavailable) throw error;
     return false;
   }
 }

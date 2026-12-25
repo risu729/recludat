@@ -7,6 +7,7 @@ import { fixture, service, text } from "./runtime.mjs";
 export const account = "a".repeat(32);
 export const mcp = "b".repeat(32);
 export const vault = "c".repeat(32);
+export const collectors = ["d".repeat(32), "e".repeat(32)];
 export const issuer = "https://oidc.cloudflare.com/accounts/" + account;
 export const keysAddress = issuer + "/.well-known/jwks.json";
 const { privateKey, publicKey } = await generateKeyPair("ES256");
@@ -78,17 +79,22 @@ export const callers = {
     ENROLL_VAULT_TOKEN: token("recludat-vault/enroll-v1", mcp),
     ENROLL_SYNC_TOKEN: token("recludat-sync/enroll-v1", mcp),
   },
-  vault: { ...known, SOURCE_TOKEN: token("recludat-sync/source-v1", vault) },
+  vault: {
+    ...known,
+    KOGANE_WORKER_IDS: text(collectors.join(",")),
+    SOURCE_TOKEN: token("recludat-sync/source-v1", vault),
+  },
   sync: { ...known, VAULT_WORKER_ID: text(vault) },
 };
 
 // Opens an entrypoint, or with a scope the object itself, and then calls one
-// operation. The proxy of getBindings would block this thread, which also has
+// operation. A plain call names no operation to open for. The proxy of getBindings would block this thread, which also has
 // to answer the Workers' requests.
 export const relay = `export default {
   async fetch(request, env) {
-    const { target, scope, token, method, args = [] } = await request.json();
-    const bound = scope ? env[target].getByName("primary") : env[target];
+    const { target, scope, state, token, method, args = [] } = await request.json();
+    const bound = scope || state ? env[target].getByName("primary") : env[target];
+    if (method === "login") return Response.json({ answer: await bound.login(token, ...args) });
     let operations;
     try {
       operations = scope ? await bound.open(scope, token) : await bound.open(token);

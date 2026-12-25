@@ -48,6 +48,9 @@ entrypoints every 15 minutes during the
 [trial](research/README.md#december-25--tokens-that-identify-a-worker). It reads
 no account. Cloudflare shows only whether the run succeeded.
 
+[Kogane](#logins-for-kogane) has the only binding from outside this repository.
+Its Workers send the token with their call, for the audience `kogane-login-v1`.
+
 Rust and WebAssembly do not hide secrets from their hosts. Trust includes the
 enrollment page and its publisher, the managed transport, Pateat, Vault and
 the principals that can change their code or bindings. A credential able to
@@ -158,6 +161,7 @@ connection.
 | Hypothetical exposure | Consequence and response |
 | --- | --- |
 | Management Worker or enrollment publisher | Assume exposure of all permitted reads and unwanted use of the typed changes. A changed publisher could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
+| Listed Worker of Kogane | It could ask for the login of any site. Take it off the list, release, and replace the affected passwords. |
 | Site cookie, Chrome or site TLS termination | Revoke affected site sessions and assess any values visible while filling. |
 | Sync token | Revoke the provider connection. Review the upstream actions authorized by the token. |
 | Authorization signing key or epoch | Invalidate affected grants and generations independently of the stored records. |
@@ -265,6 +269,58 @@ still matters. The assertion's UP and UV flags describe Pateat's configured
 behavior and cannot be used as evidence of a fresh human approval.
 Return current codes and full assertions. Seeds, private keys and arbitrary
 signing operations stay outside the consumer interface.
+
+## Logins for Kogane
+
+Kogane collects the owner's own account data with one Worker for each service.
+The owner decided on 2026-12-25 that these Workers may read the logins that they
+sign in with. Recludat keeps a list of the Workers, but none of the sites.
+
+`KoganeLogin` has one method, `login(token)`. The token names the
+[calling Worker](../workers/caller.mjs), and Vault accepts only the Worker IDs
+in the setting `KOGANE_WORKER_IDS`. Fixed properties of the binding say what the
+Worker asks for: the `url` of the sign-in page, as `new URL(url).href` writes
+it, and optionally `fields`, `many` or `name`. They do not identify the caller,
+and a listed Worker can ask for any site.
+
+[Vault chooses the item](../workers/vault/login.mjs). It opens only the logins
+of the personal vault and leaves out archived and deleted ones. The answer is a
+plain value. It never says what else is saved.
+
+| Status | Meaning |
+| --- | --- |
+| `ok` | `logins`, each with `name`, `username`, `password` and the named `fields`. A missing username or password is `null`. |
+| `none` | No item matches the page, or none has the requested `name`. |
+| `several` | More than one item is left, or two marked items have the same name. |
+| `missing` | The item lacks the named `field`. With `many`, `name` says which item. |
+| `unsupported` | The match cannot be decided, or a field cannot be returned as text. |
+| `refused` | The token, the Worker or the properties are wrong. |
+| `disconnected` | Only a new enrollment by the owner helps. |
+| `unavailable` | Try again later. |
+
+The owner marks an item with a text field called `kogane`, whose value is its
+name.
+
+- Without `many`, one match is enough. Of several, exactly one must be marked.
+  `name` selects a marked item by its name.
+- With `many`, every marked match is returned. Each needs a name of its own.
+- Vault runs no regular expressions and guesses no missing setting. An item that
+  matches only through such a URI is a possible match. A marked, certain match
+  wins over an unmarked possible one. Every other possible match gives
+  `unsupported`, so that nobody signs in to the wrong account.
+- `fields` names up to 16 text or hidden fields. Each must occur once in the
+  item. A field that looks like a seed for one-time codes is `unsupported`.
+- A matching item whose mark is not one text field, for example because it is
+  hidden or occurs twice, makes the whole answer `unsupported`.
+
+All values come from one provider read, which Vault confirms again before any
+answer. A call waits its turn like every other read of the account. An item with
+a master password prompt is returned as for managed Pateat.
+
+Reasons are an exception among the private entrypoints, which otherwise answer
+every failure alike. A collector runs without a person, and has to know whether
+it may try again. Sync therefore marks an enrollment whose refresh has failed,
+and one whose refresh did not end within 45 seconds counts as lost as well.
 
 ## Shared packages
 

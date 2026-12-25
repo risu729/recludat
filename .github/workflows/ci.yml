@@ -60,6 +60,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           MCP_WORKER_ID: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
           VAULT_WORKER_ID: cccccccccccccccccccccccccccccccc
+          KOGANE_WORKER_IDS: dddddddddddddddddddddddddddddddd
       - name: Validate the Vault Worker
         uses: risu729/wrangler-deploy-action@v4.2.0
         with:
@@ -148,6 +149,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
           VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
+          KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
         run: |-
           : "${CLOUDFLARE_ACCOUNT_ID:?Missing the account ID}"
           : "${MCP_WORKER_ID:?Missing the ID of the MCP Worker}"
@@ -196,6 +198,7 @@ jobs:
           MCP_HOST: ${{ secrets.MCP_HOST }}
           MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
           VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
+          KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
         run: node scripts/check-deployment.mjs vault
@@ -219,6 +222,7 @@ jobs:
           MCP_HOST: ${{ secrets.MCP_HOST }}
           MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
           VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
+          KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
           SYNC_VERSION: ${{ steps.sync.outputs.version-id }}
@@ -258,6 +262,7 @@ jobs:
           MCP_HOST: ${{ secrets.MCP_HOST }}
           MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
           VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
+          KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
           SYNC_VERSION: ${{ steps.sync.outputs.version-id }}

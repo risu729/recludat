@@ -35,6 +35,7 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
     CLOUDFLARE_ACCOUNT_ID = none,
     MCP_WORKER_ID = none,
     VAULT_WORKER_ID = none,
+    KOGANE_WORKER_IDS,
   } = process.env;
   const known = { ACCOUNT_ID: text(CLOUDFLARE_ACCOUNT_ID), MCP_WORKER_ID: text(MCP_WORKER_ID) };
   // Check the release contract before substituting synthetic local bindings.
@@ -86,6 +87,7 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
               props: { consumer: "recludat-vault", scope: "source-v1" },
             },
             ...known,
+            KOGANE_WORKER_IDS: text(KOGANE_WORKER_IDS || none),
             SOURCE_TOKEN: oidc("recludat-sync/source-v1"),
           },
   );

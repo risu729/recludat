@@ -26,13 +26,18 @@ const deployment = {
 };
 const keys = ["PROTECTION_KEY"];
 const secret = (name) => ({ type: "secret_text", name });
-const ids = { MCP_WORKER_ID: "b".repeat(32), VAULT_WORKER_ID: "c".repeat(32) };
+const ids = {
+  MCP_WORKER_ID: "b".repeat(32),
+  VAULT_WORKER_ID: "c".repeat(32),
+  KOGANE_WORKER_IDS: "d".repeat(32) + "," + "e".repeat(32),
+};
 const plain = (name, value = ids[name]) => ({ type: "plain_text", name, text: value });
 const oidc = (name, audience) => ({ type: "oidc_token", name, audience });
 const callers = {
   vault: () => [
     plain("ACCOUNT_ID", account),
     plain("MCP_WORKER_ID"),
+    plain("KOGANE_WORKER_IDS"),
     oidc("SOURCE_TOKEN", "recludat-sync/source-v1"),
   ],
   sync: () => [plain("ACCOUNT_ID", account), plain("MCP_WORKER_ID"), plain("VAULT_WORKER_ID")],
@@ -298,6 +303,7 @@ test("Only the management binding reaches the read service and only owner bindin
 test("Only the version that a release replaces can lack the bindings that identify callers", async () => {
   const release = { version: id, deployment: deployment.id };
   const all = { ids, vault: release, sync: release, mcp: release };
+  const remove = (bindings, index) => bindings.splice(index, 1);
   for (const worker of ["vault", "sync", "mcp"]) {
     const names = callers[worker]().map(({ name }) => name);
     const altered = (alter) =>
@@ -312,7 +318,7 @@ test("Only the version that a release replaces can lack the bindings that identi
     await assert.rejects(checkDeployment(account, "synthetic", host, old, all), refused);
     for (const name of names)
       for (const alter of [
-        (bindings, index) => bindings.splice(index, 1),
+        remove,
         (bindings, index) => {
           bindings[index].type = "json";
         },
@@ -330,8 +336,11 @@ test("Only the version that a release replaces can lack the bindings that identi
             bindings.findIndex((b) => b.name === name),
           ),
         );
-        await assert.rejects(checkDeployment(account, "synthetic", host, request), refused);
         await assert.rejects(checkDeployment(account, "synthetic", host, request, all), refused);
+        // The list of Kogane's Workers came later than the other bindings.
+        const before = checkDeployment(account, "synthetic", host, request);
+        if (name === "KOGANE_WORKER_IDS" && alter === remove) await before;
+        else await assert.rejects(before, refused);
       }
   }
   // The API may leave out what a token binding was declared with.
@@ -351,7 +360,8 @@ test("Only the version that a release replaces can lack the bindings that identi
   });
   await checkDeployment(account, "synthetic", host, request);
   await assert.rejects(checkDeployment(account, "synthetic", host, request, all), /for sync/u);
-  for (const wrong of [undefined, {}, { ...ids, VAULT_WORKER_ID: "" }])
+  const unnamed = { ...ids, KOGANE_WORKER_IDS: "" };
+  for (const wrong of [undefined, {}, { ...ids, VAULT_WORKER_ID: "" }, unnamed])
     await assert.rejects(
       checkDeployment(account, "synthetic", host, assert.fail, { ...all, ids: wrong }),
       { message: "Missing or invalid Worker IDs" },

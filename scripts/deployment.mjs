@@ -13,7 +13,7 @@ const contract = {
 };
 // Which Workers a Worker recognizes, and the audiences of the tokens it can get.
 const recognized = {
-  vault: ["MCP_WORKER_ID"],
+  vault: ["MCP_WORKER_ID", "KOGANE_WORKER_IDS"],
   sync: ["MCP_WORKER_ID", "VAULT_WORKER_ID"],
   mcp: [],
 };
@@ -29,23 +29,30 @@ const audiences = {
 };
 const hostname = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]+$/u;
 const hex = /^[0-9a-f]{32}$/u;
+// This one can name several Workers.
+const list = "KOGANE_WORKER_IDS";
+const hexes = /^[0-9a-f]{32}(?:,[0-9a-f]{32})*$/u;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
 // The number of bindings that identify callers, or undefined if one is wrong.
-// The version that a release replaces can predate them all. The released
-// version must have them, with the values that the build received.
+// The version that a release replaces can predate them all, or only the list of
+// Kogane's Workers. The released version must have them, with the values that
+// the build received.
 function callerBindings(worker, bindings, ids) {
-  const texts = recognized[worker].length ? ["ACCOUNT_ID", ...recognized[worker]] : [];
+  const has = (name) => bindings.some((b) => b.name === name);
+  const texts = (recognized[worker].length ? ["ACCOUNT_ID", ...recognized[worker]] : []).filter(
+    (name) => ids || name !== list || has(name),
+  );
   const tokens = Object.entries(audiences[worker]);
   const names = [...texts, ...tokens.map(([name]) => name)];
-  if (!ids && !bindings.some((b) => names.includes(b.name))) return 0;
+  if (!ids && !names.some(has)) return 0;
   const valid =
     texts.every((name) =>
       bindings.some(
         (b) =>
           b.name === name &&
           b.type === "plain_text" &&
-          (ids ? b.text === ids[name] : hex.test(b.text)),
+          (ids ? b.text === ids[name] : (name === list ? hexes : hex).test(b.text)),
       ),
     ) &&
     tokens.every(([name, audience]) =>
@@ -193,7 +200,7 @@ export async function checkDeployment(
     throw new Error("Missing or invalid deployment configuration");
   }
   const ids = released && { ACCOUNT_ID: account, ...released.ids };
-  if (ids && !recognized.sync.every((name) => hex.test(ids[name])))
+  if (ids && !(recognized.sync.every((name) => hex.test(ids[name])) && hexes.test(ids[list])))
     throw new Error("Missing or invalid Worker IDs");
   for (const [worker, expected] of Object.entries(contract)) {
     const read = (path, resource = "scripts") =>
