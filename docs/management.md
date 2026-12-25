@@ -190,7 +190,8 @@ has pages of 64. On a stale snapshot, start at the beginning. The snapshot is
 opaque and never authorizes a future read. Empty results and unique matches
 apply only to the records received from the provider. `unsupportedCount` reports
 items of unknown types across the entire received snapshot, and SSH keys, bank
-accounts, driver's licenses and passports that are malformed. A positive count
+accounts, driver's licenses and passports that are malformed. A search also
+counts those of its searched items that cannot be opened. A positive count
 means incomplete coverage. The provider might omit items before sync, which
 these tools cannot detect. Do not infer a unique item from an incomplete
 listing.
@@ -212,7 +213,7 @@ stays hidden, its place says so.
 | SSH key | Public key and fingerprint. Describe the private key in `hidden`. |
 | Bank account | All properties, including the account number and IBAN. Describe the PIN in `hidden`. |
 | Driver's license, passport | All properties, including document numbers and dates. |
-| `unreadable` | Names of properties of these four types that have a stored value which cannot be opened, or a date that is not in the form YYYY-MM-DD. They are null like missing ones. |
+| `unreadable` | Names of properties of a bank account, license or passport that have a stored value which cannot be opened, or a date that is not in the form YYYY-MM-DD. They are null like missing ones. An item stored as a single ciphertext does not tell such a date from a missing one. |
 | Passkeys | Relying party, user display information and creation date. No private key, signing capability or reusable assertion. |
 | Bitwarden's history | For each replaced password or hidden value the date and [`hidden`](#hidden-values). `field` names the hidden field if the item still has one of that name. |
 | Recludat's history | Up to ten of the newest versions, as `list_item_history` shows them. Fewer if they do not fit into the response. `more` says whether there are others. `history` is null if they cannot be read. |
@@ -239,8 +240,8 @@ value:
 | Both `null` | There is a value that cannot be described: an organization does not let this user see it, it is a URL with credentials, or an entry of Bitwarden's history cannot be opened. |
 
 `item.hidden` describes `password` and `totp` of a login, `number` and `code` of
-a card, `privateKey` of an SSH key and `pin` of a bank account. These names are
-the ones that `set_item_values` takes. The same description appears for custom
+a card, `privateKey` of an SSH key and `pin` of a bank account. These are the
+names that `set_item_values` takes. The same description appears for custom
 fields, in both histories and in search results. In Bitwarden's history a hidden
 value is stored together with its name. If the item has no hidden field of that
 name any more, the description covers both. An old password that starts with

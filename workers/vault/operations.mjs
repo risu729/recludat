@@ -95,8 +95,11 @@ async function catalogPage(items, uriContext, data, offset) {
 // metadata and encrypted evidence inputs needed after the SDK closes.
 export function catalogInput({ items, uriContext }, { ciphers }) {
   check(items.length === ciphers.length);
-  check(items.every((item, index) => ciphers[index].id.toLowerCase() === item.id));
-  return { items: items.filter(forPateat), uriContext, ciphers: ciphers.filter(forPateat) };
+  // Null stands for an item of a newer type that does not open.
+  const own = items.filter((_, index) => forPateat(ciphers[index]));
+  const kept = ciphers.filter(forPateat);
+  check(own.every((item, index) => kept[index].id.toLowerCase() === item.id));
+  return { items: own, uriContext, ciphers: kept };
 }
 
 export async function catalogPages(data) {
