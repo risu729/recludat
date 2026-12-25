@@ -56,7 +56,7 @@ export class VaultState extends DurableObject {
     check(await calledBy(token, { account, workers: [worker], audience }));
     return grant(operations[scope]);
   }
-  // One login, or a reason, for a Worker outside Recludat. The caller gets a
+  // The logins released to a Worker outside Recludat, or a reason. The caller gets a
   // plain value in one call, so nothing stays open for it.
   async login(token, input) {
     const { ACCOUNT_ID: account, KOGANE_WORKER_IDS: ids } = this.env;

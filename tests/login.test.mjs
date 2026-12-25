@@ -12,7 +12,8 @@ import { compare } from "./setup.mjs";
 const url = "https://bank.example.test/login";
 const text = (name, value) => ({ name, value, type: 0 });
 const hidden = (name, value) => ({ name, value, type: 1 });
-const [worker, other] = ["1", "2"].map((digit) => digit.repeat(32));
+// The IDs differ in the last character only.
+const [worker, other] = ["1", "2"].map((digit) => "0".repeat(31) + digit);
 const released = (...ids) => text("kogane", ids.join(","));
 const regex = { uri: "bank", match: 4 };
 
@@ -91,14 +92,20 @@ test("A mark that names no Worker stops the answer", async () => {
     [released(worker.slice(1))],
     [released(worker + "0")],
     [released(worker, "")],
+    [released(worker.slice(0, 16) + " " + worker.slice(16))],
     [released("A".repeat(32))],
     [released("worker:" + worker)],
     [released(worker), released(worker)],
     [hidden("kogane", worker)],
     [{ ...released(worker), code: true }],
     [{ name: "kogane", value: null, type: 3 }],
-  ])
-    assert.deepEqual(await ask([own(), item({ fields: mark })]), unsupported);
+  ]) {
+    const wrong = { fields: mark };
+    assert.deepEqual(await ask([own(), item(wrong)]), unsupported);
+    // This one may be for any page, so it must not stop them all.
+    assert.deepEqual(await ask([own(), item({ ...wrong, uris: [regex] })]), ok(login()));
+    assert.deepEqual(await ask([item({ ...wrong, uris: [regex] })]), none);
+  }
 });
 
 test("Vault runs no pattern and guesses no setting", async () => {
@@ -185,6 +192,7 @@ test("A request outside the agreed form is refused", () => {
     { url, fields: Array.from({ length: 17 }, (_, index) => "field" + index) },
     { url, many: true },
     { url, name: "main" },
+    { url, fields: ["kogane"] },
   ])
     assert.equal(loginRequest(wrong), undefined, JSON.stringify(wrong));
 });

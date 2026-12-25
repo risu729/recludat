@@ -1,6 +1,6 @@
 // Selects saved logins for a Worker that signs in by itself. The Worker names a
 // sign-in page and gets the logins that the owner released to it, or a reason.
-// It never learns what else is saved.
+// The answer names no other item.
 import { createBitwardenUriMatcher } from "../../packages/provider/src/uri.ts";
 import { readField } from "../provider.mjs";
 import { connectionId } from "../ticket.mjs";
@@ -15,7 +15,7 @@ const label = (value) => typeof value === "string" && value.length > 0 && value.
 // The owner releases an item to a Worker with a text field of this name. Its
 // value is the ID of the Worker, or several IDs separated by commas.
 export const mark = "kogane";
-const workerIds = /^[0-9a-f]{32}(?:,[0-9a-f]{32})*$/u;
+const workerId = /^[0-9a-f]{32}$/u;
 
 /** What the caller asks for, or undefined if it is not a valid request. */
 export function loginRequest(input) {
@@ -27,7 +27,7 @@ export function loginRequest(input) {
     // Some saved addresses are compared as text, so only the usual form is taken.
     check(page.href === url && page.protocol === "https:" && !page.username && !page.password);
     check(Array.isArray(fields) && fields.length <= maxFields && fields.every(label));
-    check(new Set(fields).size === fields.length);
+    check(new Set(fields).size === fields.length && !fields.includes(mark));
     return { url, fields };
   } catch {
     return undefined;
@@ -78,26 +78,26 @@ async function custom(provider, item, name) {
   }
 }
 
-// The Workers that the owner released an item to. A mark that cannot be read as
-// that stops the whole answer, so that a mistake does not look like no item.
-async function releasedTo(provider, item) {
-  const field = item.fields.find((entry) => entry.name === mark);
-  if (!field) return [];
-  if (field.type !== fieldType.text) stop("unsupported");
-  const value = (await custom(provider, item, mark))?.replace(/\s/gu, "");
-  if (!workerIds.test(value ?? "")) stop("unsupported");
-  return value.split(",");
+// The Workers that the owner released an item to. If the item is for this page
+// but its mark is wrong, the whole answer stops, so that a mistake does not look
+// like a missing item. One that is only a possible match would stop every page.
+async function releasedTo(provider, { item, sure }) {
+  const marks = item.fields.filter((field) => field.name === mark);
+  if (marks.length === 0) return [];
+  const readable = marks.length === 1 && marks[0].type === fieldType.text && !marks[0].code;
+  const value = readable ? await custom(provider, item, mark) : undefined;
+  const ids = (value ?? "").split(",").map((id) => id.trim());
+  if (ids.every((id) => workerId.test(id))) return ids;
+  return sure ? stop("unsupported") : [];
 }
 
 async function choose(provider, request, worker) {
   const chosen = [];
-  for (const { item, sure } of candidates(provider.items, {
-    ...request,
-    uriContext: provider.uriContext,
-  }))
-    if ((await releasedTo(provider, item)).includes(worker)) {
-      if (!sure) stop("unsupported");
-      chosen.push(item);
+  const context = { ...request, uriContext: provider.uriContext };
+  for (const candidate of candidates(provider.items, context))
+    if ((await releasedTo(provider, candidate)).includes(worker)) {
+      if (!candidate.sure) stop("unsupported");
+      chosen.push(candidate.item);
     }
   if (chosen.length === 0) stop("none");
   return chosen;

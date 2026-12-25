@@ -284,14 +284,15 @@ deleted and created again has a new ID.
 [calling Worker](../workers/caller.mjs). Two places outside that Worker must
 allow it: the setting `KOGANE_WORKER_IDS` lists the Workers that may ask at all,
 and the item names the Worker. The list stays because the change tools can also
-write the field. Fixed properties of the binding say what the Worker asks for:
-the `url` of the sign-in page, as `new URL(url).href` writes it, and optionally
-`fields`. They do not identify the caller and cannot reach an item that is not
-released to it.
+write the field. It does not stop them from releasing more items to a Worker
+that is already listed. Fixed properties of the binding say what the Worker asks
+for: the `url` of the sign-in page, as `new URL(url).href` writes it, and
+optionally `fields`. They do not identify the caller and cannot reach an item
+that is not released to it.
 
 [Vault chooses the items](../workers/vault/login.mjs). It opens only the logins
 of the personal vault and leaves out archived and deleted ones. The answer is a
-plain value. It never says what else is saved.
+plain value. It names no other item and no other Worker.
 
 | Status | Meaning |
 | --- | --- |
@@ -309,10 +310,14 @@ plain value. It never says what else is saved.
   item that matches only through such a URI gives `unsupported`.
 - `fields` names up to 16 text or hidden fields. Each must occur once in every
   returned item. A field that looks like a seed for one-time codes is
-  `unsupported`.
-- If an item that matches the page has a `kogane` field that is hidden, occurs
-  twice or holds anything but Worker IDs, the whole answer is `unsupported`. A
-  mistake then does not look like a missing item.
+  `unsupported`. The field `kogane` itself cannot be named.
+- If an item that surely matches the page has a `kogane` field that is hidden,
+  occurs twice or holds anything but Worker IDs, the whole answer is
+  `unsupported`, for every listed Worker. A mistake then does not look like a
+  missing item. If the item only may match, it is left out instead, because it
+  would stop every page.
+- About one ID in 10,000 has only the characters of a seed for one-time codes
+  and is `unsupported` as well. Write such an ID twice, with a comma.
 
 All values come from one provider read, which Vault confirms again before any
 answer. A call waits its turn like every other read of the account. An item with
