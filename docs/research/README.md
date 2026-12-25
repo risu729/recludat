@@ -439,9 +439,17 @@ Workers.
   then replaced the username, the password with a generated one, and a custom
   field. `restore_item_values` put all four back, and the history listed each
   step.
-- `create_note`, `create_item`, a hidden field of `add_field`, `set_favorite`,
-  `rename_folder` and `delete_folder` have not been tried there. Their routes
-  and rules come from the
+- On the same day `set_favorite` and `rename_folder` changed the login and its
+  folder and changed them back. The login stayed in the folder, and the history
+  listed the earlier folder names. `create_note` saved a note.
+- `delete_folder` refused as `folder-not-empty` while the login was in the
+  folder and in the trash. After the login had been moved out, it deleted the
+  folder. The login was unchanged except for its folder, and all other folders
+  were still listed.
+- A change was refused as `stale-snapshot` after another client had changed
+  another item in between. With a new snapshot it was `done`.
+- `create_item` and a hidden field of `add_field` have not been tried there.
+  Their routes and rules come from the
   [reviewed server source](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/CiphersController.cs).
   Try each one on synthetic items there before relying on it.
 - The sealed item format has only been tested with the simulated provider.

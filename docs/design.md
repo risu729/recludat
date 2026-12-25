@@ -335,8 +335,9 @@ personal items only.
    for overwriting values. The changes here follow the same rule because each
    one can be undone, except that a
    [deleted folder](#favorites-folders-and-new-items) comes back only as a new
-   empty one. On the same day the owner approved all eight tools for regular use
-   through the MCP Portal. A further change tool needs its own approval there.
+   empty one. By 2026-12-25 the owner had approved every change tool, including
+   `create_item` for all kinds of items, for regular use through the MCP Portal.
+   A further change tool needs its own approval there.
    Tool annotations let a client ask first. Recludat does not know whether it
    did.
 2. **Prepare.** [Vault](../workers/vault/changes.mjs) reads the account again
