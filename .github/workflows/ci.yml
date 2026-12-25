@@ -242,8 +242,9 @@ jobs:
           OWNER_SUBJECT: ${{ secrets.OWNER_SUBJECT }}
         run: mise exec -- node scripts/install-settings.mjs
       # Every release overwrites the settings with GitHub's values. The Worker
-      # keeps its value for a name that GitHub does not have. PROTECTION_KEY of
-      # Vault and Sync never goes here.
+      # keeps its value for a name that GitHub does not have, except MCP_HOST,
+      # which the checks above need. A space or newline around a value stops the
+      # release. PROTECTION_KEY of Vault and Sync never goes here.
       - name: Collect the settings of the MCP Worker
         id: settings
         if: ${{ steps.current.outputs.release == 'true' }}
@@ -261,7 +262,9 @@ jobs:
                 MCP_HOST, ACCESS_ISSUER, ACCESS_AUDIENCE, ENROLL_AUDIENCE,
                 OWNER_SUBJECT
               }
-            | with_entries(select(.value != ""))')"
+            | with_entries(select(.value != ""))
+            | if any(.[]; test("^\\s|\\s$"))
+              then error("A setting has space around it") else . end')"
           if [[ "${json}" == "{}" ]]; then json=""; fi
           echo "json=${json}" >> "${GITHUB_OUTPUT}"
       - name: Deploy the MCP Worker

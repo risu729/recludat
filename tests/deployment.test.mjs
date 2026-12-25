@@ -545,7 +545,7 @@ test("Only MCP can have a custom domain, and only the protected host", async () 
     );
 });
 
-test("MCP requires all five inherited settings with the expected types", async () => {
+test("MCP requires all five settings with the expected types", async () => {
   for (const bindings of [
     [],
     mcp.slice(1).map(secret),
