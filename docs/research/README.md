@@ -434,9 +434,14 @@ Workers.
   `restore_item`, `edit_item_uris`, `restore_item_uris` and
   `restore_item_values` returned `done`, and later reads showed the change and
   no other. `move_item` left the item's revision date as it was.
-- `set_item_values`, `create_note`, `set_favorite`, `rename_folder` and
-  `delete_folder` have not been tried there. Their routes and rules come from
-  the
+- On December 25 `set_item_values` on the same login filled the empty
+  authenticator key, refused to replace the username without `overwrite`, and
+  then replaced the username, the password with a generated one, and a custom
+  field. `restore_item_values` put all four back, and the history listed each
+  step.
+- `create_note`, `create_item`, a hidden field of `add_field`, `set_favorite`,
+  `rename_folder` and `delete_folder` have not been tried there. Their routes
+  and rules come from the
   [reviewed server source](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/CiphersController.cs).
   Try each one on synthetic items there before relying on it.
 - The sealed item format has only been tested with the simulated provider.

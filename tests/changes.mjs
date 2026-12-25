@@ -37,7 +37,8 @@ const actions = {
 // The provider's documented behavior for the fixed routes, over the same
 // encrypted account that Sync reads. Every other request fails the test.
 function provider(sync) {
-  const state = { requests: [], before: null, answer: null, violations: [] };
+  const config = () => Response.json({ featureStates: { "pm-32009-new-item-types": true } });
+  const state = { requests: [], before: null, answer: null, violations: [], config };
   const { raw } = sync;
   const read = sync.store.fetch;
   let tick = 0;
@@ -122,6 +123,7 @@ function provider(sync) {
     assert.equal(init.redirect, "manual");
     const path = url.slice(api.length);
     if (init.method === "GET") {
+      if (path === "/config") return state.config();
       const [, kind, id] = /^\/(ciphers|folders)\/([0-9a-f-]{36})$/u.exec(path) ?? [];
       const found = raw.sync[kind]?.find((entry) => entry.id === id);
       return found ? Response.json(found) : new Response(null, { status: 404 });

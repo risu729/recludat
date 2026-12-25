@@ -314,7 +314,7 @@ personal items only.
 | Create a login with a generated password | `POST /ciphers` | The folder does not exist |
 | Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible value is one that reads would hide, such as an authenticator seed, or the update would lose data |
 | Create a secure note | `POST /ciphers` | The folder does not exist |
-| Create a card or an identity | `POST /ciphers` | The folder does not exist, or an expiry date has a form that Bitwarden's apps cannot show |
+| Create a card, an identity, an SSH key, a bank account, a driver's license or a passport | `POST /ciphers` | The folder does not exist, a date, PIN or account type has a form that Bitwarden's apps cannot show or edit, the SDK cannot read the SSH key, or the server has not turned the type on |
 | Create a folder | `POST /folders` | The exact name exists |
 | Rename a folder | `PUT /folders/{id}` with the name | The folder does not exist, or another folder has the exact name |
 | Delete an empty folder | `DELETE /folders/{id}` | The folder does not exist, any item is in it, or another folder is nested below it by name |
@@ -426,6 +426,8 @@ these tools.
   that it exists. For an SSH key a client sets only the private key. Vault reads
   it with the SDK's importer, as the official clients do, and writes or restores
   it together with the public key and fingerprint that the importer returns.
+  The importer also reads ECDSA keys, which the official clients refuse to
+  import for now.
   A key with a passphrase is refused, because the official clients store keys
   without one. In the newer item types the SDK leaves out a value or date that
   it cannot read. Vault neither writes there nor restores such a value, because
@@ -498,12 +500,24 @@ Portal, and asked for the others on the same day.
   provider can withhold items from this client version, by type or by a rule of
   an organization. No item is deleted in either case. It only loses its folder.
   Recludat keeps no copy, because an empty folder has nothing but its name.
-- **Card and identity.** `create_item` takes the properties of exactly one kind.
+- **Other kinds.** `create_item` takes the properties of exactly one kind.
   The owner decided on 2026-12-24 that every kind of item can be created and
   that hiding means only that no tool returns the value. A new item is encrypted
-  and found again like a new login. Reads show only the
-  [first six and last four digits](management.md#card-numbers) of its card
-  number and never the security code.
+  and found again like a new login. Reads show
+  [everything but its secrets](management.md#item-details).
+- **SSH key.** A new item can take an existing private key, under the same rules
+  as [a replaced one](#replacing-values). Without one, Vault generates an
+  Ed25519 key with the SDK, as the official clients do. The private key then
+  never passes through the MCP client or its model provider.
+- **Types that the server does not show.** The hosted server accepts a new bank
+  account, driver's license or passport even while it
+  [leaves these types out of every sync](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/SyncController.cs#L203).
+  No client could then show or delete the item. Sync therefore reads the
+  server's configuration right before the request and refuses with
+  `type-not-offered` unless the flag `pm-32009-new-item-types` is on. On
+  December 25, 2026 it was off on `bitwarden.com`. Vaultwarden 1.38.0 would show
+  the items, but reports the flag only if its administrator sets it. The
+  official clients use the same flag to offer the types.
 - **Hidden field.** The same decision lets `add_field` append a hidden field. No
   tool returns its value. As with every new field, its name must be unused.
 
@@ -564,5 +578,4 @@ These decisions cover the remaining
 | Reading passwords, hidden values, earlier ones of either, TOTP seeds and private keys | Excluded. [Their length and kinds of characters](management.md#hidden-values) are shown. |
 | Passkey creation | Not offered. The site waits for the browser to create the key. |
 | Attachments and Send | Deferred, except for the names and sizes of an item's files. Contents and shared links need their own disclosure rules. |
-| Creating SSH keys, bank accounts, driver's licenses and passports | Planned. The owner asked for every kind on 2026-12-24. Recludat can read them. |
 | Cloning | Not offered. The owner decided on 2026-12-24 to add only favorites, folder rename and secure notes at first, and later the creation of every kind. |

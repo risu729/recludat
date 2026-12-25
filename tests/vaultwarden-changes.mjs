@@ -122,12 +122,14 @@ export async function checkChanges({ client, ops, forwarding, call, items }) {
   };
   let snapshot;
   // Name the provider requests of each call. A change reads the account
-  // before and after it, and compares an existing item just before it.
+  // before and after it, and compares an existing item just before it. A
+  // refused one reads the account only before it.
   const change = async (name, args, requests, status = "done") => {
     const count = ops.length;
     const result = await invoke(name, { ...args, snapshot });
     assert.equal(result.status, status, name + " " + result.reason);
-    assert.deepEqual(ops.slice(count), requests.length ? ["sync", ...requests, "sync"] : ["sync"]);
+    const last = requests.length && status !== "refused" ? ["sync"] : [];
+    assert.deepEqual(ops.slice(count), ["sync", ...requests, ...last]);
     if (result.snapshot) snapshot = result.snapshot;
     return result;
   };
@@ -214,6 +216,20 @@ export async function checkChanges({ client, ops, forwarding, call, items }) {
     if (number) assert.deepEqual(shown.cardNumber, { first6: "411111", last4: "1111" });
     made.push(added);
   }
+  const { id: key } = await change("create_item", { name: "Example key", sshKey: {} }, [
+    "POST /ciphers",
+  ]);
+  assert.equal(stored(key).type, 5);
+  assert.ok(Object.values(stored(key).sshKey).every((value) => value.startsWith("2.")));
+  assert.match((await detail(key)).sshKey.publicKey, /^ssh-ed25519 /u);
+  made.push(key);
+  // This server has not turned the newer types on.
+  const account = { name: "Example account", bankAccount: { bankName: "Example" } };
+  const unoffered = await change("create_item", account, ["GET /config"], "refused");
+  assert.equal(unoffered.reason, "type-not-offered");
+  // The claim of that attempt retired the snapshot.
+  assert.equal(unoffered.snapshot, null);
+  ({ snapshot } = await invoke("search_items", {}));
   const secret = { id, name: "Secret", value: "private-marker-hidden", hidden: true };
   await change("add_field", secret, ["GET item", "PUT item"]);
   assert.equal(stored(id).fields.at(-1).type, 1);

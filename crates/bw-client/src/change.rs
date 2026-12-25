@@ -10,10 +10,11 @@ use bitwarden_crypto::{
     generate_versioned_sealable,
     safe::{DataEnvelope, DataEnvelopeNamespace, SealableData, SealableVersionedData},
 };
+use bitwarden_ssh::generator::{KeyAlgorithm, generate_sshkey};
 use bitwarden_vault::{
-    CardView, Cipher, CipherRepromptType, CipherType, CipherView, FieldType, FieldView, Folder,
-    FolderId, FolderView, IdentityView, LoginUriView, LoginView, SecureNoteType, SecureNoteView,
-    VaultClientExt,
+    BankAccountView, CardView, Cipher, CipherRepromptType, CipherType, CipherView,
+    DriversLicenseView, FieldType, FieldView, Folder, FolderId, FolderView, IdentityView,
+    LoginUriView, LoginView, PassportView, SecureNoteType, SecureNoteView, VaultClientExt,
 };
 use chrono::{DateTime, Utc};
 use ciborium::Value as Cbor;
@@ -54,6 +55,17 @@ pub(super) enum NewField {
 pub(super) enum Properties {
     Card(CardView),
     Identity(IdentityView),
+    SshKey(NewKey),
+    BankAccount(BankAccountView),
+    DriversLicense(DriversLicenseView),
+    Passport(PassportView),
+}
+
+/// An existing private key, or none to generate one.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct NewKey {
+    private_key: Option<String>,
 }
 
 /// The private host has validated the shape of these values. The item to
@@ -298,7 +310,10 @@ async fn create(client: &Client, view: CipherView) -> Result<Value, JsValue> {
         CipherType::SecureNote => ("secureNote", json!(cipher.secure_note)),
         CipherType::Card => ("card", json!(cipher.card)),
         CipherType::Identity => ("identity", json!(cipher.identity)),
-        _ => return Err(denied()),
+        CipherType::SshKey => ("sshKey", json!(cipher.ssh_key)),
+        CipherType::BankAccount => ("bankAccount", json!(cipher.bank_account)),
+        CipherType::DriversLicense => ("driversLicense", json!(cipher.drivers_license)),
+        CipherType::Passport => ("passport", json!(cipher.passport)),
     };
     if let Some(entries) = request.as_object_mut() {
         entries.insert(kind.into(), content);
@@ -441,6 +456,30 @@ impl Change {
                     Properties::Identity(identity) => {
                         view.r#type = CipherType::Identity;
                         view.identity = Some(identity);
+                    }
+                    Properties::SshKey(NewKey { private_key }) => {
+                        let key = match private_key {
+                            Some(text) => overwrite::ssh_key(text),
+                            // Bitwarden's own clients generate the same kind.
+                            None => generate_sshkey(KeyAlgorithm::Ed25519).ok().map(Into::into),
+                        };
+                        if key.is_none() {
+                            return Ok(refused("unsupported-value"));
+                        }
+                        view.r#type = CipherType::SshKey;
+                        view.ssh_key = key;
+                    }
+                    Properties::BankAccount(account) => {
+                        view.r#type = CipherType::BankAccount;
+                        view.bank_account = Some(account);
+                    }
+                    Properties::DriversLicense(license) => {
+                        view.r#type = CipherType::DriversLicense;
+                        view.drivers_license = Some(license);
+                    }
+                    Properties::Passport(passport) => {
+                        view.r#type = CipherType::Passport;
+                        view.passport = Some(passport);
                     }
                 }
                 create(client, view).await

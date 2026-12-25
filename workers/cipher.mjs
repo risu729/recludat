@@ -86,7 +86,7 @@ const kinds = [
 ];
 
 // The provider's name for an SSH key's fingerprint differs from the SDK's.
-function sshKeyOf({ fingerprint: keyFingerprint = null, ...rest }) {
+export function sshKeyOf({ fingerprint: keyFingerprint = null, ...rest }) {
   return { ...rest, keyFingerprint };
 }
 

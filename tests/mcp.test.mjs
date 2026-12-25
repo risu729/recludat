@@ -662,6 +662,18 @@ test("Each change tool sends one closed, typed request without a password", asyn
       "create-item",
       { name: "A", notes: "B", folderId, content: { identity: { city: "C" } } },
     ],
+    ...[
+      { sshKey: {} },
+      { sshKey: { privateKey: "A" } },
+      { bankAccount: { iban: "A" } },
+      { driversLicense: { licenseNumber: "A" } },
+      { passport: { issueDate: "2026-01-02" } },
+    ].map((content) => [
+      "create_item",
+      { name: "A", ...content },
+      "create-item",
+      { name: "A", notes: null, folderId: null, content },
+    ]),
     ["rename_folder", { id, name: "A" }, "rename-folder", { id, name: "A" }],
     ["delete_folder", { id }, "delete-folder", { id }],
     ["set_favorite", { id, favorite: false }, "favorite", { id, favorite: false }],
@@ -688,6 +700,9 @@ test("Each change tool sends one closed, typed request without a password", asyn
     { card, identity: { city: "C" } },
     { card: { city: "C" } },
     { card: { number: null } },
+    { bankAccount: {} },
+    { sshKey: {}, card },
+    { sshKey: { publicKey: "A" } },
   ])
     await assert.rejects(changeTool("create_item", { name: "A", ...content, snapshot }, target));
   const flag = { id, name: "A", value: true, hidden: true, snapshot };

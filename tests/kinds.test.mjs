@@ -15,10 +15,16 @@ import { compare } from "./setup.mjs";
 const groups = { 5: "sshKey", 6: "bankAccount", 7: "driversLicense", 8: "passport" };
 const shared = new Set(["name", "notes", "custom"]);
 const dates = new Set(["dateOfBirth", "issueDate", "expirationDate"]);
+const openSsh = /^-----BEGIN OPENSSH PRIVATE KEY-----\n/u;
 const formats = { v1: "separate values", v2: "a single ciphertext" };
 
 const ownSlots = (type) => slots[type].filter((name) => !shared.has(name));
-const valueOf = (field, round) => (dates.has(field) ? `20${round}-02-28` : `${field} ${round}`);
+function valueOf(field, round) {
+  if (dates.has(field)) return `20${round}-02-28`;
+  if (field === "pin") return `12${round}`;
+  if (field === "accountType") return round % 2 ? "savings" : "checking";
+  return `${field} ${round}`;
+}
 const valuesOf = (type, round) =>
   ownSlots(type).map((field) => ({ field, value: valueOf(field, round) }));
 const contentOf = (type, round) =>
@@ -210,7 +216,7 @@ for (const [name, format] of Object.entries(formats)) {
       const { sshKey } = await view();
       assert.equal(sshKey.publicKey, next.publicKey);
       assert.equal(sshKey.fingerprint, next.fingerprint);
-      assert.match(sshKey.privateKey, /^-----BEGIN OPENSSH PRIVATE KEY-----\n/u);
+      assert.match(sshKey.privateKey, openSsh);
       assert.equal(nodeSdk.import_ssh_key(sshKey.privateKey).publicKey, next.publicKey);
       const names = ["keyFingerprint", "privateKey", "publicKey"];
       if (name === "v1") assert.deepEqual(Object.keys(last().sshKey).toSorted(), names);
@@ -262,6 +268,110 @@ for (const [name, format] of Object.entries(formats)) {
       );
   });
 }
+
+for (const [name, format] of Object.entries(formats))
+  test(`Items of every type can be created with ${format}`, (t) =>
+    compare(name, async ({ prepared, enrollment }) => {
+      const sdk = await sdkOf(t, prepared, enrollment);
+      const { all, raw, snapshot, upstream } = await open(t, name, enrollment);
+      const target = { change: (request) => changeAccount(all, request) };
+      const create = async (content) => {
+        const args = { name: "Document", ...content, folderId: folder };
+        if (name === "v2") delete args.folderId;
+        return changeTool("create_item", { ...args, snapshot: await snapshot() }, target);
+      };
+      const own = ed25519();
+      for (const [type, given, expected] of [
+        [5, { privateKey: own.pem }, { publicKey: own.publicKey, fingerprint: own.fingerprint }],
+        [5, {}, {}],
+        ...[6, 7, 8].map((kind) => [kind, contentOf(kind, 20), contentOf(kind, 20)]),
+      ]) {
+        const group = groups[type];
+        const result = await create({ [group]: given });
+        assert.deepEqual([result.status, result.reason], ["done", null], group);
+        const record = raw.ciphers.at(-1);
+        assert.deepEqual([record.id, record.type], [result.id, type]);
+        assert.equal(Boolean(record.data), name === "v2");
+        const item = await sdk.decrypt(toSdk(record));
+        assert.equal(item.name, "Document");
+        const content = present(item[group]);
+        if (type !== 5) assert.deepEqual(content, expected);
+        else {
+          const names = ["keyFingerprint", "privateKey", "publicKey"];
+          const sent = upstream.requests.at(-1).body;
+          if (name === "v1") assert.deepEqual(Object.keys(sent.sshKey).toSorted(), names);
+          const { privateKey, ...rest } = content;
+          assert.match(privateKey, openSsh);
+          const { publicKey, fingerprint } = nodeSdk.import_ssh_key(privateKey);
+          assert.deepEqual(rest, { publicKey, fingerprint, ...expected });
+          assert.match(publicKey, /^ssh-ed25519 /u);
+          assert.ok(!JSON.stringify(result).includes(publicKey));
+        }
+      }
+      const [first, second] = raw.ciphers.filter(({ type }) => type === 5);
+      const keys = await Promise.all([first, second].map((key) => sdk.decrypt(toSdk(key))));
+      assert.notEqual(keys[0].sshKey.publicKey, keys[1].sshKey.publicKey);
+      const count = upstream.requests.length;
+      for (const content of [
+        { sshKey: { privateKey: "Not a key" } },
+        { sshKey: { privateKey: own.publicKey } },
+        { passport: { issueDate: "2026-02-29" } },
+        { driversLicense: { dateOfBirth: "28/02/2026" } },
+        { bankAccount: { pin: "12-AB" } },
+        { bankAccount: { accountType: "Checking" } },
+      ])
+        assert.equal((await create(content)).reason, "unsupported-value");
+      for (const content of [{ sshKey: { publicKey: own.publicKey } }, { bankAccount: {} }])
+        await assert.rejects(create(content));
+      // The hosted provider would save these and then never show them.
+      const { config } = upstream;
+      const passport = { passport: contentOf(8, 20) };
+      for (const featureStates of [null, {}, { "pm-32009-new-item-types": false }]) {
+        upstream.config = () => Response.json({ featureStates });
+        for (const type of [6, 7, 8]) {
+          const { status, reason } = await create({ [groups[type]]: contentOf(type, 20) });
+          assert.deepEqual([status, reason], ["refused", "type-not-offered"]);
+        }
+      }
+      upstream.config = () => new Response(null, { status: 500 });
+      assert.equal((await create(passport)).reason, "not-sent");
+      assert.equal(upstream.requests.length, count);
+      // The refusals leave nothing behind that stops a later call.
+      assert.equal((await create({ sshKey: {} })).status, "done");
+      upstream.config = config;
+      assert.equal((await create(passport)).status, "done");
+      const { id } = raw.ciphers.find(({ type }) => type === 6);
+      const later = async (field, value) => {
+        const args = { id, values: [{ field, value }], overwrite: true };
+        return changeTool("set_item_values", { ...args, snapshot: await snapshot() }, target);
+      };
+      assert.equal((await later("pin", "12-AB")).reason, "unsupported-value");
+      assert.equal((await later("accountType", "Checking")).reason, "unsupported-value");
+      assert.equal((await later("accountType", "other")).status, "done");
+    }));
+
+for (const [name, format] of Object.entries(formats))
+  test(`A generated SSH key with a lost answer is never generated twice with ${format}`, (t) =>
+    compare(name, async ({ enrollment }) => {
+      const { raw, change, read, snapshot, upstream } = await open(t, name, enrollment);
+      upstream.answer = () => {
+        throw new Error("Connection lost");
+      };
+      const args = { name: "Key", notes: null, folderId: null, content: { sshKey: {} } };
+      const expected = await snapshot();
+      const first = await change("create-item", args, expected);
+      assert.deepEqual([first.status, first.id], ["done", raw.ciphers.at(-1).id]);
+      const again = await change("create-item", args, expected);
+      assert.deepEqual([again.status, again.id], ["done", first.id]);
+      assert.equal(upstream.requests.length, 1);
+      const seen = JSON.stringify([
+        first,
+        again,
+        await read({ op: "changes", id: null, before: null }),
+      ]);
+      assert.ok(!/PRIVATE|ssh-|SHA256/u.test(seen));
+      assert.ok(!/PRIVATE KEY|ssh-ed25519|SHA256/u.test(JSON.stringify(upstream.requests)));
+    }));
 
 test("An SSH key that the official clients could not read is refused", (t) =>
   compare("v1", async (fixture) => {

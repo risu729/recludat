@@ -1,10 +1,10 @@
 // One typed change of the personal vault for the MCP Worker. Each call names
 // the snapshot of the client's last read, encrypts here, is sent once by Sync
 // and is judged by a fresh read. Errors never say more than a fixed reason.
-import { contentOf, digestOf, foldersOf, patch, updateOf } from "../cipher.mjs";
+import { contentOf, digestOf, foldersOf, patch, sshKeyOf, updateOf } from "../cipher.mjs";
 import { encryptChange } from "../provider.mjs";
 import { connectionId, generation } from "../ticket.mjs";
-import { contents, slotNames } from "../values.mjs";
+import { accountTypes, contents, slotNames } from "../values.mjs";
 import { check, exact, fingerprint, stampOf } from "../wire.mjs";
 import { freshAccount, renewSnapshot } from "./account.mjs";
 import { snapshotOf } from "./management.mjs";
@@ -81,14 +81,17 @@ function areUris(value) {
   return Array.isArray(value) && value.length <= 20 && value.every((uri) => isText(uri, 2000, 1));
 }
 
-// One kind with at least one of its properties, such as { card: { number } }.
+// One kind with its properties, such as { card: { number } }. An SSH key
+// without any is a new one to generate.
 function isContent(value) {
   const [[kind, values], ...more] = Object.entries(value);
   const names = Object.keys(values);
   return (
     more.length === 0 &&
     Object.hasOwn(contents, kind) &&
-    names.length > 0 &&
+    typeof values === "object" &&
+    !Array.isArray(values) &&
+    (names.length > 0 || kind === "sshKey") &&
     names.every((name) => contents[kind].includes(name) && isText(values[name], 5000, 1))
   );
 }
@@ -162,8 +165,8 @@ const limits = {
   uri: 10_000,
   password: 5000,
   value: 5000,
-  privateKey: 5000,
-  publicKey: 5000,
+  privateKey: 12_000,
+  publicKey: 6000,
 };
 
 function tooLong(value, name) {
@@ -310,12 +313,24 @@ function isCodeKey(value) {
   return /^[a-z2-7]{16,}=*$/iu.test(secret.replaceAll(/[\s-]/gu, ""));
 }
 
+function isDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  try {
+    return Boolean(Temporal.PlainDate.from(value));
+  } catch {
+    return false;
+  }
+}
+
 function acceptable({ field, value }) {
   if (value === null) return field !== "name";
   if (field === "totp") return isCodeKey(value);
   // The forms that Bitwarden's own apps can show again.
   if (field === "expMonth") return /^(?:[1-9]|1[0-2])$/u.test(value);
   if (field === "expYear") return /^\d{4}$/u.test(value);
+  if (field === "pin") return /^\d+$/u.test(value);
+  if (field === "accountType") return accountTypes.includes(value);
+  if (["dateOfBirth", "issueDate", "expirationDate"].includes(field)) return isDate(value);
   return true;
 }
 
@@ -462,7 +477,9 @@ async function prepare(request, data, encrypt, copies) {
     if (!Object.entries(values).every(([field, value]) => acceptable({ field, value })))
       return refuse("unsupported-value");
     const now = new Date().toISOString();
-    const { request: body } = await encrypt({ op, ...args, now });
+    const { request: body, refused } = await encrypt({ op, ...args, now });
+    if (refused) return refuse(refused);
+    if (body.sshKey) body.sshKey = sshKeyOf(body.sshKey);
     if (tooLong(body)) return refuse("too-long");
     return {
       change: { op, body },
@@ -502,6 +519,7 @@ const unsent = {
   changed: "changed",
   incomplete: "unsupported-item",
   occupied: "folder-not-empty",
+  unoffered: "type-not-offered",
 };
 
 function outcome(status, id, snapshot = null, reason = null) {
