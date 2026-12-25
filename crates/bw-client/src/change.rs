@@ -11,8 +11,9 @@ use bitwarden_crypto::{
     safe::{DataEnvelope, DataEnvelopeNamespace, SealableData, SealableVersionedData},
 };
 use bitwarden_vault::{
-    Cipher, CipherRepromptType, CipherType, CipherView, FieldType, FieldView, Folder, FolderId,
-    FolderView, LoginUriView, LoginView, SecureNoteType, SecureNoteView, VaultClientExt,
+    CardView, Cipher, CipherRepromptType, CipherType, CipherView, FieldType, FieldView, Folder,
+    FolderId, FolderView, IdentityView, LoginUriView, LoginView, SecureNoteType, SecureNoteView,
+    VaultClientExt,
 };
 use chrono::{DateTime, Utc};
 use ciborium::Value as Cbor;
@@ -41,9 +42,18 @@ pub(super) struct Policy {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum VisibleField {
+pub(super) enum NewField {
     Text,
     Boolean,
+    Hidden,
+}
+
+/// The properties of a new item. A name that the SDK does not know fails.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Properties {
+    Card(CardView),
+    Identity(IdentityView),
 }
 
 /// The private host has validated the shape of these values. The item to
@@ -71,6 +81,13 @@ pub(super) enum Change {
         folder_id: Option<FolderId>,
         now: DateTime<Utc>,
     },
+    CreateItem {
+        name: String,
+        notes: Option<String>,
+        folder_id: Option<FolderId>,
+        content: Properties,
+        now: DateTime<Utc>,
+    },
     CreateFolder {
         name: String,
         folders: Vec<Folder>,
@@ -86,7 +103,7 @@ pub(super) enum Change {
     },
     AddField {
         name: String,
-        r#type: VisibleField,
+        r#type: NewField,
         value: String,
     },
     SetValues {
@@ -279,6 +296,8 @@ async fn create(client: &Client, view: CipherView) -> Result<Value, JsValue> {
     let (kind, content) = match cipher.r#type {
         CipherType::Login => ("login", json!(cipher.login)),
         CipherType::SecureNote => ("secureNote", json!(cipher.secure_note)),
+        CipherType::Card => ("card", json!(cipher.card)),
+        CipherType::Identity => ("identity", json!(cipher.identity)),
         _ => return Err(denied()),
     };
     if let Some(entries) = request.as_object_mut() {
@@ -406,6 +425,26 @@ impl Change {
                 };
                 create(client, view).await
             }
+            Self::CreateItem {
+                name,
+                notes,
+                folder_id,
+                content,
+                now,
+            } if ciphers.is_empty() => {
+                let mut view = new_item(name, notes, folder_id, now);
+                match content {
+                    Properties::Card(card) => {
+                        view.r#type = CipherType::Card;
+                        view.card = Some(card);
+                    }
+                    Properties::Identity(identity) => {
+                        view.r#type = CipherType::Identity;
+                        view.identity = Some(identity);
+                    }
+                }
+                create(client, view).await
+            }
             Self::CreateFolder { name, folders } if ciphers.is_empty() => {
                 name_folder(client, name, None, &folders)
             }
@@ -425,8 +464,9 @@ impl Change {
                     name: Some(name),
                     value: Some(value),
                     r#type: match r#type {
-                        VisibleField::Text => FieldType::Text,
-                        VisibleField::Boolean => FieldType::Boolean,
+                        NewField::Text => FieldType::Text,
+                        NewField::Boolean => FieldType::Boolean,
+                        NewField::Hidden => FieldType::Hidden,
                     },
                     linked_id: None,
                 };

@@ -601,6 +601,24 @@ test("Each change tool sends one closed, typed request without a password", asyn
       "create-note",
       { name: "A", notes: "B", folderId: null },
     ],
+    [
+      "add_field",
+      { id, name: "A", value: "B", hidden: true },
+      "add-field",
+      { id, name: "A", type: "hidden", value: "B" },
+    ],
+    [
+      "create_item",
+      { name: "A", card: { number: "1" } },
+      "create-item",
+      { name: "A", notes: null, folderId: null, content: { card: { number: "1" } } },
+    ],
+    [
+      "create_item",
+      { name: "A", identity: { city: "C" }, notes: "B", folderId },
+      "create-item",
+      { name: "A", notes: "B", folderId, content: { identity: { city: "C" } } },
+    ],
     ["rename_folder", { id, name: "A" }, "rename-folder", { id, name: "A" }],
     ["delete_folder", { id }, "delete-folder", { id }],
     ["set_favorite", { id, favorite: false }, "favorite", { id, favorite: false }],
@@ -620,8 +638,19 @@ test("Each change tool sends one closed, typed request without a password", asyn
     await assert.rejects(changeTool("create_login", { name: "A", password, snapshot }, target));
   for (const uri of ["shop.example.test", "androidapp://example", "https://user@example.test/"])
     await assert.rejects(changeTool("create_login", { name: "A", uris: [uri], snapshot }, target));
-  const hidden = { id, name: "A", value: "https://user:@example.test/", snapshot };
-  assert.equal((await changeTool("add_field", hidden, target)).reason, "unsupported-value");
+  const card = { number: "1" };
+  for (const content of [
+    {},
+    { card: {} },
+    { card, identity: { city: "C" } },
+    { card: { city: "C" } },
+    { card: { number: null } },
+  ])
+    await assert.rejects(changeTool("create_item", { name: "A", ...content, snapshot }, target));
+  const flag = { id, name: "A", value: true, hidden: true, snapshot };
+  await assert.rejects(changeTool("add_field", flag, target));
+  const unseen = { id, name: "A", value: "https://user:@example.test/", snapshot };
+  assert.equal((await changeTool("add_field", unseen, target)).reason, "unsupported-value");
   await assert.rejects(changeTool("delete_item", { id, snapshot }, target));
   assert.deepEqual(sent, []);
   const unknown = { status: "unknown", reason: null, id: null, snapshot: null };

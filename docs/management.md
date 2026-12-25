@@ -118,8 +118,8 @@ administrative grant does not identify the individual downstream caller.
 Only POST requests at `/mcp` reach the stateless MCP server. It answers MCP
 2026-07-28 only and
 [refuses older versions](research/README.md#december-24--mcp-2026-07-28-only).
-No tool takes a URL to fetch, an identity selector, a provider token or a
-password.
+No tool takes a URL to fetch, an identity selector, a provider token or the
+master password.
 
 | Tool | Request and result |
 | --- | --- |
@@ -245,7 +245,8 @@ These tools each make one change to the personal vault. Every call needs the
 | Tool | Request |
 | --- | --- |
 | `create_login` | Name and optional username, up to ten HTTP(S) URIs, notes and folder. Optional password length from 8 to 128, 20 by default, and character classes, all on by default. The result never contains the password. |
-| `add_field` | Item ID, an unused field name and a text or Boolean value |
+| `create_item` | Name, exactly one of `card` and `identity` with at least one property, and optional notes and folder. The properties have the names that `set_item_values` uses. |
+| `add_field` | Item ID, an unused field name and a text or Boolean value. `hidden: true` makes a text value a hidden field, which no tool returns. |
 | `create_note` | Name, text of up to 5000 characters and optional folder. The provider limits the encrypted text, so an account in the older format can take only about 2500 Chinese or Japanese characters. Every client can read the text, so never put a secret in it. |
 | `create_folder` | An unused name. `Work/Mail` nests below `Work` in Bitwarden's apps. |
 | `rename_folder` | Folder ID and a name that no other folder has. Folders named below it keep their names. |
@@ -297,8 +298,9 @@ archiving an item or marking it as a favorite does not advance the date. An item
 can therefore keep the date of another app's edit after Recludat changed it, and
 the reverse.
 
-Recludat does not log arguments. A value given to `set_item_values` still
-passes through the MCP client, its model provider and the Portal. The
+Recludat does not log arguments. A value given to `set_item_values`,
+`create_item` or `add_field` still passes through the MCP client, its model
+provider and the Portal. The
 [Portal's log fields](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/mcp_portal_logs/)
 name the tool and not its arguments. If the Portal
 [routes its traffic through Gateway](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/#route-portal-traffic-through-gateway),
@@ -309,8 +311,8 @@ error for 30 days. A written value can be among them. Exclude this server's host
 from every Gateway policy with
 [payload logging, prompt logging or forensic copies](https://developers.cloudflare.com/cloudflare-one/data-loss-prevention/dlp-policies/logging-options/),
 which would store more. Check the retention of the client before using the tool
-for passwords or authenticator keys, and use `generate` for a new password where
-possible.
+for passwords, card numbers or other secrets, and use `generate` for a new
+password where possible.
 
 ## Deployment and recovery
 
@@ -369,11 +371,11 @@ possible.
 4. Verify unauthenticated denial, owner access and rejection of each audience on
    the other path. Check both cookies together, direct asset requests and
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth
-   grant, the five read tools and sixteen change tools, downstream tool refresh
-   and synthetic calls before any owner registration. With no account connected,
-   expect a valid read to return a generic error and a valid change to be
-   refused as `unavailable`. Check the empty state separately on the owner page.
-   This tests routing and denial. The
+   grant, the five read tools and seventeen change tools, downstream tool
+   refresh and synthetic calls before any owner registration. With no account
+   connected, expect a valid read to return a generic error and a valid change
+   to be refused as `unavailable`. Check the empty state separately on the owner
+   page. This tests routing and denial. The
    [isolated test](../tests/owner-connection.test.mjs) exercises successful
    reads with a synthetic account. Before connecting real data, review the
    Portal's inspection of tool inputs and results, any log forwarding and the

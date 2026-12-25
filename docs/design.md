@@ -1,7 +1,7 @@
 # Recludat design
 
 A managed browser needs to sign in without receiving the owner's Bitwarden
-master password. The management Worker offers five read tools, sixteen tools
+master password. The management Worker offers five read tools, seventeen tools
 that each make one typed change and a separate
 [owner registration page](management.md). Register only in a trusted
 browser outside AI control. A browser MCP operates the managed browser.
@@ -273,7 +273,7 @@ publishes both packages at one semantic version through GitHub OIDC.
 ## Recludat MCP and changes
 
 The [management contract](management.md#tool-contract) implements five read
-tools and sixteen changes. The MCP Worker owns policy. Each binding serves one
+tools and seventeen changes. The MCP Worker owns policy. Each binding serves one
 purpose, and the read binding cannot change anything. No client can select raw
 passwords, hidden values, secret links, history, TOTP seeds, full card numbers,
 security codes or private keys. Cards show only the
@@ -293,14 +293,16 @@ the CPU time and memory of one call.
 ### Changes to personal items
 
 Each change is its own MCP tool, so that a client can ask about or disable each
-one. There is no generic update and no bulk operation. Only `set_item_values`
-takes a password or another secret. Changes apply to personal items only.
+one. There is no generic update and no bulk operation. Only `set_item_values`,
+`create_item` and a hidden field of `add_field` take a secret. Changes apply to
+personal items only.
 
 | Change | Provider request | Refused when |
 | --- | --- | --- |
 | Create a login with a generated password | `POST /ciphers` | The folder does not exist |
-| Append a visible text or Boolean field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, reads would hide the value, such as an authenticator seed, or the update would lose data |
+| Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible value is one that reads would hide, such as an authenticator seed, or the update would lose data |
 | Create a secure note | `POST /ciphers` | The folder does not exist |
+| Create a card or an identity | `POST /ciphers` | The folder does not exist, or an expiry date has a form that Bitwarden's apps cannot show |
 | Create a folder | `POST /folders` | The exact name exists |
 | Rename a folder | `PUT /folders/{id}` with the name | The folder does not exist, or another folder has the exact name |
 | Delete an empty folder | `DELETE /folders/{id}` | The folder does not exist, any item is in it, or another folder is nested below it by name |
@@ -320,8 +322,8 @@ takes a password or another secret. Changes apply to personal items only.
    Recludat has no approval page. The owner decided on 2026-12-24 to have none
    for overwriting values. The changes here follow the same rule because each
    one can be undone, except that a
-   [deleted folder](#favorites-folders-and-notes) comes back only as a new empty
-   one. On the same day the owner approved all eight tools for regular use
+   [deleted folder](#favorites-folders-and-new-items) comes back only as a new
+   empty one. On the same day the owner approved all eight tools for regular use
    through the MCP Portal. A further change tool needs its own approval there.
    Tool annotations let a client ask first. Recludat does not know whether it
    did.
@@ -447,10 +449,10 @@ in the vault, which the owner can use or move to the trash. It cannot leave
 a site account with a lost password. Filling a new-password field waits for
 the managed browser. Until then the owner uses an ordinary Bitwarden client.
 
-### Favorites, folders and notes
+### Favorites, folders and new items
 
 The owner approved the first three changes on 2026-12-24, also for the MCP
-Portal, and asked for the fourth on the same day.
+Portal, and asked for the others on the same day.
 
 - **Favorite.** The provider's only small request for it sets the favorite and
   the folder together. Vault sends the folder that it has just read. Sync
@@ -479,6 +481,14 @@ Portal, and asked for the fourth on the same day.
   provider can withhold items from this client version, by type or by a rule of
   an organization. No item is deleted in either case. It only loses its folder.
   Recludat keeps no copy, because an empty folder has nothing but its name.
+- **Card and identity.** `create_item` takes the properties of exactly one kind.
+  The owner decided on 2026-12-24 that every kind of item can be created and
+  that hiding means only that no tool returns the value. A new item is encrypted
+  and found again like a new login. Reads show only the
+  [first six and last four digits](management.md#card-numbers) of its card
+  number and never the security code.
+- **Hidden field.** The same decision lets `add_field` append a hidden field. No
+  tool returns its value. As with every new field, its name must be unused.
 
 ### Change records
 
@@ -535,6 +545,7 @@ These decisions cover the remaining
 | Bulk changes | Excluded. One call changes one item. |
 | Import, export, sharing, collections, organization items and administration | Excluded. They change who can read items or move the whole vault. |
 | Reading passwords, hidden values, Bitwarden's history, TOTP seeds and private keys | Excluded |
-| Hidden field creation, SSH keys, passkey creation | Not offered. An MCP argument would show the secret to the model. |
+| Passkey creation | Not offered. The site waits for the browser to create the key. |
 | Attachments and Send | Deferred. Files and shared links need their own disclosure rules. |
-| Creating cards and identities, cloning | Not offered. The owner decided on 2026-12-24 to add only favorites, folder rename and secure notes. |
+| Creating SSH keys, bank accounts, driver's licenses and passports | Planned. The owner asked for every kind on 2026-12-24. Recludat cannot read these kinds yet. |
+| Cloning | Not offered. The owner decided on 2026-12-24 to add only favorites, folder rename and secure notes at first, and later the creation of every kind. |
