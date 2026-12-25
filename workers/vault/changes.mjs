@@ -4,7 +4,7 @@
 import { contentOf, digestOf, foldersOf, patch, updateOf } from "../cipher.mjs";
 import { encryptChange } from "../provider.mjs";
 import { connectionId, generation } from "../ticket.mjs";
-import { slotNames } from "../values.mjs";
+import { contents, slotNames } from "../values.mjs";
 import { check, exact, fingerprint, stampOf } from "../wire.mjs";
 import { freshAccount, renewSnapshot } from "./account.mjs";
 import { snapshotOf } from "./management.mjs";
@@ -81,6 +81,18 @@ function areUris(value) {
   return Array.isArray(value) && value.length <= 20 && value.every((uri) => isText(uri, 2000, 1));
 }
 
+// One kind with at least one of its properties, such as { card: { number } }.
+function isContent(value) {
+  const [[kind, values], ...more] = Object.entries(value);
+  const names = Object.keys(values);
+  return (
+    more.length === 0 &&
+    Object.hasOwn(contents, kind) &&
+    names.length > 0 &&
+    names.every((name) => contents[kind].includes(name) && isText(values[name], 5000, 1))
+  );
+}
+
 const item = { id: isId };
 const fields = {
   "create-login": {
@@ -96,13 +108,19 @@ const fields = {
     notes: (value) => isText(value, 5000, 1),
     folderId: (value) => value === null || isId(value),
   },
+  "create-item": {
+    name: (value) => isText(value, 200, 1),
+    notes: (value) => value === null || isText(value, 5000, 1),
+    folderId: (value) => value === null || isId(value),
+    content: isContent,
+  },
   "create-folder": { name: (value) => isText(value, 200, 1) },
   "rename-folder": { ...item, name: (value) => isText(value, 200, 1) },
   "delete-folder": item,
   "add-field": {
     ...item,
     name: (value) => isText(value, 200, 1),
-    type: (value) => value === "text" || value === "boolean",
+    type: (value) => ["text", "boolean", "hidden"].includes(value),
     value: (value) => isText(value, 2000),
   },
   move: { ...item, folderId: (value) => value === null || isId(value) },
@@ -436,8 +454,11 @@ async function prepareDelete({ op, args: { id } }, data, encrypt) {
 
 async function prepare(request, data, encrypt, copies) {
   const { op, args } = request;
-  if (op === "create-login" || op === "create-note") {
+  if (["create-login", "create-note", "create-item"].includes(op)) {
     if (args.folderId && !folderOf(data, args.folderId)) return refuse("folder-not-found");
+    const [values = {}] = Object.values(args.content ?? {});
+    if (!Object.entries(values).every(([field, value]) => acceptable({ field, value })))
+      return refuse("unsupported-value");
     const now = new Date().toISOString();
     const { request: body } = await encrypt({ op, ...args, now });
     if (tooLong(body)) return refuse("too-long");

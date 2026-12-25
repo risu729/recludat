@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { slotNames } from "../values.mjs";
+import { contents, slotNames } from "../values.mjs";
 import { check } from "../wire.mjs";
 import { visibleField } from "../visible.mjs";
 
@@ -54,6 +54,16 @@ function targets(entries) {
   );
 }
 
+// The properties of one kind of item, such as a card's number.
+function properties(names) {
+  return v.optional(
+    v.pipe(
+      v.strictObject(Object.fromEntries(names.map((name) => [name, v.optional(text(5000))]))),
+      v.check((values) => Object.keys(values).length > 0),
+    ),
+  );
+}
+
 // Each operation is a separate tool, so that a client can ask about or
 // disable each of them on its own. URIs decide where a login is offered, so
 // they have their own tool. No tool returns a secret, changes what is hidden
@@ -100,21 +110,48 @@ export const changes = {
     hints: { destructiveHint: false, idempotentHint: false },
     args: ({ name, notes, folderId = null }) => ({ name, notes, folderId }),
   },
+  create_item: {
+    op: "create-item",
+    description:
+      "Save a new personal card or identity. Pass exactly one of card and identity, with the properties that the user gave. For a card, expMonth is 1 to 12 without a leading zero, expYear has four digits, and Bitwarden's apps know the brands Visa, Mastercard, Amex, Discover, Diners Club, JCB, Maestro, UnionPay, RuPay and Other. For an identity, the apps offer the titles Mr, Mrs, Ms, Mx and Dr in English and show another one as empty when editing. get_item never returns the full card number or the security code, but shows every property of an identity. Search for an existing item first. Use create_login and create_note for the other kinds, and add_field for custom fields.",
+    schema: v.pipe(
+      v.strictObject({
+        name: text(200),
+        card: properties(contents.card),
+        identity: properties(contents.identity),
+        notes: v.optional(text(5000)),
+        folderId: v.optional(uuid),
+        snapshot,
+      }),
+      v.check(({ card, identity }) => (card === undefined) !== (identity === undefined)),
+    ),
+    hints: { destructiveHint: false, idempotentHint: false },
+    args: ({ name, card, identity, notes = null, folderId = null }) => ({
+      name,
+      notes,
+      folderId,
+      content: card ? { card } : { identity },
+    }),
+  },
   add_field: {
     op: "add-field",
     description:
-      "Append one visible text or boolean custom field to a personal item. Refused if the item already has a field with this name, including a hidden one. Never put a password, code or other secret in it.",
-    schema: v.strictObject({
-      id: uuid,
-      name: text(200),
-      value: v.union([v.boolean(), v.pipe(v.string(), v.maxLength(2000))]),
-      snapshot,
-    }),
+      "Append one text, boolean or hidden custom field to a personal item. Set hidden to true for a password, code or other secret, whose value must be a string, and never put one in a visible field. No tool returns the value of a hidden field. Refused if the item already has a field with this name, including a hidden one.",
+    schema: v.pipe(
+      v.strictObject({
+        id: uuid,
+        name: text(200),
+        value: v.union([v.boolean(), v.pipe(v.string(), v.maxLength(2000))]),
+        hidden: enabled,
+        snapshot,
+      }),
+      v.check(({ value, hidden }) => !hidden || typeof value === "string"),
+    ),
     hints: { destructiveHint: false, idempotentHint: false },
-    args: ({ id, name, value }) => ({
+    args: ({ id, name, value, hidden = false }) => ({
       id,
       name,
-      type: typeof value === "boolean" ? "boolean" : "text",
+      type: hidden ? "hidden" : typeof value === "boolean" ? "boolean" : "text",
       value: String(value),
     }),
   },
@@ -301,7 +338,7 @@ export async function changeTool(name, input, target) {
   const { snapshot: expected, ...values } = v.parse(schema, input);
   const typed = args(values);
   // get_item would hide such a value again.
-  if (op === "add-field" && !visibleField(typed))
+  if (typed.type === "text" && !visibleField(typed))
     return { status: "refused", reason: "unsupported-value", id: typed.id, snapshot: null };
   let reply;
   try {

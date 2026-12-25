@@ -7,6 +7,7 @@ export const changeTools = [
   "add_field",
   "archive_item",
   "create_folder",
+  "create_item",
   "create_login",
   "create_note",
   "delete_folder",
@@ -194,9 +195,33 @@ export async function checkChanges({ client, ops, forwarding, call, items }) {
   const gone = await change("delete_folder", { id: folder.id }, [], "refused");
   assert.equal(gone.reason, "folder-not-found");
 
+  const made = [];
+  for (const content of [
+    { card: { cardholderName: "Example Person", number: "4111111111111111", code: "987" } },
+    { identity: { firstName: "Example", city: "Tokyo" } },
+  ]) {
+    const [[kind, values]] = Object.entries(content);
+    const { id: added } = await change("create_item", { name: "Example " + kind, ...content }, [
+      "POST /ciphers",
+    ]);
+    const encrypted = Object.entries(stored(added)[kind]).filter(([, value]) => value);
+    assert.deepEqual(encrypted.map(([key]) => key).toSorted(), Object.keys(values).toSorted());
+    assert.ok(encrypted.every(([, value]) => value.startsWith("2.")));
+    const { number, code: _code, ...visible } = values;
+    const shown = await detail(added);
+    assert.equal(shown.kind, kind);
+    for (const [key, value] of Object.entries(visible)) assert.equal(shown[kind][key], value);
+    if (number) assert.deepEqual(shown.cardNumber, { first6: "411111", last4: "1111" });
+    made.push(added);
+  }
+  const secret = { id, name: "Secret", value: "private-marker-hidden", hidden: true };
+  await change("add_field", secret, ["GET item", "PUT item"]);
+  assert.equal(stored(id).fields.at(-1).type, 1);
+  await detail(id);
+
   // Vaultwarden replaces the entire item. Everything except the new field
   // must be the text that it had before, for every supported kind.
-  for (const target of [id, ...items]) {
+  for (const target of [id, ...made, ...items]) {
     const before = stored(target);
     const args = { id: target, name: "Region", value: "Example region" };
     await change("add_field", args, ["GET item", "PUT item"]);

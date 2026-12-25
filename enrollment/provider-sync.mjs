@@ -158,11 +158,16 @@ export async function refreshProvider(input, options = {}) {
 
 const itemId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const states = { archive: "archive", unarchive: "unarchive", trash: "delete", restore: "restore" };
-const loginKeys = "type folderId favorite reprompt key name notes login data encryptedByKeyId";
-const noteKeys = loginKeys.replace("login", "secureNote");
+const newKeys = "type folderId favorite reprompt key name notes data encryptedByKeyId";
+// Each kind of new item, with its type and the property of its content.
+const created = {
+  "create-login": { 1: "login" },
+  "create-note": { 2: "secureNote" },
+  "create-item": { 3: "card", 4: "identity" },
+};
 const updateKeys =
-  loginKeys +
-  " card identity secureNote fields passwordHistory attachments2 lastKnownRevisionDate archivedDate";
+  newKeys +
+  " login card identity secureNote fields passwordHistory attachments2 lastKnownRevisionDate archivedDate";
 
 function closed(body, keys) {
   const known = keys.split(" ");
@@ -175,16 +180,11 @@ function closed(body, keys) {
 // on the path that moves an item to the trash with PUT.
 function route(change, userId) {
   const { op, id } = change;
-  if (op === "create-login") {
+  if (Object.hasOwn(created, op)) {
     exact(change, ["op", "body"]);
-    closed(change.body, loginKeys);
-    check(change.body.type === 1);
-    return ["POST", "/ciphers", { ...change.body, encryptedFor: userId }];
-  }
-  if (op === "create-note") {
-    exact(change, ["op", "body"]);
-    closed(change.body, noteKeys);
-    check(change.body.type === 2);
+    const { type } = change.body;
+    check(typeof type === "number" && Object.hasOwn(created[op], type));
+    closed(change.body, newKeys + " " + created[op][type]);
     return ["POST", "/ciphers", { ...change.body, encryptedFor: userId }];
   }
   if (op === "create-folder") {
