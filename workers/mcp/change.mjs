@@ -112,7 +112,7 @@ export const changes = {
   create_item: {
     op: "create-item",
     description:
-      "Save a new personal card, identity, SSH key, bank account, driver's license or passport. Pass exactly one of the properties card, identity, sshKey, bankAccount, driversLicense and passport, with the values that the user gave. Dates have the form YYYY-MM-DD. An empty sshKey generates a new Ed25519 key, whose private key is never returned. Pass privateKey only to save an existing key, without a passphrase. The accountType of a bank account is checking, savings, certificateOfDeposit, lineOfCredit, investmentBrokerage, moneyMarket or other. For a card, expMonth is 1 to 12 without a leading zero, expYear has four digits, and Bitwarden's apps know the brands Visa, Mastercard, Amex, Discover, Diners Club, JCB, Maestro, UnionPay, RuPay and Other. For an identity, the apps offer the titles Mr, Mrs, Ms, Mx and Dr in English and show another one as empty when editing. No tool returns a full card number, a security code, a private key or another secret. Search for an existing item first. Use create_login and create_note for the other kinds, and add_field for custom fields.",
+      "Save a new personal card, identity, SSH key, bank account, driver's license or passport. Pass exactly one of the properties card, identity, sshKey, bankAccount, driversLicense and passport, with the values that the user gave. Dates have the form YYYY-MM-DD. An empty sshKey generates a new Ed25519 key, whose private key is never returned. Pass privateKey only to save an existing key, without a passphrase. The accountType of a bank account is checking, savings, certificateOfDeposit, lineOfCredit, investmentBrokerage, moneyMarket or other, and its pin has only digits. Bank accounts, driver's licenses and passports are refused as type-not-offered while the user's Bitwarden server does not show items of these types. For a card, expMonth is 1 to 12 without a leading zero, expYear has four digits, and Bitwarden's apps know the brands Visa, Mastercard, Amex, Discover, Diners Club, JCB, Maestro, UnionPay, RuPay and Other. For an identity, the apps offer the titles Mr, Mrs, Ms, Mx and Dr in English and show another one as empty when editing. No tool returns a full card number, a security code, a bank account's pin or a private key, but get_item shows every other property, such as an identity's ssn or an account number. Search for an existing item first. Use create_login and create_note for the other kinds, and add_field for custom fields.",
     schema: v.pipe(
       v.strictObject({
         name: text(200),
@@ -308,6 +308,7 @@ const result = v.strictObject({
       "in-trash",
       "folder-not-found",
       "folder-not-empty",
+      "type-not-offered",
       "name-in-use",
       "too-long",
       "unsupported-value",

@@ -184,17 +184,19 @@ in the search. A row shows at most 20 fields and 100 hosts. A Boolean field that
 is neither true nor false has the value null.
 
 If `nextOffset` is present and non-null, repeat all arguments and pass that
-offset and the same snapshot. This happens after `limit` items, about 200 KiB
-or 2,000 searched items, so an empty page can have successors. `list_folders`
-has pages of 64. On a stale snapshot, start at the beginning. The snapshot is
-opaque and never authorizes a future read. Empty results and unique matches
-apply only to the records received from the provider. `unsupportedCount` reports
-items of unknown types across the entire received snapshot, and SSH keys, bank
-accounts, driver's licenses and passports that are malformed. A search also
-counts those of its searched items that cannot be opened. A positive count
-means incomplete coverage. The provider might omit items before sync, which
-these tools cannot detect. Do not infer a unique item from an incomplete
-listing.
+offset and the same snapshot. This happens after `limit` items, about 200 KiB or
+2,000 searched items, so an empty page can have successors. `list_folders` has
+pages of 64. On a stale snapshot, start at the beginning. The snapshot is opaque
+and never authorizes a future read. Empty results and unique matches apply only
+to the records received from the provider. `unsupportedCount` reports items of
+unknown types across the entire received snapshot, and SSH keys, bank accounts,
+driver's licenses and passports that are malformed. A search also counts those
+of its searched items that cannot be opened. A positive count means incomplete
+coverage. The provider might omit items before sync, which these tools cannot
+detect. The hosted server does so with bank accounts, driver's licenses and
+passports until it
+[offers these types](design.md#favorites-folders-and-new-items). Do not infer a
+unique item from an incomplete listing.
 
 ### Item details
 
@@ -296,7 +298,7 @@ These tools each make one change to the personal vault. Every call needs the
 | Tool | Request |
 | --- | --- |
 | `create_login` | Name and optional username, up to ten HTTP(S) URIs, notes and folder. Optional password length from 8 to 128, 20 by default, and character classes, all on by default. The result never contains the password. |
-| `create_item` | Name, exactly one of `card`, `identity`, `sshKey`, `bankAccount`, `driversLicense` and `passport` with at least one property, and optional notes and folder. The properties have the names and forms that `set_item_values` uses. An empty `sshKey` generates a new Ed25519 key. |
+| `create_item` | Name, exactly one of `card`, `identity`, `sshKey`, `bankAccount`, `driversLicense` and `passport` with at least one property, and optional notes and folder. The properties have the names and forms that `set_item_values` uses. An empty `sshKey` generates a new Ed25519 key. The last three are refused as `type-not-offered` until the Bitwarden server [shows such items](design.md#favorites-folders-and-new-items). |
 | `add_field` | Item ID, an unused field name and a text or Boolean value. `hidden: true` makes a text value a hidden field, which no tool returns. |
 | `create_note` | Name, text of up to 5000 characters and optional folder. The provider limits the encrypted text, so an account in the older format can take only about 2500 Chinese or Japanese characters. Every client can read the text, so never put a secret in it. |
 | `create_folder` | An unused name. `Work/Mail` nests below `Work` in Bitwarden's apps. |

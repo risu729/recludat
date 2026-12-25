@@ -244,8 +244,16 @@ async function checkEmpty(raw, { id, base }) {
   return occupied ? "occupied" : null;
 }
 
+// The provider accepts new items of these types even while it leaves them out
+// of every sync, so nobody could see them. It says so in its configuration.
+const flagged = [6, 7, 8];
+function offered(raw) {
+  const flags = read(record(raw), "featureStates");
+  return flags != null && record(flags)["pm-32009-new-item-types"] === true;
+}
+
 // Send one change with a session that a read has just used. "refused",
-// "changed", "incomplete" and "occupied" mean that nothing was sent.
+// "changed", "incomplete", "occupied" and "unoffered" mean that nothing was sent.
 // "accepted" and "rejected" are the provider's clear answers, and "unknown" is
 // every other end. Never sends twice. `keep` stores the encrypted item or
 // folder as it is right before the change. If it fails, nothing is sent.
@@ -274,6 +282,14 @@ export async function sendChange(input, change, options = {}) {
       );
       const problem = await checkEmpty(raw, change);
       if (problem) return problem;
+    } else if (change.op === "create-item" && flagged.includes(body.type)) {
+      const raw = await request(
+        apiUrl + "/config",
+        { method: "GET", headers },
+        transport,
+        (response, url) => readJson(response, url, 1024 * 1024),
+      );
+      if (!offered(raw)) return "unoffered";
     } else if (change.id !== undefined) {
       // The provider compares revision dates with a tolerance, and moving or
       // archiving leaves them unchanged. Compare the whole item right before

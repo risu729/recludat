@@ -165,8 +165,8 @@ const limits = {
   uri: 10_000,
   password: 5000,
   value: 5000,
-  privateKey: 5000,
-  publicKey: 5000,
+  privateKey: 12_000,
+  publicKey: 6000,
 };
 
 function tooLong(value, name) {
@@ -322,12 +322,24 @@ function isDate(value) {
   }
 }
 
+const accountTypes = [
+  "checking",
+  "savings",
+  "certificateOfDeposit",
+  "lineOfCredit",
+  "investmentBrokerage",
+  "moneyMarket",
+  "other",
+];
+
 function acceptable({ field, value }) {
   if (value === null) return field !== "name";
   if (field === "totp") return isCodeKey(value);
   // The forms that Bitwarden's own apps can show again.
   if (field === "expMonth") return /^(?:[1-9]|1[0-2])$/u.test(value);
   if (field === "expYear") return /^\d{4}$/u.test(value);
+  if (field === "pin") return /^\d+$/u.test(value);
+  if (field === "accountType") return accountTypes.includes(value);
   if (["dateOfBirth", "issueDate", "expirationDate"].includes(field)) return isDate(value);
   return true;
 }
@@ -517,6 +529,7 @@ const unsent = {
   changed: "changed",
   incomplete: "unsupported-item",
   occupied: "folder-not-empty",
+  unoffered: "type-not-offered",
 };
 
 function outcome(status, id, snapshot = null, reason = null) {

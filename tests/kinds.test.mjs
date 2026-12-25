@@ -19,7 +19,12 @@ const openSsh = /^-----BEGIN OPENSSH PRIVATE KEY-----\n/u;
 const formats = { v1: "separate values", v2: "a single ciphertext" };
 
 const ownSlots = (type) => slots[type].filter((name) => !shared.has(name));
-const valueOf = (field, round) => (dates.has(field) ? `20${round}-02-28` : `${field} ${round}`);
+function valueOf(field, round) {
+  if (dates.has(field)) return `20${round}-02-28`;
+  if (field === "pin") return `12${round}`;
+  if (field === "accountType") return round % 2 ? "savings" : "checking";
+  return `${field} ${round}`;
+}
 const valuesOf = (type, round) =>
   ownSlots(type).map((field) => ({ field, value: valueOf(field, round) }));
 const contentOf = (type, round) =>
@@ -309,11 +314,44 @@ for (const [name, format] of Object.entries(formats))
         { sshKey: { privateKey: own.publicKey } },
         { passport: { issueDate: "2026-02-29" } },
         { driversLicense: { dateOfBirth: "28/02/2026" } },
+        { bankAccount: { pin: "12-AB" } },
+        { bankAccount: { accountType: "Checking" } },
       ])
         assert.equal((await create(content)).reason, "unsupported-value");
       for (const content of [{ sshKey: { publicKey: own.publicKey } }, { bankAccount: {} }])
         await assert.rejects(create(content));
+      // The hosted provider would save these and then never show them.
+      for (const features of [null, {}, { "pm-32009-new-item-types": false }]) {
+        upstream.features = features;
+        for (const type of [6, 7, 8]) {
+          const { status, reason } = await create({ [groups[type]]: contentOf(type, 20) });
+          assert.deepEqual([status, reason], ["refused", "type-not-offered"]);
+        }
+      }
       assert.equal(upstream.requests.length, count);
+    }));
+
+for (const [name, format] of Object.entries(formats))
+  test(`A generated SSH key with a lost answer is never generated twice with ${format}`, (t) =>
+    compare(name, async ({ enrollment }) => {
+      const { raw, change, read, snapshot, upstream } = await open(t, name, enrollment);
+      upstream.answer = () => {
+        throw new Error("Connection lost");
+      };
+      const args = { name: "Key", notes: null, folderId: null, content: { sshKey: {} } };
+      const expected = await snapshot();
+      const first = await change("create-item", args, expected);
+      assert.deepEqual([first.status, first.id], ["done", raw.ciphers.at(-1).id]);
+      const again = await change("create-item", args, expected);
+      assert.deepEqual([again.status, again.id], ["done", first.id]);
+      assert.equal(upstream.requests.length, 1);
+      const seen = JSON.stringify([
+        first,
+        again,
+        await read({ op: "changes", id: null, before: null }),
+      ]);
+      assert.ok(!/PRIVATE|ssh-|SHA256/u.test(seen));
+      assert.ok(!/PRIVATE KEY|ssh-ed25519|SHA256/u.test(JSON.stringify(upstream.requests)));
     }));
 
 test("An SSH key that the official clients could not read is refused", (t) =>
