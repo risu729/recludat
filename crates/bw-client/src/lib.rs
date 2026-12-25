@@ -238,14 +238,23 @@ pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, Js
         {
             return Err(denied());
         }
-        let view = verify(&client, &cipher).await?;
+        let view = match verify(&client, &cipher).await {
+            Ok(view) => view,
+            // One item of a newer type that does not open must not block the
+            // account. Null keeps its place, so that the host can count it.
+            Err(_) if management::is_newer(cipher.r#type) => {
+                items.push(Value::Null);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(read) = &account.management {
             // Never retain a cipher for later field or signing operations on
             // a management snapshot.
             if !projected.insert(id) {
                 return Err(denied());
             }
-            items.push(read.project(&view, check)?);
+            items.push(read.project(&view, &cipher, check)?);
         } else {
             items.push(describe(&view, check)?);
             ciphers.insert(id, cipher);

@@ -13,9 +13,14 @@ export function validateRecord(record, connectionId) {
   stampOf(record);
   check(typeof record.digest === "string" && /^[a-f0-9]{64}$/u.test(record.digest));
 }
+// Pateat fills only from the first four item types and refuses a page with
+// another one. The others hold no login, so its catalog leaves them out.
+const forPateat = ({ type }) => type <= 4;
+
 export async function openVerified(openSnapshot, record, ciphertext, selection) {
   check((await fingerprint(ciphertext)) === record.digest);
   const data = parse(ciphertext, 16 * 1024 * 1024);
+  if (selection?.op === "catalog") data.ciphers = data.ciphers.filter(forPateat);
   const provider = await openProvider(openSnapshot, data, record.enrollment, selection);
   return { provider, data };
 }
@@ -90,8 +95,11 @@ async function catalogPage(items, uriContext, data, offset) {
 // metadata and encrypted evidence inputs needed after the SDK closes.
 export function catalogInput({ items, uriContext }, { ciphers }) {
   check(items.length === ciphers.length);
-  check(items.every((item, index) => ciphers[index].id.toLowerCase() === item.id));
-  return { items, uriContext, ciphers };
+  // Null stands for an item of a newer type that does not open.
+  const own = items.filter((_, index) => forPateat(ciphers[index]));
+  const kept = ciphers.filter(forPateat);
+  check(own.every((item, index) => kept[index].id.toLowerCase() === item.id));
+  return { items: own, uriContext, ciphers: kept };
 }
 
 export async function catalogPages(data) {

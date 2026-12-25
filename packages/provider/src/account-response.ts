@@ -348,7 +348,24 @@ function login(input: unknown): unknown {
   delete result["uri"];
   return result;
 }
-const kinds = ["login", "secureNote", "card", "identity"] as const;
+const kinds = [
+  "login",
+  "secureNote",
+  "card",
+  "identity",
+  "sshKey",
+  "bankAccount",
+  "driversLicense",
+  "passport",
+] as const;
+function content(kind: (typeof kinds)[number], input: unknown): unknown {
+  if (kind === "login") return login(input);
+  const result = inner(input);
+  if (kind !== "sshKey" || result == null) return result;
+  // The SDK has another name for this property.
+  const { keyFingerprint, ...rest } = record(result);
+  return { ...rest, fingerprint: keyFingerprint ?? null };
+}
 const subtypeFields: Record<string, readonly string[]> = {
   login: [
     "username",
@@ -382,6 +399,47 @@ const subtypeFields: Record<string, readonly string[]> = {
     "username",
     "passportNumber",
     "licenseNumber",
+  ],
+  sshKey: ["privateKey", "publicKey", "keyFingerprint"],
+  bankAccount: [
+    "bankName",
+    "nameOnAccount",
+    "accountType",
+    "accountNumber",
+    "routingNumber",
+    "branchNumber",
+    "pin",
+    "swiftCode",
+    "iban",
+    "bankContactPhone",
+  ],
+  driversLicense: [
+    "firstName",
+    "middleName",
+    "lastName",
+    "dateOfBirth",
+    "licenseNumber",
+    "issuingCountry",
+    "issuingState",
+    "issueDate",
+    "expirationDate",
+    "issuingAuthority",
+    "licenseClass",
+  ],
+  passport: [
+    "surname",
+    "givenName",
+    "dateOfBirth",
+    "sex",
+    "birthPlace",
+    "nationality",
+    "issuingCountry",
+    "passportNumber",
+    "passportType",
+    "nationalIdentificationNumber",
+    "issuingAuthority",
+    "issueDate",
+    "expirationDate",
   ],
 };
 export function folderDto(input: RecordValue) {
@@ -434,11 +492,10 @@ export function cipherDto(input: RecordValue, type: number, itemId: string): Sdk
     (output["collectionIds"] as string[]).length
   )
     reject();
-  for (const other of [...kinds, "sshKey", "bankAccount", "driversLicense", "passport"]) {
+  for (const other of kinds) {
     const value = read(input, other);
     if (other !== kind && value != null) reject();
-    if (other === kind && value != null)
-      output[kind] = kind === "login" ? login(value) : inner(value);
+    if (other === kind && value != null) output[kind] = content(kind, value);
   }
   const rawData = read(input, "data");
   if (rawData != null) {
@@ -471,7 +528,7 @@ export function cipherDto(input: RecordValue, type: number, itemId: string): Sdk
       const nested: RecordValue = {};
       for (const name of subtypeFields[kind]!)
         if (Object.hasOwn(flat, name)) nested[name] = flat[name];
-      const fromData: RecordValue = { [kind]: kind === "login" ? login(nested) : nested };
+      const fromData: RecordValue = { [kind]: content(kind, nested) };
       for (const name of ["name", "notes", "fields", "passwordHistory"])
         if (Object.hasOwn(flat, name)) fromData[name] = flat[name];
       const stored: RecordValue = { ...output, ...fromData };

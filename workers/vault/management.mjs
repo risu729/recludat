@@ -33,7 +33,9 @@ function validateRequest(request) {
 function makeReply(snapshot, request, data, items) {
   // Count omissions in the entire verified envelope before slicing or
   // filtering. A later omission must be visible even on an empty first page.
-  const unsupportedCount = data.unavailableItems.length;
+  // Null stands for an item that does not open, known only once it was tried.
+  const unopened = items.filter((item) => item === null).length;
+  const unsupportedCount = data.unavailableItems.length + unopened;
   if (request.op === "item") {
     check(items.length === 1 && items[0].id === request.id);
     check(request.totp || items[0].totp === null);
@@ -48,7 +50,7 @@ function makeReply(snapshot, request, data, items) {
   const scan = request.op === "search" ? scanLimit : 64;
   check(items.length === Math.min(scan, total - offset));
   for (const [index, item] of items.entries()) {
-    check(item.id === source[offset + index].id.toLowerCase());
+    check(item === null || item.id === source[offset + index].id.toLowerCase());
   }
   const page = { snapshot, unsupportedCount, offset, total };
   if (request.op === "folders") return { ...page, items };

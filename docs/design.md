@@ -106,9 +106,12 @@ builds, browser and encrypted durable state with a simulated provider.
    the current Sync digest and source ID before publishing a new, random
    snapshot ID by conditional write. A return to identical bytes still
    invalidates older handles after an intervening change. Reject malformed
-   items and unknown key ownership. Unsupported kinds contribute only to
-   a coverage count.
-   The managed Pateat path requires complete admission.
+   items and unknown key ownership. Unknown item types contribute only to
+   a coverage count. So does an SSH key, bank account, driver's license or
+   passport that is malformed or cannot be opened, because one of them must
+   not block the account.
+   The managed Pateat path requires complete admission. Its catalog leaves
+   these four types out, because Pateat fills nothing from them.
 6. For management, open at most 2,000 supported items for one search, or a
    selected record. A [managed scan](#managed-pateat) can prepare
    all metadata pages together. Recheck both generations, the exact digest
@@ -552,5 +555,5 @@ These decisions cover the remaining
 | Reading passwords, hidden values, earlier ones of either, TOTP seeds and private keys | Excluded. [Their length and kinds of characters](management.md#hidden-values) are shown. |
 | Passkey creation | Not offered. The site waits for the browser to create the key. |
 | Attachments and Send | Deferred, except for the names and sizes of an item's files. Contents and shared links need their own disclosure rules. |
-| Creating SSH keys, bank accounts, driver's licenses and passports | Planned. The owner asked for every kind on 2026-12-24. Recludat cannot read these kinds yet. |
+| Creating SSH keys, bank accounts, driver's licenses and passports | Planned. The owner asked for every kind on 2026-12-24. Recludat can read them. |
 | Cloning | Not offered. The owner decided on 2026-12-24 to add only favorites, folder rename and secure notes at first, and later the creation of every kind. |

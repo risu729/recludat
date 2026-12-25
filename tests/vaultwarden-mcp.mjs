@@ -73,11 +73,11 @@ async function examples(input) {
       },
       ssh: {
         type: 5,
-        name: hidden("ssh"),
+        name: seal("SSH key"),
         sshKey: {
           privateKey: hidden("key"),
-          publicKey: hidden("public"),
-          fingerprint: hidden("print"),
+          publicKey: seal("ssh-ed25519 example"),
+          keyFingerprint: seal("SHA256:example"),
         },
       },
       passkey: {
@@ -115,8 +115,7 @@ async function checkKinds(tool, create, data) {
   const ssh = create(data.ssh);
   const passkey = create(data.passkey);
   const active = await tool("search_items");
-  assert.ok(active.items.length === 4 && active.unsupportedCount === 1 && !active.complete);
-  assert.ok(!JSON.stringify(active).includes(ssh.id));
+  assert.ok(active.items.length === 5 && active.unsupportedCount === 0 && active.complete);
   const get = async ({ id }) => (await tool("get_item", { id, snapshot: active.snapshot })).item;
   assert.ok((await get(note)).notes === "Secure note");
   const payment = await get(card);
@@ -160,7 +159,15 @@ async function checkKinds(tool, create, data) {
         "userName",
       ]),
   );
-  await tool("get_item", { id: ssh.id, snapshot: active.snapshot }, true);
+  const { sshKey, hidden } = await get(ssh);
+  assert.ok(
+    isDeepStrictEqual(sshKey, {
+      publicKey: "ssh-ed25519 example",
+      fingerprint: "SHA256:example",
+    }),
+  );
+  assert.equal(hidden.privateKey.length, "private-marker-key".length);
+  // Changes of the values of an SSH key are not there yet.
   return [note, card, identity, passkey].map(({ id }) => id);
 }
 

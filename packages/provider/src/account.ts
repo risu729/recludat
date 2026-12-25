@@ -87,7 +87,7 @@ export function admitPreparedBitwardenAccount(
       const rawId = admitted.data.id as unknown;
       const id = typeof rawId === "string" ? rawId.toLowerCase() : undefined;
       const organizationId = admitted.data.organizationId as unknown as string | undefined;
-      if (!id || ids.has(id) || ![1, 2, 3, 4].includes(admitted.data.type))
+      if (!id || ids.has(id) || !(admitted.data.type >= 1 && admitted.data.type <= 8))
         return failure("invalid-crypto-input");
       if (organizationId && !organizations.has(organizationId.toLowerCase()))
         return failure("invalid-crypto-input");

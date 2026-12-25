@@ -293,6 +293,8 @@ function admitItem(op, found) {
   if (found.organizationId || !found.edit) return refuse("not-personal");
   const trashed = found.deletedDate != null;
   if (trashed && !["trash", "restore"].includes(op)) return refuse("in-trash");
+  // The update for an item of a newer type cannot be built yet.
+  if (found.type > 4 && !single[op]) return refuse("unsupported-item");
   return null;
 }
 

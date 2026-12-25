@@ -142,13 +142,15 @@ does.
 | `query` | Text to find within one value, or a list of up to ten texts to find any of, such as `["京都", "Kyoto"]`. Omit it to browse. |
 | `queryMode` | `literal` looks for the whole query in one value. With `allTerms`, every term between spaces must occur in the item, possibly in different values. |
 | `fields` | Up to five conditions on custom fields. All must hold. |
-| `favorite`, `folderId`, `state`, `kind` | Filters. A null folder selects unfiled items. The default state is `active`. |
+| `favorite`, `folderId`, `state` | Filters. A null folder selects unfiled items. The default state is `active`. |
+| `kind` | `login`, `note`, `card`, `identity`, `sshKey`, `bankAccount`, `driversLicense` or `passport` |
 | `limit` | Items to return, 100 by default and at most 500 |
 
 A query searches the name, username, URIs without their scheme, each line of the
-notes, names and values of custom fields, card and identity details and passkey
-labels. `matches` lists up to five values in which a term was found, unless
-the row shows them anyway:
+notes, names and values of custom fields, the details of cards, identities, SSH
+keys, bank accounts, driver's licenses and passports, and passkey labels.
+`matches` lists up to five values in which a term was found, unless the row
+shows them anyway:
 
 ```json
 { "in": "field", "name": "住所", "value": "京都市" }
@@ -187,7 +189,9 @@ or 2,000 searched items, so an empty page can have successors. `list_folders`
 has pages of 64. On a stale snapshot, start at the beginning. The snapshot is
 opaque and never authorizes a future read. Empty results and unique matches
 apply only to the records received from the provider. `unsupportedCount` reports
-items of unsupported types across the entire received snapshot. A positive count
+items of unknown types across the entire received snapshot, and SSH keys, bank
+accounts, driver's licenses and passports that are malformed. A search also
+counts those of its searched items that cannot be opened. A positive count
 means incomplete coverage. The provider might omit items before sync, which
 these tools cannot detect. Do not infer a unique item from an incomplete
 listing.
@@ -206,12 +210,16 @@ stays hidden, its place says so.
 | Custom fields | Names and types of all fields. Visible text and Boolean values, and links resolved from the allowed fields of this same item. Never copy a stored linked value. Hidden fields, links to secrets, recognized seeds and URLs with credentials have [`hidden`](#hidden-values) in place of the value. |
 | Card | Cardholder, brand, expiry month and year, and the [card number parts](#card-numbers). Describe the number and the security code in `hidden`. |
 | Identity | All supported identity properties, including document numbers. |
+| SSH key | Public key and fingerprint. Describe the private key in `hidden`. |
+| Bank account | All properties, including the account number and IBAN. Describe the PIN in `hidden`. |
+| Driver's license, passport | All properties, including document numbers and dates. |
+| `unreadable` | Names of properties of a bank account, license or passport that have a stored value which cannot be opened, or a date that is not in the form YYYY-MM-DD. They are null like missing ones. An item stored as a single ciphertext does not tell such a date from a missing one. |
 | Passkeys | Relying party, user display information and creation date. No private key, signing capability or reusable assertion. |
 | Bitwarden's history | For each replaced password or hidden value the date and [`hidden`](#hidden-values). `field` names the hidden field if the item still has one of that name. |
 | Recludat's history | Up to ten of the newest versions, as `list_item_history` shows them. Fewer if they do not fit into the response. `more` says whether there are others. `history` is null if they cannot be read. |
 | Attachments | File names and sizes in bytes. No content, link or key. |
 | One-time code | Current eligible numeric TOTP on explicit request, validity boundary and period. No seed, setup URI, future codes or caller-supplied clock. Archived and trashed items are ineligible. Respect organization and collection limitations. |
-| Other types | SSH keys and newer unsupported item types contribute only to the count. Unrecognized properties are excluded. |
+| Other types | Unknown item types contribute only to the count. Unrecognized properties are excluded. |
 
 ### Hidden values
 
@@ -231,8 +239,9 @@ value:
 | `characters` | Which kinds occur, always in this order: `lowercase` (a to z), `uppercase` (A to Z), `digits` (0 to 9), `symbols` (ASCII punctuation), `space` and `other` |
 | Both `null` | There is a value that cannot be described: an organization does not let this user see it, it is a URL with credentials, or an entry of Bitwarden's history cannot be opened. |
 
-`item.hidden` describes `password` and `totp` of a login, and `number` and
-`code` of a card. These names are the ones that `set_item_values` takes. The
+`item.hidden` describes `password` and `totp` of a login, `number` and `code` of
+a card, `privateKey` of an SSH key and `pin` of a bank account. These are the
+names that `set_item_values` uses, which cannot change the last two yet. The
 same description appears for custom fields, in both histories and in search
 results. In Bitwarden's history a hidden value is stored together with its name.
 If the item has no hidden field of that name any more, the description covers
@@ -298,7 +307,7 @@ These tools each make one change to the personal vault. Every call needs the
 | `move_item` | Item ID and folder ID, or null for no folder |
 | `archive_item`, `unarchive_item` | Item ID |
 | `trash_item`, `restore_item` | Item ID. Bitwarden empties the trash after 30 days. |
-| `set_item_values` | Item ID and up to 20 values for name, notes, login, card, identity or existing custom fields. `generate` creates a password. Null clears a value. `overwrite: true` allows replacing existing values. |
+| `set_item_values` | Item ID and up to 20 values for name, notes, login, card, identity or existing custom fields. `generate` creates a password. Null clears a value. `overwrite: true` allows replacing existing values. Items of the other types are refused as `unsupported-item`, also by `add_field`. |
 | `edit_item_uris` | Item ID, HTTP(S) URIs to add, and URIs to remove as `get_item` shows them |
 | `restore_item_values`, `restore_item_uris` | Item ID and a version from `list_item_history`, with the fields to restore |
 
