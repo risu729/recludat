@@ -7,6 +7,7 @@ import { fixture, service, text } from "./runtime.mjs";
 export const account = "a".repeat(32);
 export const mcp = "b".repeat(32);
 export const vault = "c".repeat(32);
+export const lustret = "f".repeat(32);
 export const collectors = ["d".repeat(32), "e".repeat(32)];
 export const issuer = "https://oidc.cloudflare.com/accounts/" + account;
 export const keysAddress = issuer + "/.well-known/jwks.json";
@@ -81,6 +82,7 @@ export const callers = {
   },
   vault: {
     ...known,
+    LUSTRET_WORKER_ID: text(lustret),
     KOGANE_WORKER_IDS: text(collectors.join(",")),
     SOURCE_TOKEN: token("recludat-sync/source-v1", vault),
   },

@@ -3,7 +3,15 @@ import * as entrypoint from "../../.build/vault.mjs" with { type: "cf-worker" };
 
 // The production release supplies the IDs. Other builds recognize no caller.
 const none = "0".repeat(32);
-const { CLOUDFLARE_ACCOUNT_ID = none, MCP_WORKER_ID = none, KOGANE_WORKER_IDS } = process.env;
+const {
+  CLOUDFLARE_ACCOUNT_ID = none,
+  MCP_WORKER_ID = none,
+  LUSTRET_WORKER_ID,
+  KOGANE_WORKER_IDS,
+} = process.env;
+// The Worker that hosts managed browsers. Without it no browser gets an answer.
+const lustret = LUSTRET_WORKER_ID || none;
+if (!/^[0-9a-f]{32}$/u.test(lustret)) throw new Error("Invalid LUSTRET_WORKER_ID");
 // Separated by commas. Without any, nobody can ask for a login.
 const kogane = KOGANE_WORKER_IDS || none;
 if (!/^[0-9a-f]{32}(?:,[0-9a-f]{32})*$/u.test(kogane)) throw new Error("Invalid KOGANE_WORKER_IDS");
@@ -21,6 +29,7 @@ export default defineConfig({
       Management: exports.worker(),
       Changes: exports.worker(),
       Enrollment: exports.worker(),
+      Browser: exports.worker(),
       KoganeLogin: exports.worker(),
       VaultState: exports.durableObject({ storage: "sqlite" }),
     },
@@ -28,6 +37,7 @@ export default defineConfig({
       PROTECTION_KEY: bindings.secret(),
       ACCOUNT_ID: bindings.text(CLOUDFLARE_ACCOUNT_ID),
       MCP_WORKER_ID: bindings.text(MCP_WORKER_ID),
+      LUSTRET_WORKER_ID: bindings.text(lustret),
       KOGANE_WORKER_IDS: bindings.text(kogane),
       PROVIDER: bindings.worker({
         worker: "recludat-sync",

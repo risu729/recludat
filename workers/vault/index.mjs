@@ -6,7 +6,7 @@ import { expireKept } from "../retention.mjs";
 import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
 import { changeAccount } from "./changes.mjs";
-import { createTurns } from "./host.mjs";
+import { createHost, createTurns } from "./host.mjs";
 import { readHistory, readItem } from "./history.mjs";
 import { Journal } from "./journal.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
@@ -25,15 +25,24 @@ export class VaultState extends DurableObject {
   #notes;
   #receipts;
   #turns = createTurns();
+  #host;
   constructor(ctx, env) {
     super(ctx, env);
     this.#store = new AccountStore(ctx.storage, "vault", env.PROTECTION_KEY);
     this.#journal = new Journal(ctx.storage, env.PROTECTION_KEY);
     this.#notes = new Notes(env.PROTECTION_KEY);
     this.#receipts = new Receipts(ctx.storage, env.PROTECTION_KEY);
+    // A scan of a browser spans several calls, so each read opens Sync by itself.
+    const source = Object.fromEntries(
+      ["pull", "confirm"].map((name) => [
+        name,
+        (...args) => this.#source((operations) => operations[name](...args)),
+      ]),
+    );
+    this.#host = createHost({ store: this.#store, source, openSnapshot }, this.#turns);
   }
-  // Returns the operations of one scope to the MCP Worker. The scope names the
-  // audience of its token.
+  // Returns the operations of one scope to the Worker that it is for. The scope
+  // names the audience of its token.
   async open(scope, token) {
     const operations = {
       "read-v1": {
@@ -49,9 +58,15 @@ export class VaultState extends DurableObject {
         receiptCount: () => this.#receipts.count(),
         clearReceipts: () => this.#clearReceipts(),
       },
+      "browser-v1": {
+        session: () => this.#host.session().catch(() => null),
+        request: (session, body) => this.#host.request(session, body).catch(() => null),
+        end: (launchId) => this.#host.end(launchId),
+      },
     };
     check(Object.hasOwn(operations, scope));
-    const { ACCOUNT_ID: account, MCP_WORKER_ID: worker } = this.env;
+    const { ACCOUNT_ID: account, MCP_WORKER_ID, LUSTRET_WORKER_ID } = this.env;
+    const worker = scope === "browser-v1" ? LUSTRET_WORKER_ID : MCP_WORKER_ID;
     const audience = "recludat-vault/" + scope;
     check(await calledBy(token, { account, workers: [worker], audience }));
     return grant(operations[scope]);
@@ -216,6 +231,15 @@ export class Changes extends WorkerEntrypoint {
   async open(token) {
     authorized(this.ctx.props, "recludat-mcp", "write-v1");
     return await this.ctx.exports.VaultState.getByName("primary").open("write-v1", token);
+  }
+}
+
+// For Lustret, whose browsers run managed Pateat. It holds the operations of
+// host.mjs and authenticates each launch itself.
+export class Browser extends WorkerEntrypoint {
+  async open(token) {
+    authorized(this.ctx.props, "lustret-runtime", "browser-v1");
+    return await this.ctx.exports.VaultState.getByName("primary").open("browser-v1", token);
   }
 }
 

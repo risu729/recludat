@@ -3,12 +3,12 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { createClient } from "../packages/client/src/index.ts";
 import { connectionId } from "../workers/ticket.mjs";
 import { createHost, createTurns } from "../workers/vault/host.mjs";
 import { check } from "../workers/wire.mjs";
 import { register } from "./account.mjs";
 import { repeatCipher } from "./fixtures.mjs";
+import { guest } from "./guest.mjs";
 import { assertion, makeBackend } from "./managed.mjs";
 import { compare } from "./setup.mjs";
 
@@ -16,40 +16,6 @@ setFlagsFromString("--expose-gc");
 const collectGarbage = runInNewContext("gc");
 
 const unavailable = { name: "Error", message: "unavailable" };
-
-// What the managed extension does over its transport, one message at a time.
-// Bodies cross as JSON, so nothing depends on a shared object.
-function guest(host, session, seen = []) {
-  const send = async (body) => {
-    seen.push(body.op);
-    return JSON.parse(
-      JSON.stringify(await host.request(session, JSON.parse(JSON.stringify(body)))),
-    );
-  };
-  const { launchId: _, ...account } = session;
-  const client = (calls) => createClient({ connectionId, ...account, ...calls });
-  const page = (scan) =>
-    client({
-      exchange: async (raw) => (await send({ op: "page", scan, raw })).reply,
-    }).catalog();
-  return {
-    page,
-    async scan(previous = null) {
-      const opened = await send({ op: "scan", previous });
-      if (opened.kind === "unchanged") return opened;
-      const { scan } = opened;
-      const catalog = await page(scan);
-      return { kind: "catalog", catalog, ...(await send({ op: "finish", scan })) };
-    },
-    selection: (previous) =>
-      client({
-        exchange: async (raw, assertion) =>
-          (await send({ op: "exchange", previous, raw, assertion: assertion ?? null })).reply,
-        exchangeUsernames: async (raws) =>
-          (await send({ op: "usernames", previous, raws })).replies,
-      }),
-  };
-}
 
 async function launched(t, enrollment, count, name = "uri-totp") {
   const account = await register(t, name, enrollment);

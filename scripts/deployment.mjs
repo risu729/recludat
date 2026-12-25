@@ -13,7 +13,7 @@ const contract = {
 };
 // Which Workers a Worker recognizes, and the audiences of the tokens it can get.
 const recognized = {
-  vault: ["MCP_WORKER_ID", "KOGANE_WORKER_IDS"],
+  vault: ["MCP_WORKER_ID", "LUSTRET_WORKER_ID", "KOGANE_WORKER_IDS"],
   sync: ["MCP_WORKER_ID", "VAULT_WORKER_ID"],
   mcp: [],
 };
@@ -31,17 +31,18 @@ const hostname = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]+$/u;
 const hex = /^[0-9a-f]{32}$/u;
 // This one can name several Workers.
 const list = "KOGANE_WORKER_IDS";
+const newest = "LUSTRET_WORKER_ID";
 const hexes = /^[0-9a-f]{32}(?:,[0-9a-f]{32})*$/u;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
 // The number of bindings that identify callers, or undefined if one is wrong.
-// The version that a release replaces can predate them all, or only the list of
-// Kogane's Workers. The released version must have them, with the values that
+// The version that a release replaces can predate them all, or only the ID of
+// Lustret's Worker. The released version must have them, with the values that
 // the build received.
 function callerBindings(worker, bindings, ids) {
   const has = (name) => bindings.some((b) => b.name === name);
   const texts = (recognized[worker].length ? ["ACCOUNT_ID", ...recognized[worker]] : []).filter(
-    (name) => ids || name !== list || has(name),
+    (name) => ids || name !== newest || has(name),
   );
   const tokens = Object.entries(audiences[worker]);
   const names = [...texts, ...tokens.map(([name]) => name)];
@@ -218,7 +219,8 @@ export async function checkDeployment(
     throw new Error("Missing or invalid deployment configuration");
   }
   const ids = released && { ACCOUNT_ID: account, ...released.ids };
-  if (ids && !(recognized.sync.every((name) => hex.test(ids[name])) && hexes.test(ids[list])))
+  const single = [...recognized.sync, newest];
+  if (ids && !(single.every((name) => hex.test(ids[name])) && hexes.test(ids[list])))
     throw new Error("Missing or invalid Worker IDs");
   for (const [worker, expected] of Object.entries(contract)) {
     const read = (path, resource = "scripts") =>

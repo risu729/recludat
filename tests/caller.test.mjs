@@ -9,6 +9,7 @@ import {
   collectors,
   issue,
   issuer,
+  lustret,
   mcp,
   network,
   relay,
@@ -41,6 +42,7 @@ const legs = [
     vault,
     ["pull", "confirm", "lost", "submit", "replace", "versions", "version", "discard"],
   ],
+  ["BROWSER", "recludat-vault/browser-v1", lustret, ["session", "request", "end"]],
 ];
 const every = legs.flatMap(([, , , methods]) => methods);
 // Lists the methods of each class that a private Worker exports.
@@ -81,6 +83,7 @@ async function running({ claims, keys = signingKeys }, check) {
     WRITE: bound("vault", "Changes", "recludat-mcp", "write-v1"),
     ENROLL_VAULT: bound("vault", "Enrollment", "recludat-owner", "enroll-v1"),
     ENROLL_SYNC: bound("sync", "Enrollment", "recludat-owner", "enroll-v1"),
+    BROWSER: bound("vault", "Browser", "lustret-runtime", "browser-v1"),
     SOURCE: bound("sync", "Refresh", "recludat-vault", "source-v1"),
     VAULT_STATE: { type: "durable-object", worker: "recludat-vault", exportName: "VaultState" },
     SYNC_STATE: { type: "durable-object", worker: "recludat-sync", exportName: "SyncState" },
@@ -99,6 +102,7 @@ async function running({ claims, keys = signingKeys }, check) {
         WRITE_NO_PROPS: service("recludat-vault", "Changes"),
         ENROLL_VAULT_NO_PROPS: service("recludat-vault", "Enrollment"),
         ENROLL_SYNC_NO_PROPS: service("recludat-sync", "Enrollment"),
+        BROWSER_NO_PROPS: service("recludat-vault", "Browser"),
         SOURCE_NO_PROPS: service("recludat-sync", "Refresh"),
         LOGIN: login({ consumer: "kogane", url: "https://bank.example.test/login" }),
         LOGIN_NO_PROPS: login(undefined),
@@ -162,6 +166,7 @@ test("Each private entrypoint opens only for the Worker that may call it", () =>
     // The object itself checks the token.
     for (const [target, scope, audience, worker] of [
       ["VAULT_STATE", "write-v1", "recludat-vault/write-v1", mcp],
+      ["VAULT_STATE", "browser-v1", "recludat-vault/browser-v1", lustret],
       ["SYNC_STATE", "source-v1", "recludat-sync/source-v1", vault],
     ]) {
       const token = await issue(audience, worker);
@@ -183,6 +188,7 @@ test("The exported classes have no other remote method", async () => {
   const open = ["constructor", "open"];
   const expected = {
     vault: {
+      Browser: open,
       Changes: open,
       Enrollment: open,
       KoganeLogin: ["constructor", "login"],

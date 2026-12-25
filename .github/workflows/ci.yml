@@ -60,6 +60,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           MCP_WORKER_ID: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
           VAULT_WORKER_ID: cccccccccccccccccccccccccccccccc
+          LUSTRET_WORKER_ID: ffffffffffffffffffffffffffffffff
           KOGANE_WORKER_IDS: dddddddddddddddddddddddddddddddd
       - name: Validate the Vault Worker
         uses: risu729/wrangler-deploy-action@v4.2.0
@@ -149,6 +150,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
           VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
+          LUSTRET_WORKER_ID: ${{ vars.LUSTRET_WORKER_ID }}
           KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
         run: |-
           : "${CLOUDFLARE_ACCOUNT_ID:?Missing the account ID}"
@@ -198,6 +200,7 @@ jobs:
           MCP_HOST: ${{ secrets.MCP_HOST }}
           MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
           VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
+          LUSTRET_WORKER_ID: ${{ vars.LUSTRET_WORKER_ID }}
           KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
@@ -222,6 +225,7 @@ jobs:
           MCP_HOST: ${{ secrets.MCP_HOST }}
           MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
           VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
+          LUSTRET_WORKER_ID: ${{ vars.LUSTRET_WORKER_ID }}
           KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
@@ -295,6 +299,7 @@ jobs:
           MCP_HOST: ${{ secrets.MCP_HOST }}
           MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
           VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
+          LUSTRET_WORKER_ID: ${{ vars.LUSTRET_WORKER_ID }}
           KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
           VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
           VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
