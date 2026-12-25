@@ -102,18 +102,18 @@ these tests or the deployment dry runs.
 
 Pull requests validate all three builds and run CodeQL. They reuse the Rust
 dependencies that a check on main compiled. A release compiles everything
-itself. The
-[CI workflow](.github/workflows/ci.yml) can publish only the current protected
-main head through the production environment. It rebuilds without a shared tool
-cache, checks all three Workers and deploys Vault, Sync and MCP in that order.
-It verifies the release IDs, bindings and active traffic after each stage.
-Prepare the [protected deployment](docs/management.md#deployment-and-recovery)
-before enabling the release. Vault and Sync need their secret bindings installed
-beforehand. The first MCP release installs its own from the production
-environment. The shared action verifies each version at full traffic. The
-owner's infrastructure repository manages the hostname, and no release changes
-it. Preserve compatibility between adjacent versions. Verify each deployment
-after an interrupted release.
+itself. The [CI workflow](.github/workflows/ci.yml) can publish only the current
+protected main head through the production environment. It rebuilds without a
+shared tool cache, checks all three Workers and deploys Vault, Sync and MCP in
+that order. It verifies the release IDs, bindings and active traffic after each
+stage. Prepare the
+[protected deployment](docs/management.md#deployment-and-recovery) before
+enabling the release. Vault and Sync need their secret bindings installed
+beforehand. Every MCP release sends its own from the production environment. The
+shared action verifies each version at full traffic. The owner's infrastructure
+repository manages the hostname, and no release changes it. Preserve
+compatibility between adjacent versions. Verify each deployment after an
+interrupted release.
 
 ## License
 
