@@ -1,4 +1,5 @@
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
+import { rawFixture } from "./fixtures.mjs";
 
 // The provider's record of a login that the SDK encrypted for a synthetic
 // account. It replaces the content of the account's first item.
@@ -38,4 +39,15 @@ export async function loginRecord(prepared, enrollment, { login, fields }) {
   } finally {
     client.free();
   }
+}
+
+// The V1 fixture with a passkey, with other values and the mark of the owner.
+export function passkeyRecord({ userKey }, { username, password, mark }) {
+  const key = Uint8Array.fromBase64(userKey);
+  const seal = (text) => nodeSdk.PureCrypto.symmetric_encrypt_string(text, key);
+  const [saved] = rawFixture("uri-passkey").sync.ciphers;
+  const { totp } = rawFixture("uri-totp").sync.ciphers[0].login;
+  const login = { ...saved.login, username: seal(username), password: seal(password), totp };
+  const fields = [{ name: seal("kogane"), value: seal(mark), type: 0, linkedId: null }];
+  return { ...saved, data: null, login, fields };
 }

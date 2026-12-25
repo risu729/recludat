@@ -426,15 +426,16 @@ password where possible.
    GitHub `production` environment lists the Workers that may ask for a
    [login](design.md#logins-for-kogane), separated by commas. It comes from the
    owner's infrastructure repository. Without it nobody can ask. A change takes
-   effect with the next release. Each item also names its Workers, in the field
-   `kogane`, which takes effect with the next sync. `LUSTRET_WORKER_ID` names
-   the Worker that hosts [managed browsers](design.md#managed-pateat) in the
-   same way as the list. The checks also stop at any custom domain on Vault or
-   Sync and at any other than the protected host on MCP. No Worker has a
-   schedule. `cf` keeps one that a build no longer declares, so the release
-   removes any from the MCP Worker. The checks cannot read routes. Check Access,
-   static asset routing, distinct audiences and the zone's routes separately.
-   Avoid concurrent changes to configuration or versions.
+   effect with the next release. Each item also names its Workers and what they
+   get, in the field `kogane`, which takes effect with the next sync.
+   `LUSTRET_WORKER_ID` names the Worker that hosts
+   [managed browsers](design.md#managed-pateat) in the same way as the list. The
+   checks also stop at any custom domain on Vault or Sync and at any other than
+   the protected host on MCP. No Worker has a schedule. `cf` keeps one that a
+   build no longer declares, so the release removes any from the MCP Worker. The
+   checks cannot read routes. Check Access, static asset routing, distinct
+   audiences and the zone's routes separately. Avoid concurrent changes to
+   configuration or versions.
 4. Verify unauthenticated denial, owner access and rejection of each audience on
    the other path. Check both cookies together, direct asset requests and
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth

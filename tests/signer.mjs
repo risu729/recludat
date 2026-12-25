@@ -90,13 +90,15 @@ export const callers = {
 };
 
 // Opens an entrypoint, or with a scope the object itself, and then calls one
-// operation. A plain call names no operation to open for. The proxy of getBindings would block this thread, which also has
-// to answer the Workers' requests.
+// operation. A plain call names no operation to open for. The proxy of
+// getBindings would block this thread, which also has to answer the Workers'
+// requests.
 export const relay = `export default {
   async fetch(request, env) {
     const { target, scope, state, token, method, args = [] } = await request.json();
     const bound = scope || state ? env[target].getByName("primary") : env[target];
-    if (method === "login") return Response.json({ answer: await bound.login(token, ...args) });
+    if (["login", "assertion"].includes(method))
+      return Response.json({ answer: await bound[method](token, ...args) });
     let operations;
     try {
       operations = scope ? await bound.open(scope, token) : await bound.open(token);

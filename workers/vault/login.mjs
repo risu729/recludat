@@ -1,37 +1,54 @@
-// Selects saved logins for a Worker that signs in by itself. The Worker names a
-// sign-in page and gets the logins that the owner released to it, or a reason.
-// The answer names no other item.
+// Gives a Worker that signs in by itself what the owner released to it. The
+// Worker names a sign-in page. The item alone decides what the Worker gets.
+import {
+  INITIAL_PASSKEY_POLICY as policy,
+  admitGetRequest,
+  matchingPasskeys,
+} from "../../packages/provider/src/passkeys/index.ts";
+import { mapLocalPasskeyCredentials } from "../../packages/provider/src/passkeys.ts";
 import { createBitwardenUriMatcher } from "../../packages/provider/src/uri.ts";
-import { readField } from "../provider.mjs";
+import { readField, signSelection } from "../provider.mjs";
 import { connectionId } from "../ticket.mjs";
 import { check, exact, stampOf } from "../wire.mjs";
 import { freshAccount } from "./account.mjs";
 import { openVerified } from "./operations.mjs";
 
 const fieldType = { text: 0, hidden: 1 };
-const maxFields = 16;
-const label = (value) => typeof value === "string" && value.length > 0 && value.length <= 256;
 
-// The owner releases an item to a Worker with a text field of this name. Its
-// value is the ID of the Worker, or several IDs separated by commas.
+// The owner releases an item with a text field of this name, for example
+// "<Worker ID>+username+password+PIN". The Worker gets only what follows its
+// ID: one of the parts below, or the field with that name. A comma separates
+// several Workers.
 export const mark = "kogane";
+const parts = ["username", "password", "totp", "passkey"];
 const workerId = /^[0-9a-f]{32}$/u;
 
 /** What the caller asks for, or undefined if it is not a valid request. */
 export function loginRequest(input) {
   try {
-    const { url, fields = [], ...rest } = structuredClone(input);
+    const { url, ...rest } = structuredClone(input);
     exact(rest, []);
     check(typeof url === "string" && url.length <= 2048);
     const page = new URL(url);
     // Some saved addresses are compared as text, so only the usual form is taken.
     check(page.href === url && page.protocol === "https:" && !page.username && !page.password);
-    check(Array.isArray(fields) && fields.length <= maxFields && fields.every(label));
-    check(new Set(fields).size === fields.length && !fields.includes(mark));
-    return { url, fields };
+    return { url };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * What the caller asks Vault to sign, or undefined if Vault would not sign it
+ * for this page. The options come from the site.
+ */
+export function signRequest(input, options) {
+  const page = loginRequest(input);
+  if (!page) return undefined;
+  const { origin } = new URL(page.url);
+  const asked = { origin, request: options, userActivation: false };
+  const admission = admitGetRequest({ ...asked, policy });
+  return admission.kind === "claim" ? { ...page, asked, scope: admission.request } : undefined;
 }
 
 class Stop extends Error {
@@ -78,41 +95,68 @@ async function custom(provider, item, name) {
   }
 }
 
-// The Workers that the owner released an item to. If the item is for this page
-// but its mark is wrong, the whole answer stops, so that a mistake does not look
-// like a missing item. One that is only a possible match would stop every page.
-async function releasedTo(provider, { item, sure }) {
+// Every Worker that a mark names, with what it may get, or undefined if the
+// mark is wrong.
+function parse(value) {
+  const released = new Map();
+  for (const entry of value.split(",")) {
+    const [id, ...names] = entry.split("+").map((part) => part.trim());
+    if (!workerId.test(id) || released.has(id) || names.length === 0) return undefined;
+    if (names.includes("") || names.includes(mark) || new Set(names).size !== names.length)
+      return undefined;
+    released.set(id, names);
+  }
+  return released;
+}
+
+// What the owner released to this Worker, or undefined. If the item is for this
+// page but its mark is wrong, the whole answer stops, so that a mistake does not
+// look like a missing item. One that is only a possible match would stop every
+// page.
+async function releasedTo(provider, { item, sure }, worker) {
   const marks = item.fields.filter((field) => field.name === mark);
-  if (marks.length === 0) return [];
+  if (marks.length === 0) return undefined;
   const readable = marks.length === 1 && marks[0].type === fieldType.text && !marks[0].code;
   const value = readable ? await custom(provider, item, mark) : undefined;
-  const ids = (value ?? "").split(",").map((id) => id.trim());
-  if (ids.every((id) => workerId.test(id))) return ids;
-  return sure ? stop("unsupported") : [];
+  const released = value && parse(value);
+  if (!released && sure) stop("unsupported");
+  const names = released?.get(worker);
+  if (names && !sure) stop("unsupported");
+  return names;
 }
 
 async function choose(provider, request, worker) {
   const chosen = [];
   const context = { ...request, uriContext: provider.uriContext };
-  for (const candidate of candidates(provider.items, context))
-    if ((await releasedTo(provider, candidate)).includes(worker)) {
-      if (!candidate.sure) stop("unsupported");
-      chosen.push(candidate.item);
-    }
+  for (const candidate of candidates(provider.items, context)) {
+    const names = await releasedTo(provider, candidate, worker);
+    if (names) chosen.push({ item: candidate.item, names });
+  }
   if (chosen.length === 0) stop("none");
   return chosen;
 }
 
-// The caller decides whether it needs a username or a password that is not
-// there. It cannot do without a field that it names.
-async function values(provider, item, { fields: names }) {
+async function currentCode(provider, item, now) {
+  try {
+    const code = await readField(provider, item.id, "login.totp-code", true, now);
+    return { value: code.value, validUntilMs: code.validUntilMs };
+  } catch {
+    // The stored value is no seed that Vault can use.
+    return stop("unsupported");
+  }
+}
+
+// Whatever the owner released must be there.
+async function values(provider, { item, names }, now) {
+  const text = async (slot) => (await readField(provider, item.id, slot, false, 0)).value;
   const login = {};
-  for (const slot of ["username", "password"])
-    login[slot] = item[slot]
-      ? (await readField(provider, item.id, "login." + slot, false, 0)).value
-      : null;
+  for (const part of ["username", "password", "totp"])
+    if (names.includes(part) && !item[part]) stop("missing", { field: part });
+  for (const part of ["username", "password"])
+    if (names.includes(part)) login[part] = await text("login." + part);
+  if (names.includes("totp")) login.totp = await currentCode(provider, item, now);
   const fields = {};
-  for (const field of names) {
+  for (const field of names.filter((name) => !parts.includes(name))) {
     const value = await custom(provider, item, field);
     if (value === undefined) stop("missing", { field });
     // A name such as __proto__ must stay an ordinary key.
@@ -121,35 +165,70 @@ async function values(provider, item, { fields: names }) {
   return { ...login, fields };
 }
 
-export async function collect(provider, request, worker) {
+const answering = (work) => async (provider, request, worker, binding) => {
   try {
-    const logins = [];
-    for (const item of await choose(provider, request, worker))
-      logins.push(await values(provider, item, request));
-    return { status: "ok", logins };
+    const chosen = await choose(provider, request, worker);
+    return { status: "ok", ...(await work(provider, request, chosen, binding)) };
   } catch (error) {
     if (error instanceof Stop) return error.answer;
     throw error;
   }
-}
+};
+
+/**
+ * What is released to the Worker for its page, for every item that releases
+ * more than a passkey.
+ */
+export const collect = answering(async (provider, _request, chosen) => {
+  const released = chosen.filter(({ names }) => names.some((name) => name !== "passkey"));
+  if (released.length === 0) stop("none");
+  const now = Date.now();
+  const logins = [];
+  for (const entry of released) logins.push(await values(provider, entry, now));
+  return { logins };
+});
+
+/** The signature of the one released passkey that fits what the site asks for. */
+export const sign = answering(async (provider, { asked, scope }, chosen, binding) => {
+  const released = chosen.filter(({ names }) => names.includes("passkey"));
+  if (released.length === 0) stop("none");
+  const fitting = [];
+  for (const { item } of released) {
+    const { id, credentials } = item;
+    if (credentials.length === 0) stop("missing", { field: "passkey" });
+    const mapped = mapLocalPasskeyCredentials({ ...binding, itemId: id, credentials });
+    if (!mapped.ok || mapped.data[0].counter !== 0) stop("unsupported");
+    for (const { credentialId } of matchingPasskeys(scope, mapped.data))
+      fitting.push({ id, credentialId });
+  }
+  if (fitting.length === 0) stop("refused");
+  if (fitting.length > 1) stop("unsupported");
+  const [{ id, credentialId }] = fitting;
+  const { kind: _kind, ...assertion } = await signSelection(provider, binding, id, {
+    ...asked,
+    credentialId,
+  });
+  return { assertion };
+});
 
 // Everything comes from one provider read, which is confirmed again before any
 // answer. An answer without a login is confirmed as well.
-export async function readLogin({ store, source, openSnapshot }, request, worker) {
+export async function readLogin({ store, source, openSnapshot }, answer, request, worker) {
   const { control } = await freshAccount(store, source, openSnapshot);
   const record = control.current(connectionId);
   const { provider } = await openVerified(openSnapshot, record, record.ciphertext, {
     op: "logins",
   });
-  let answer;
+  const { userId, snapshotId } = record;
+  let result;
   try {
     check(provider.securityVersion === record.enrollment.metadata.securityVersion);
-    answer = await collect(provider, request, worker);
+    result = await answer(provider, request, worker, { connectionId, userId, snapshotId });
   } finally {
     provider.close();
   }
   check((await control.confirm(connectionId, stampOf(record), record.digest)) === true);
-  return answer;
+  return result;
 }
 
 /** Whether only a new enrollment by the owner can help. */

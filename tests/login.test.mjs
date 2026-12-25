@@ -1,13 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { pull } from "../workers/sync/session.mjs";
-import { collect, disconnected, loginRequest, readLogin } from "../workers/vault/login.mjs";
+import {
+  collect,
+  disconnected,
+  loginRequest,
+  readLogin,
+  sign,
+  signRequest,
+} from "../workers/vault/login.mjs";
 import { openSnapshot } from "../.build/bw_client.js";
 import { openProvider } from "../workers/provider.mjs";
 import { open } from "./changes.mjs";
-import { repeatCipher } from "./fixtures.mjs";
-import { loginRecord } from "./records.mjs";
+import { origin, page, repeatCipher, rp, snapshot } from "./fixtures.mjs";
+import { loginRecord, passkeyRecord } from "./records.mjs";
 import { compare } from "./setup.mjs";
+import { checkAssertion, encode, request as options } from "./webauthn.mjs";
 
 const url = "https://bank.example.test/login";
 const text = (name, value) => ({ name, value, type: 0 });
@@ -17,12 +25,14 @@ const [worker, other] = ["1", "2"].map((digit) => "0".repeat(31) + digit);
 const released = (...ids) => text("kogane", ids.join(","));
 const regex = { uri: "bank", match: 4 };
 
-let last = 0;
+const withPassword = (id) => id + "+username+password";
 const [username, password] = ["user", "secret"];
 const builtin = { username, password };
 function item(patch = {}) {
   const uris = [{ uri: "https://example.test", match: null }];
-  return { id: "item-" + ++last, type: 1, inactive: false, uris, fields: [], ...builtin, ...patch };
+  const id = crypto.randomUUID();
+  const rest = { fields: [], credentials: [], totp: null };
+  return { id, type: 1, inactive: false, uris, ...rest, ...builtin, ...patch };
 }
 // Shows what the WASM module shows: which values exist, but not the values.
 function provider(items, uriContext = { equivalentDomains: [], defaultMatch: 0 }) {
@@ -32,25 +42,36 @@ function provider(items, uriContext = { equivalentDomains: [], defaultMatch: 0 }
       ...saved,
       username: Boolean(saved.username),
       password: Boolean(saved.password),
+      totp: Boolean(saved.totp),
       fields: saved.fields.map(({ value: _value, code = false, ...field }) => ({ ...field, code })),
     })),
     opened: {
       async field(id, slot, code) {
-        assert.equal(code, false);
         const saved = items.find((entry) => entry.id === id);
+        assert.equal(code, slot === "login.totp-code");
+        if (code) {
+          if (saved.totp === "broken") throw new Error("provider-refused");
+          return JSON.stringify({
+            kind: "otp",
+            value: saved.totp,
+            period: 30,
+            validUntilMs: 30_000,
+          });
+        }
         const [group, name] = slot.split(".");
         const value = group === "login" ? saved[name] : saved.fields[name].value;
         if (typeof value !== "string") throw new Error("provider-refused");
         return JSON.stringify({ kind: "text", value });
       },
+      signAssertion: async () => new Uint8Array([1, 2, 3]),
     },
   };
 }
 const ask = (items, input = {}, context = undefined) =>
   collect(provider(items, context), loginRequest({ url, ...input }), worker);
-// An item that the owner released to the asking Worker.
-const own = ({ fields = [], ...patch } = {}) =>
-  item({ fields: [released(worker), ...fields], ...patch });
+// An item with a password that the owner released to the asking Worker.
+const own = ({ fields = [], also = "", ...patch } = {}) =>
+  item({ fields: [released(withPassword(worker) + also), ...fields], ...patch });
 const login = (rest = {}) => ({ ...builtin, fields: {}, ...rest });
 const ok = (...logins) => ({ status: "ok", logins });
 const none = { status: "none" };
@@ -60,8 +81,8 @@ test("A Worker gets every login for its page that is released to it, and no othe
   const elsewhere = [{ uri: "https://other.test", match: null }];
   const others = [
     item(),
-    item({ fields: [released(other)] }),
-    item({ fields: [text("Kogane", worker)] }),
+    item({ fields: [released(withPassword(other))] }),
+    item({ fields: [text("Kogane", withPassword(worker))] }),
     own({ uris: elsewhere }),
     own({ inactive: true }),
     own({ type: 2, uris: [] }),
@@ -77,27 +98,36 @@ test("A Worker gets every login for its page that is released to it, and no othe
   const [a, b] = ["a", "b"].map((username) => own({ username }));
   const both = ok(login({ username: "a" }), login({ username: "b" }));
   assert.deepEqual(await ask([a, ...others, b]), both);
-  for (const ids of [
-    [other, worker],
-    [other, " " + worker + "\n"],
+  for (const mark of [
+    [other + "+totp", withPassword(worker)],
+    [withPassword(other), " " + worker + " + username+ password\n"],
   ])
-    assert.deepEqual(await ask([item({ fields: [released(...ids)] })]), ok(login()));
+    assert.deepEqual(await ask([item({ fields: [released(...mark)] })]), ok(login()));
 });
 
-test("A mark that names no Worker stops the answer", async () => {
+test("A wrong mark stops the answer", async () => {
   for (const mark of [
     [released("main")],
     [released("")],
     [text("kogane", null)],
     [released(worker.slice(1))],
     [released(worker + "0")],
-    [released(worker, "")],
+    [released(worker)],
+    [released(other, withPassword(worker))],
+    [released(withPassword(worker), "")],
     [released(worker.slice(0, 16) + " " + worker.slice(16))],
     [released("A".repeat(32))],
     [released("worker:" + worker)],
-    [released(worker), released(worker)],
-    [hidden("kogane", worker)],
-    [{ ...released(worker), code: true }],
+    [released(worker + ":password")],
+    [released("password+" + worker)],
+    [released(worker + "+")],
+    [released(worker + "++password")],
+    [released(worker + "+password+password")],
+    [released(worker + "+kogane")],
+    [released(worker + "+totp", withPassword(worker))],
+    [released(withPassword(worker)), released(withPassword(worker))],
+    [hidden("kogane", withPassword(worker))],
+    [{ ...released(withPassword(worker)), code: true }],
     [{ name: "kogane", value: null, type: 3 }],
   ]) {
     const wrong = { fields: mark };
@@ -113,7 +143,10 @@ test("Vault runs no pattern and guesses no setting", async () => {
   assert.deepEqual(await ask([own(possible)]), unsupported);
   assert.deepEqual(await ask([own(), own(possible)]), unsupported);
   assert.deepEqual(await ask([own(), item(possible)]), ok(login()));
-  assert.deepEqual(await ask([item({ ...possible, fields: [released(other)] })]), none);
+  assert.deepEqual(
+    await ask([item({ ...possible, fields: [released(withPassword(other))] })]),
+    none,
+  );
   // Another URI of the same item decides.
   const sure = own({ uris: [regex, { uri: "https://example.test", match: null }] });
   assert.deepEqual(await ask([sure]), ok(login()));
@@ -130,10 +163,11 @@ test("Vault runs no pattern and guesses no setting", async () => {
   assert.deepEqual(await ask([own({ uris: Array(1001).fill(regex) })]), unsupported);
 });
 
-test("Only the named fields come along, and only as text", async () => {
+test("The item alone says what comes along, and it must be there", async () => {
   const fields = [
     text("branch", "001"),
     hidden("pin", "1234"),
+    text("two words", "a b"),
     text("empty", ""),
     text("unset", null),
     text("twice", "a"),
@@ -141,37 +175,144 @@ test("Only the named fields come along, and only as text", async () => {
     { name: "flag", value: "true", type: 2 },
     { name: "linked", value: null, type: 3 },
     hidden("__proto__", "own"),
+    hidden("password", "field"),
     { ...hidden("seed", "JBSWY3DPEHPK3PXP"), code: true },
     { ...text("otherseed", "JBSWY3DPEHPK3PXP"), code: true },
   ];
-  const get = (...names) => ask([own({ fields })], { fields: names });
-  assert.deepEqual(await get(), ok(login()));
+  const get = (names = [], patch = {}) =>
+    ask([item({ fields: [released([worker, ...names].join("+")), ...fields], ...patch })]);
+  const totp = { value: "123456", validUntilMs: 30_000 };
+  assert.deepEqual(await get(["username"]), ok({ username, fields: {} }));
+  // The name of a part never means a field.
+  assert.deepEqual(await get(["password"]), ok({ password, fields: {} }));
+  assert.deepEqual(await get(["totp"], { totp: "123456" }), ok({ totp, fields: {} }));
+  assert.deepEqual(await get(["branch"]), ok({ fields: { branch: "001" } }));
+  // Only a signature uses a passkey.
+  assert.deepEqual(await get(["passkey"]), none);
+  assert.deepEqual(await get(["passkey", "username"]), ok({ username, fields: {} }));
+  const signer = item({ fields: [released(worker + "+passkey")] });
+  assert.deepEqual(await ask([signer, own()]), ok(login()));
   assert.deepEqual(
-    await get("pin", "branch"),
-    ok(login({ fields: { pin: "1234", branch: "001" } })),
+    await get(["pin", "password", "two words", "username", "branch", "totp"], { totp: "123456" }),
+    ok(login({ totp, fields: { pin: "1234", "two words": "a b", branch: "001" } })),
   );
-  const odd = await get("__proto__");
+  const odd = await get(["__proto__"]);
   assert.deepEqual(Object.entries(odd.logins[0].fields), [["__proto__", "own"]]);
-  for (const name of ["empty", "unset", "Branch"])
-    assert.deepEqual(await get("pin", name), { status: "missing", field: name });
+  for (const name of ["empty", "unset", "Branch", "totp"])
+    assert.deepEqual(await get(["pin", name]), { status: "missing", field: name });
+  for (const field of ["username", "password"])
+    for (const value of [null, ""])
+      assert.deepEqual(await get([field], { [field]: value }), { status: "missing", field });
   for (const name of ["twice", "flag", "linked", "seed", "otherseed"])
-    assert.deepEqual(await get("pin", name), unsupported);
+    assert.deepEqual(await get(["pin", name]), unsupported);
+  assert.deepEqual(await get(["totp"], { totp: "broken" }), unsupported);
   // One item without the field stops the others too.
-  assert.deepEqual(await ask([own({ fields }), own()], { fields: ["pin"] }), {
+  const pin = { also: "+pin" };
+  assert.deepEqual(await ask([own({ ...pin, fields }), own(pin)]), {
     status: "missing",
     field: "pin",
   });
-  // The caller decides what it needs of these.
-  assert.deepEqual(
-    await ask([own({ username: null, password: "" })]),
-    ok(login({ username: null, password: null })),
-  );
+});
+
+const binding = {
+  connectionId: "10000000-0000-4000-8000-000000000001",
+  userId: "20000000-0000-4000-8000-000000000001",
+  snapshotId: snapshot,
+};
+const credential = (patch = {}) => ({
+  credentialId: crypto.randomUUID(),
+  keyType: "public-key",
+  keyAlgorithm: "ECDSA",
+  keyCurve: "P-256",
+  rpId: "example.test",
+  userHandle: "AQID",
+  userName: null,
+  counter: "0",
+  discoverable: "true",
+  ...patch,
+});
+const asId = (value) => encode(Buffer.from(value.replaceAll("-", ""), "hex"));
+test("Vault signs with the one released passkey that fits, and with no other", async () => {
+  const site = { ...options, rpId: "example.test" };
+  const signed = (items, patch = {}) =>
+    sign(provider(items), signRequest({ url }, { ...site, ...patch }), worker, binding);
+  const held = (mark, ...credentials) => item({ fields: [released(mark)], credentials });
+  const [one, two] = [credential(), credential()];
+  const mine = worker + "+passkey";
+  const { status, assertion } = await signed([held(mine, one)]);
+  assert.equal(status, "ok");
+  assert.deepEqual(Object.keys(assertion).toSorted(), [
+    "authenticatorData",
+    "clientDataJSON",
+    "credentialId",
+    "signature",
+    "userHandle",
+  ]);
+  assert.equal(assertion.credentialId, asId(one.credentialId));
+  const client = JSON.parse(Buffer.from(assertion.clientDataJSON, "base64url"));
+  assert.equal(client.origin, new URL(url).origin);
+  // A password, another Worker or another page releases no passkey.
+  for (const items of [
+    [],
+    [held(worker + "+username", one)],
+    [held(withPassword(worker), one)],
+    [held(other + "+passkey", one)],
+    [{ ...held(mine, one), uris: [{ uri: "https://other.test", match: null }] }],
+  ])
+    assert.deepEqual(await signed(items), none);
+  assert.deepEqual(await signed([held(mine)]), { status: "missing", field: "passkey" });
+  for (const items of [
+    [held(mine, one, two)],
+    [held(mine, one), held(mine, two)],
+    [held(mine, credential({ counter: "1" }))],
+    [held(mine, credential({ keyCurve: "P-384" }))],
+    [{ ...held(mine, one), uris: [regex] }],
+  ])
+    assert.deepEqual(await signed(items), unsupported);
+  // The site names the account.
+  const allowCredentials = [{ type: "public-key", id: asId(two.credentialId) }];
+  const named = await signed([held(mine, one), held(mine, two)], { allowCredentials });
+  assert.equal(named.assertion.credentialId, asId(two.credentialId));
+  for (const items of [
+    [held(mine, one)],
+    [held(mine, credential({ rpId: "bank.example.test" }))],
+    [held(mine, credential({ discoverable: "false" }))],
+  ])
+    assert.deepEqual(
+      await signed(items, items[0].credentials[0] === one ? { allowCredentials } : {}),
+      {
+        status: "refused",
+      },
+    );
+});
+
+test("Vault takes only options that a browser would answer for the page", () => {
+  const site = { ...options, rpId: "example.test" };
+  assert.equal(signRequest({ url }, site).scope.origin, "https://bank.example.test");
+  assert.equal(signRequest({ url }, { ...site, rpId: undefined }).scope.rpId, "bank.example.test");
+  const transports = ["internal"];
+  const allowCredentials = [{ type: "public-key", id: "AQID", transports }];
+  assert.ok(signRequest({ url }, { ...site, mediation: "required", allowCredentials }));
+  for (const patch of [
+    { rpId: "other.test" },
+    { rpId: "test" },
+    { rpId: "www.bank.example.test" },
+    { challenge: "short" },
+    { challenge: new Uint8Array(32) },
+    { allowCredentials: undefined },
+    { mediation: "conditional" },
+    { uiMode: "immediate" },
+    { hints: [] },
+    { origin: "https://bank.example.test" },
+    { extensions: {} },
+  ])
+    assert.equal(signRequest({ url }, { ...site, ...patch }), undefined, JSON.stringify(patch));
+  for (const wrong of [undefined, null, "x"]) assert.equal(signRequest({ url }, wrong), undefined);
+  assert.equal(signRequest({ url: "http://bank.example.test/" }, site), undefined);
 });
 
 test("A request outside the agreed form is refused", () => {
-  const full = { url, fields: ["pin"] };
-  assert.deepEqual(loginRequest(full), full);
-  assert.deepEqual(loginRequest({ url }), { url, fields: [] });
+  assert.deepEqual(loginRequest({ url }), { url });
   for (const wrong of [
     undefined,
     null,
@@ -185,14 +326,9 @@ test("A request outside the agreed form is refused", () => {
     { url: url + "?a b" },
     { url: "https://user@bank.example.test/" },
     { url, other: true },
-    { url, fields: "pin" },
-    { url, fields: ["pin", "pin"] },
-    { url, fields: [""] },
-    { url, fields: [1] },
-    { url, fields: Array.from({ length: 17 }, (_, index) => "field" + index) },
+    { url, fields: ["pin"] },
     { url, many: true },
     { url, name: "main" },
-    { url, fields: ["kogane"] },
   ])
     assert.equal(loginRequest(wrong), undefined, JSON.stringify(wrong));
 });
@@ -219,19 +355,18 @@ test("Vault opens only the logins of the personal vault, and no more than it can
   });
 });
 
-const page = "https://synthetic.example.test/login";
 for (const name of ["v1", "v2"])
   test("A login comes from one confirmed read of the account, " + name, (t) =>
     compare(name, async ({ prepared, enrollment }) => {
       const record = await loginRecord(prepared, enrollment, {
         login: { ...builtin, uris: [{ uri: page }] },
-        fields: [released(worker), hidden("pin", "1234")],
+        fields: [released(withPassword(worker) + "+pin"), hidden("pin", "1234")],
       });
       const account = await open(t, name, enrollment, (sync) => {
         Object.assign(sync.ciphers[0], record);
       });
       const { all, sync, raw } = account;
-      const request = loginRequest({ url: page, fields: ["pin"] });
+      const request = loginRequest({ url: page });
       const expected = ok(login({ fields: { pin: "1234" } }));
       let confirmed = 0;
       const source = {
@@ -243,7 +378,7 @@ for (const name of ["v1", "v2"])
         },
       };
       const read = (rest = {}, caller = worker) =>
-        readLogin({ ...all, source: { ...source, ...rest } }, request, caller);
+        readLogin({ ...all, source: { ...source, ...rest } }, collect, request, caller);
       assert.deepEqual(await read(), expected);
       assert.ok(confirmed > 0);
       assert.deepEqual(await read({}, other), none);
@@ -271,3 +406,24 @@ for (const name of ["v1", "v2"])
       await assert.rejects(pull(sync.store, crypto.randomUUID()), refused);
     }),
   );
+
+test("A released passkey signs from one confirmed read of the account", (t) =>
+  compare("uri-passkey", async ({ enrollment }) => {
+    const record = passkeyRecord(enrollment, { ...builtin, mark: worker + "+passkey" });
+    const { all } = await open(t, "v1", enrollment, (sync) => {
+      Object.assign(sync.ciphers[0], record);
+    });
+    const source = { ...all.source, lost: async () => false };
+    const read = (answer, request, caller = worker, rest = {}) =>
+      readLogin({ ...all, source: { ...source, ...rest } }, answer, request, caller);
+    const request = signRequest({ url: page }, options);
+    assert.deepEqual([request.scope.origin, request.scope.rpId], [origin, rp]);
+    const { status, assertion } = await read(sign, request);
+    assert.equal(status, "ok");
+    checkAssertion(assertion, assertion);
+    assert.deepEqual(await read(sign, request, other), none);
+    // The passkey releases no login.
+    assert.deepEqual(await read(collect, { url: page }), none);
+    const confirm = async () => false;
+    await assert.rejects(read(sign, request, worker, { confirm }), { message: "unavailable" });
+  }));
