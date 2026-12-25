@@ -18,6 +18,7 @@ import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
 import { rawFixture } from "./fixtures.mjs";
 import {
   callers,
+  collectors,
   issue as caller,
   keysAddress,
   mcp as mcpWorker,
@@ -381,6 +382,10 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
           props: { consumer: "recludat-mcp", scope: "write-v1" },
         },
         WRITER_NO_PROPS: service("recludat-vault", "Changes"),
+        LOGIN: {
+          ...service("recludat-vault", "KoganeLogin"),
+          props: { consumer: "kogane", url: "https://synthetic.example.test/login" },
+        },
         WRITER_READ_ONLY: {
           ...service("recludat-vault", "Changes"),
           props: { consumer: "recludat-mcp", scope: "read-v1" },
@@ -797,6 +802,37 @@ test("Only the binding with the write scope can change the vault", () => {
     assert.deepEqual(ops.slice(count), ["sync"]);
   };
   return withOwner(check, { claims });
+});
+
+test("A listed Worker gets the login for its page through the packaged Workers", () => {
+  const check = async ({ search, change, mf, ops }) => {
+    const call = await testerOf(mf);
+    const ask = async (worker) => {
+      const token = await caller("recludat-vault/kogane-login-v1", worker);
+      return (await call({ target: "LOGIN", token, method: "login" })).answer;
+    };
+    const count = ops.length;
+    assert.deepEqual(await ask(mcpWorker), { status: "refused" });
+    assert.equal(ops.length, count);
+    const [worker] = collectors;
+    const found = await ask(worker);
+    assert.equal(found.status, "ok");
+    const [login, ...others] = found.logins;
+    assert.equal(others.length, 0);
+    assert.deepEqual(Object.keys(login), ["name", "username", "password", "fields"]);
+    assert.ok(login.name === null && login.username.length > 0 && login.password.length > 0);
+    assert.deepEqual(ops.slice(count), ["sync"]);
+    // Reads of the account wait for each other.
+    const [again, listed] = await Promise.all([ask(worker), search()]);
+    assert.ok(again.status === "ok" && !listed.isError);
+    change("offline");
+    assert.deepEqual(await ask(worker), { status: "unavailable" });
+    change("archive");
+    assert.deepEqual(await ask(worker), { status: "none" });
+    change(false);
+    assert.equal((await ask(worker)).status, "ok");
+  };
+  return withOwner(check, { records: () => rawFixture("uri-totp").sync });
 });
 
 test("MCP observes edits in isolated Vaultwarden through the packaged Workers", async (t) => {

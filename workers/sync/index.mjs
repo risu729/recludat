@@ -3,7 +3,7 @@ import { calledBy, grant } from "../caller.mjs";
 import { authorized, ownerEntry } from "../owner.mjs";
 import { expireKept } from "../retention.mjs";
 import { AccountStore } from "../state.mjs";
-import { account, relay, stage, pull, confirm, submit, replace, owner } from "./session.mjs";
+import { account, relay, stage, pull, confirm, lost, submit, replace, owner } from "./session.mjs";
 import { VersionStore } from "./versions.mjs";
 import { check, envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
 
@@ -26,7 +26,7 @@ export class SyncState extends DurableObject {
     check(Object.hasOwn(scopes, scope));
     const [worker, operations] = scopes[scope];
     const audience = "recludat-sync/" + scope;
-    check(await calledBy(token, { account: ACCOUNT_ID, worker, audience }));
+    check(await calledBy(token, { account: ACCOUNT_ID, workers: [worker], audience }));
     return grant(operations);
   }
   async alarm() {
@@ -64,6 +64,7 @@ export class SyncState extends DurableObject {
     return {
       pull: (id, format) => pull(store, id, format),
       confirm: (id, digest, sourceId) => confirm(store, id, digest, sourceId),
+      lost: (id) => lost(store, id),
       submit: (id, digest, sourceId, change) => submit(store, id, digest, sourceId, change),
       replace: (id, digest, sourceId, change, version) =>
         replace(store, save, id, digest, sourceId, change, version),

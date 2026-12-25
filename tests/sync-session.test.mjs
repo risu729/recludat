@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { seal } from "../workers/protection.mjs";
 import { AccountStore } from "../workers/state.mjs";
-import { account, stage, relay, pull, confirm } from "../workers/sync/session.mjs";
+import { account, stage, relay, pull, confirm, lost } from "../workers/sync/session.mjs";
 import { activate as activateVault } from "../workers/vault/account.mjs";
 import { openSnapshot } from "../.build/bw_client.js";
 import { binding, connectionId, newTicket } from "../workers/ticket.mjs";
@@ -314,10 +314,12 @@ for (const scenario of ["ambiguous", "revoked"]) {
     session.expiresAt = Date.now() + 10_000;
     await activate();
     let attempts = 0;
+    assert.equal(await lost(store, id), false);
     store.fetch = async () => {
       attempts++;
       const { value } = await store.load();
       assert.ok(value.rotating && !value.session);
+      assert.equal(await lost(store, id), false);
       if (scenario === "revoked") {
         store.revoke(id);
         return Response.json(rotated);
@@ -328,8 +330,27 @@ for (const scenario of ["ambiguous", "revoked"]) {
     await assert.rejects(pull(store, id), denied);
     assert.equal(await confirm(store, id, digest), false);
     assert.equal(attempts, 1);
+    assert.equal(await lost(store, id), true);
   });
 }
+
+test("An interrupted refresh counts as lost once its time is over", async (t) => {
+  const { store, id, activate, digest } = await setup(t);
+  await activate();
+  assert.equal(await lost(store, id), false);
+  assert.equal(await lost(store, crypto.randomUUID()), true);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const refreshing = { digest, rotating: true, until: Date.now() + 1000 };
+  await store.swap(await store.load(), "active", refreshing);
+  assert.equal(await lost(store, id), false);
+  t.mock.timers.tick(1000);
+  assert.equal(await lost(store, id), true);
+  // Records from before this had a deadline.
+  await store.swap(await store.load(), "active", { digest, rotating: true });
+  assert.equal(await lost(store, id), true);
+  store.revoke(id);
+  assert.equal(await lost(store, id), true);
+});
 
 test("A stale read claim can be replaced, but its late response cannot undo the new claim", async (t) => {
   const { store, id, activate, digest, ciphertext } = await setup(t);

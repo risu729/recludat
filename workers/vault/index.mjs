@@ -12,6 +12,7 @@ import { Journal } from "./journal.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
 import { check, identifier } from "../wire.mjs";
+import { disconnected, loginRequest, readLogin } from "./login.mjs";
 import { manage } from "./management.mjs";
 import { Notes } from "./notes.mjs";
 import { publish, exchange } from "./operations.mjs";
@@ -53,8 +54,34 @@ export class VaultState extends DurableObject {
     };
     check(Object.hasOwn(operations, scope));
     const { ACCOUNT_ID: account, MCP_WORKER_ID: worker } = this.env;
-    check(await calledBy(token, { account, worker, audience: "recludat-vault/" + scope }));
+    const audience = "recludat-vault/" + scope;
+    check(await calledBy(token, { account, workers: [worker], audience }));
     return grant(operations[scope]);
+  }
+  // One login, or a reason, for a Worker outside Recludat. The caller gets a
+  // plain value in one call, so nothing stays open for it.
+  async login(token, input) {
+    const { ACCOUNT_ID: account, KOGANE_WORKER_IDS: ids } = this.env;
+    const audience = "recludat-vault/kogane-login-v1";
+    const request = loginRequest(input);
+    try {
+      if (!request || !(await calledBy(token, { account, workers: ids.split(","), audience })))
+        return { status: "refused" };
+      return await this.#turns(() => this.#login(request));
+    } catch {
+      return { status: "unavailable" };
+    }
+  }
+  async #login(request) {
+    if ((await this.#store.ownerStatus()).phase !== "active") return { status: "disconnected" };
+    return await this.#source(async (source) => {
+      try {
+        return await readLogin({ store: this.#store, source, openSnapshot }, request);
+      } catch (error) {
+        if (await disconnected(this.#store, source)) return { status: "disconnected" };
+        throw error;
+      }
+    });
   }
   async #source(use) {
     return await opened(this.env.PROVIDER, this.env.SOURCE_TOKEN, use);
@@ -190,6 +217,21 @@ export class Changes extends WorkerEntrypoint {
   async open(token) {
     authorized(this.ctx.props, "recludat-mcp", "write-v1");
     return await this.ctx.exports.VaultState.getByName("primary").open("write-v1", token);
+  }
+}
+
+// For the Workers of Kogane, which sign in to the owner's own accounts. The
+// binding names the sign-in page. It does not prove who calls. Only the token
+// does.
+export class KoganeLogin extends WorkerEntrypoint {
+  async login(token) {
+    try {
+      const { consumer, ...input } = this.ctx.props;
+      if (consumer !== "kogane") return { status: "refused" };
+      return await this.ctx.exports.VaultState.getByName("primary").login(token, input);
+    } catch {
+      return { status: "unavailable" };
+    }
   }
 }
 

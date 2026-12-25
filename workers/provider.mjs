@@ -139,7 +139,8 @@ export async function openNames(openSnapshot, envelope, enrollment, copies) {
 export async function openProvider(openSnapshot, envelope, enrollment, selection) {
   const verifyManagement = selection?.op === "verify-management";
   const managementReadOnly = ["folders", "search", "item"].includes(selection?.op);
-  const data = admit(envelope, enrollment, verifyManagement || managementReadOnly);
+  const logins = selection?.op === "logins";
+  const data = admit(envelope, enrollment, verifyManagement || managementReadOnly || logins);
   // Admission above covers the whole envelope, including duplicate IDs and
   // missing organization keys. Publication opens every cipher. A read of
   // that verified generation opens only its page or selected item.
@@ -153,6 +154,10 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
       ciphers = [];
     } else if (selection.op === "catalog") {
       ciphers = ciphers.slice(selection.offset, selection.offset + 64);
+    } else if (logins) {
+      // The personal logins only. No other item is opened.
+      ciphers = ciphers.filter(({ type, organizationId }) => type === 1 && !organizationId);
+      if (ciphers.length > scanLimit) throw new Error("unavailable");
     } else if (selection.op === "search") {
       ciphers = ciphers.slice(selection.offset, selection.offset + scanLimit);
     } else if (["field", "assertion", "item"].includes(selection.op)) {

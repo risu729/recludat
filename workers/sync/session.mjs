@@ -13,6 +13,9 @@ import { sealResponse } from "../response-packet.mjs";
 import { binding, connectionId, generation, live } from "../ticket.mjs";
 import { check, exact, fingerprint, serverEnvironment } from "../wire.mjs";
 
+// How long one request to the provider can hold the account.
+const claimMs = 45_000;
+
 async function guarded(run) {
   try {
     return await run();
@@ -267,6 +270,17 @@ export async function confirm(store, id, digest, sourceId) {
   }
 }
 
+// Whether this enrollment can never read again. Only the owner can then enroll
+// anew. Asks the stored state alone, not the provider.
+export async function lost(store, id) {
+  generation(id);
+  const { id: current, phase, value } = await store.load();
+  if (current !== id || phase !== "active") return true;
+  if (value.session) return false;
+  // A refresh may still be running. A record without a deadline is an old one.
+  return !(value.rotating === true && value.until > Date.now());
+}
+
 export async function pull(store, id, format) {
   return guarded(async () => {
     check(format === undefined || format === "snapshot-v1");
@@ -284,7 +298,7 @@ export async function pull(store, id, format) {
       sourceId: previous,
       session,
       ready: false,
-      readUntil: Date.now() + 45_000,
+      readUntil: Date.now() + claimMs,
     });
     let claim = await store.swap(prior, "active", reading(session));
     const upstream = store.fetch ?? globalThis.fetch.bind(globalThis);
@@ -295,7 +309,8 @@ export async function pull(store, id, format) {
           if (init.method === "POST") {
             // Remove the single-use credential before the grant leaves
             // Sync. An ambiguous refresh can only end in re-enrollment.
-            claim = await store.swap(claim, "active", { digest, rotating: true });
+            const until = Date.now() + claimMs;
+            claim = await store.swap(claim, "active", { digest, rotating: true, until });
           }
           check(!init.signal.aborted);
           const response = await upstream(url, init);
@@ -332,6 +347,9 @@ export async function pull(store, id, format) {
         // A transient outage before receiving data does not imply an edit.
         const sourceId = received ? crypto.randomUUID() : previous;
         await store.swap(claim, "active", { ...claim.value, sourceId, readUntil: 0 });
+      } else {
+        // The refresh has failed, and its credential is spent.
+        await store.swap(claim, "active", { ...claim.value, until: 0 });
       }
       throw new Error("unavailable");
     }
@@ -357,7 +375,7 @@ export async function submit(store, id, digest, sourceId, change, keep) {
       sourceId,
       session,
       ready: false,
-      readUntil: Date.now() + 45_000,
+      readUntil: Date.now() + claimMs,
     });
   } catch {
     return "refused";

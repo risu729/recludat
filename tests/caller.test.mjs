@@ -6,6 +6,7 @@ import { fixture, output, service, text } from "./runtime.mjs";
 import {
   account,
   callers,
+  collectors,
   issue,
   issuer,
   mcp,
@@ -38,7 +39,7 @@ const legs = [
     "SOURCE",
     "recludat-sync/source-v1",
     vault,
-    ["pull", "confirm", "submit", "replace", "versions", "version", "discard"],
+    ["pull", "confirm", "lost", "submit", "replace", "versions", "version", "discard"],
   ],
 ];
 const every = legs.flatMap(([, , , methods]) => methods);
@@ -74,6 +75,7 @@ async function running({ claims, keys = signingKeys }, check) {
     ...service("recludat-" + worker, exportName),
     props: { consumer, scope },
   });
+  const login = (props) => ({ ...service("recludat-vault", "KoganeLogin"), props });
   const targets = {
     READ: bound("vault", "Management", "recludat-mcp", "read-v1"),
     WRITE: bound("vault", "Changes", "recludat-mcp", "write-v1"),
@@ -99,6 +101,10 @@ async function running({ claims, keys = signingKeys }, check) {
         ENROLL_VAULT_NO_PROPS: service("recludat-vault", "Enrollment"),
         ENROLL_SYNC_NO_PROPS: service("recludat-sync", "Enrollment"),
         SOURCE_NO_PROPS: service("recludat-sync", "Refresh"),
+        LOGIN: login({ consumer: "kogane", url: "https://bank.example.test/login" }),
+        LOGIN_NO_PROPS: login(undefined),
+        LOGIN_OTHER: login({ consumer: "other", url: "https://bank.example.test/login" }),
+        LOGIN_WRONG: login({ consumer: "kogane", url: "http://bank.example.test/login" }),
       }),
       output(
         "vault",
@@ -185,8 +191,9 @@ test("The exported classes have no other remote method", async () => {
     vault: {
       Changes: open,
       Enrollment: open,
+      KoganeLogin: ["constructor", "login"],
       Management: open,
-      VaultState: ["alarm", ...open],
+      VaultState: ["alarm", "constructor", "login", "open"],
       ...Object.fromEntries(
         Object.entries(harness).map(([name, methods]) => [
           name,
@@ -235,6 +242,48 @@ test("An accepted caller gets the operations of its scope only", () =>
       const { answer } = await call({ target, token: await issue(audience, worker), method });
       assert.equal(answer, method === "read" ? null : 0);
     }
+  }));
+
+const audience = "recludat-vault/kogane-login-v1";
+test("Only a listed Worker can ask for a login, and it always gets an answer", () =>
+  running({}, async ({ call }) => {
+    const ask = async (token, target = "LOGIN", rest = {}) =>
+      (await call({ target, token, method: "login", ...rest })).answer;
+    // No account is connected in this test.
+    for (const worker of collectors)
+      assert.deepEqual(await ask(await issue(audience, worker)), { status: "disconnected" });
+    const [worker] = collectors;
+    const token = await issue(audience, worker);
+    for (const wrong of [
+      undefined,
+      "a.b.c",
+      await issue(audience, mcp),
+      await issue(audience, vault),
+      await issue(audience, collectors.join(",")),
+      await issue(audience, worker, { sub: undefined }),
+      await issue(audience, worker, { execution: "preview" }),
+      await issue(audience, worker, { skew: -400 }),
+      await issue(audience, worker, { signer: other.privateKey }),
+      await issue("recludat-vault/read-v1", worker),
+    ])
+      assert.deepEqual(await ask(wrong), { status: "refused" });
+    for (const target of ["LOGIN_NO_PROPS", "LOGIN_OTHER", "LOGIN_WRONG"])
+      assert.deepEqual(await ask(token, target), { status: "refused" });
+    // The object itself checks the token.
+    const args = [{ url: "https://bank.example.test/login" }];
+    const direct = { state: true, args };
+    const unlisted = await issue(audience, mcp);
+    assert.deepEqual(await ask(token, "VAULT_STATE", direct), { status: "disconnected" });
+    assert.deepEqual(await ask(unlisted, "VAULT_STATE", direct), { status: "refused" });
+    // The token opens nothing else.
+    for (const [target] of legs) assert.deepEqual(await call({ target, token }), refused);
+  }));
+
+test("Without the signing keys a login is unavailable, not refused", () =>
+  running({ keys: () => new Response(null, { status: 503 }) }, async ({ call }) => {
+    const token = await issue(audience, collectors[0]);
+    const { answer } = await call({ target: "LOGIN", token, method: "login" });
+    assert.deepEqual(answer, { status: "unavailable" });
   }));
 
 test("A change is refused if Sync does not recognize Vault", async () => {

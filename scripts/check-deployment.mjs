@@ -6,7 +6,12 @@ if (phase !== undefined && phase !== "vault" && phase !== "sync" && phase !== "v
   throw new Error("Unknown release phase");
 const released = phase
   ? {
-      ids: { MCP_WORKER_ID: env.MCP_WORKER_ID, VAULT_WORKER_ID: env.VAULT_WORKER_ID },
+      ids: {
+        MCP_WORKER_ID: env.MCP_WORKER_ID,
+        VAULT_WORKER_ID: env.VAULT_WORKER_ID,
+        // As in the build, no Worker by default.
+        KOGANE_WORKER_IDS: env.KOGANE_WORKER_IDS || "0".repeat(32),
+      },
       vault: { version: env.VAULT_VERSION, deployment: env.VAULT_DEPLOYMENT },
       mcp: { version: env.MCP_VERSION, deployment: env.MCP_DEPLOYMENT },
       sync: { version: env.SYNC_VERSION, deployment: env.SYNC_DEPLOYMENT },
