@@ -6,12 +6,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bitwarden_core::Client;
 use bitwarden_vault::{
-    CipherRepromptType, CipherType, CipherView, FieldType, Folder, FolderView, IdentityView,
-    UriMatchType,
+    Cipher, CipherRepromptType, CipherType, CipherView, FieldType, Folder, FolderView,
+    IdentityView, UriMatchType,
 };
 use js_sys::Function;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use wasm_bindgen::JsValue;
 
 use super::{CurrentCode, current_code, denied, seed};
@@ -167,6 +167,9 @@ struct Detail<'a> {
     fields: Vec<CustomField<'a>>,
     card: Option<Card<'a>>,
     identity: Option<Identity<'a>>,
+    /// The properties of the newer item types, by the name of the type.
+    #[serde(flatten)]
+    newer: BTreeMap<&'static str, Option<Map<String, Value>>>,
     passkeys: Vec<Passkey<'a>>,
     totp: Option<CurrentCode>,
     #[serde(flatten)]
@@ -183,6 +186,9 @@ struct Record<'a> {
     /// The built-in values that are never shown, by the name that a change
     /// uses. Null means that there is none.
     hidden: BTreeMap<&'static str, Option<Hidden>>,
+    /// Readable properties whose stored value cannot be opened, or is a date in
+    /// another form. They look empty otherwise.
+    unreadable: Vec<&'static str>,
     creation_date: String,
     archived_date: Option<String>,
     deleted_date: Option<String>,
@@ -343,6 +349,138 @@ enum FieldValue<'a> {
     Linked(Option<String>),
 }
 
+/// An item type that Bitwarden added after the first four.
+struct Newer {
+    r#type: CipherType,
+    name: &'static str,
+    /// The properties that a client may read. Every other one stays behind.
+    shown: &'static [&'static str],
+    secret: Option<&'static str>,
+}
+
+const NEWER: [Newer; 4] = [
+    Newer {
+        r#type: CipherType::SshKey,
+        name: "sshKey",
+        shown: &["publicKey", "fingerprint"],
+        secret: Some("privateKey"),
+    },
+    Newer {
+        r#type: CipherType::BankAccount,
+        name: "bankAccount",
+        shown: &[
+            "bankName",
+            "nameOnAccount",
+            "accountType",
+            "accountNumber",
+            "routingNumber",
+            "branchNumber",
+            "swiftCode",
+            "iban",
+            "bankContactPhone",
+        ],
+        secret: Some("pin"),
+    },
+    Newer {
+        r#type: CipherType::DriversLicense,
+        name: "driversLicense",
+        shown: &[
+            "firstName",
+            "middleName",
+            "lastName",
+            "dateOfBirth",
+            "licenseNumber",
+            "issuingCountry",
+            "issuingState",
+            "issueDate",
+            "expirationDate",
+            "issuingAuthority",
+            "licenseClass",
+        ],
+        secret: None,
+    },
+    Newer {
+        r#type: CipherType::Passport,
+        name: "passport",
+        shown: &[
+            "surname",
+            "givenName",
+            "dateOfBirth",
+            "sex",
+            "birthPlace",
+            "nationality",
+            "issuingCountry",
+            "passportNumber",
+            "passportType",
+            "nationalIdentificationNumber",
+            "issuingAuthority",
+            "issueDate",
+            "expirationDate",
+        ],
+        secret: None,
+    },
+];
+
+/// What an item of a newer type contributes to its own read.
+#[derive(Default)]
+struct Properties {
+    shown: Option<Map<String, Value>>,
+    hidden: BTreeMap<&'static str, Option<Hidden>>,
+    unreadable: Vec<&'static str>,
+}
+
+impl Newer {
+    /// Take only the named properties out of the SDK's object. The pinned SDK
+    /// opens these types leniently: a value that it cannot open is missing
+    /// from the view, although the stored item has one.
+    fn read(&self, item: &CipherView, stored: &Cipher) -> Result<Properties, JsValue> {
+        let (view, stored) = match self.r#type {
+            CipherType::SshKey => (
+                serde_json::to_value(&item.ssh_key),
+                serde_json::to_value(&stored.ssh_key),
+            ),
+            CipherType::BankAccount => (
+                serde_json::to_value(&item.bank_account),
+                serde_json::to_value(&stored.bank_account),
+            ),
+            CipherType::DriversLicense => (
+                serde_json::to_value(&item.drivers_license),
+                serde_json::to_value(&stored.drivers_license),
+            ),
+            CipherType::Passport => (
+                serde_json::to_value(&item.passport),
+                serde_json::to_value(&stored.passport),
+            ),
+            _ => return Err(denied()),
+        };
+        let view = view.map_err(|_| denied())?;
+        let stored = stored.map_err(|_| denied())?;
+        let text = |name| view[name].as_str();
+        let lost = |name| view[name].is_null() && !stored[name].is_null();
+        let shown = self.shown.iter().map(|&name| {
+            let value = text(name).filter(|value| !value.is_empty());
+            (name.to_owned(), value.into())
+        });
+        Ok(Properties {
+            // An item without any property of its type is empty, not broken.
+            shown: Some(shown.collect()),
+            hidden: self
+                .secret
+                .into_iter()
+                .map(|name| {
+                    let hidden = if lost(name) {
+                        Some(Hidden::unknown())
+                    } else {
+                        Hidden::new(text(name), item.view_password)
+                    };
+                    (name, hidden)
+                })
+                .collect(),
+            unreadable: self.shown.iter().copied().filter(|&n| lost(n)).collect(),
+        })
+    }
+}
+
 fn has_scheme(value: &str, prefix: &str) -> bool {
     value
         .trim_start()
@@ -445,19 +583,28 @@ impl Read {
         }
     }
 
-    pub(super) fn project(&self, item: &CipherView, check: &Function) -> Result<Value, JsValue> {
+    pub(super) fn project(
+        &self,
+        item: &CipherView,
+        stored: &Cipher,
+        check: &Function,
+    ) -> Result<Value, JsValue> {
         let collections = match self {
             Self::Search { collections } | Self::Item { collections, .. } => collections,
             Self::Folders { .. } => return Err(denied()),
         };
         let login = match item.r#type {
             CipherType::Login => Some(item.login.as_ref().ok_or_else(denied)?),
-            CipherType::Identity | CipherType::Card | CipherType::SecureNote => None,
-            _ => return Err(denied()),
+            _ => None,
         };
         let card = match item.r#type {
             CipherType::Card => Some(item.card.as_ref().ok_or_else(denied)?),
             _ => None,
+        };
+        let newer = NEWER.iter().find(|kind| kind.r#type == item.r#type);
+        let own = match newer {
+            Some(kind) => kind.read(item, stored)?,
+            None => Properties::default(),
         };
         let organization_id = item.organization_id.map(|id| id.to_string());
         let collection_ids: Vec<_> = item
@@ -543,8 +690,9 @@ impl Read {
                     ("number", conceal(number)),
                     ("code", conceal(security_code)),
                 ]),
-                _ => BTreeMap::new(),
+                _ => own.hidden,
             },
+            unreadable: own.unreadable,
             creation_date: item.creation_date.to_rfc3339(),
             archived_date: item.archived_date.map(|date| date.to_rfc3339()),
             deleted_date: item.deleted_date.map(|date| date.to_rfc3339()),
@@ -586,6 +734,13 @@ impl Read {
             fields: Vec::new(),
             card,
             identity,
+            newer: NEWER
+                .iter()
+                .map(|kind| {
+                    let shown = own.shown.as_ref().filter(|_| kind.r#type == item.r#type);
+                    (kind.name, shown.cloned())
+                })
+                .collect(),
             passkeys: login
                 .and_then(|v| v.fido2_credentials.as_ref())
                 .into_iter()

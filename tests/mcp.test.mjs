@@ -156,6 +156,11 @@ const detail = {
   fields: [],
   card: null,
   identity: null,
+  sshKey: null,
+  bankAccount: null,
+  driversLicense: null,
+  passport: null,
+  unreadable: [],
   passkeys: [],
   totp: null,
 };

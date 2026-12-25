@@ -109,12 +109,13 @@ export function requireOk(result) {
   return result.data;
 }
 
-export function prepare(raw) {
+// Recludat's own mapper can take the place of the pinned one.
+export function prepare(raw, createMapper = createBitwardenAccountMapper, options = {}) {
   const mapper = requireOk(
-    createBitwardenAccountMapper(
+    createMapper(
       accountProfile,
       { kind: "bootstrap", email: v1Email },
-      { nowSeconds: () => accountNow },
+      { nowSeconds: () => accountNow, ...options },
     ),
   );
   return requireOk(

@@ -20,7 +20,16 @@ const field = v.pipe(
   v.check(({ match, value }) => value === undefined || (match ?? "present") === "present"),
 );
 
-export const kinds = ["login", "note", "card", "identity"];
+export const kinds = [
+  "login",
+  "note",
+  "card",
+  "identity",
+  "sshKey",
+  "bankAccount",
+  "driversLicense",
+  "passport",
+];
 export const maxRows = 500;
 export const filterEntries = {
   query: v.optional(oneOrMore),

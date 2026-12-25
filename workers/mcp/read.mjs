@@ -1,6 +1,6 @@
 import * as v from "valibot";
 import { filterEntries, hasTerms, kinds, maxRows } from "../filter.mjs";
-import { operations, secretNames, secrets, slotNames } from "../values.mjs";
+import { newer, operations, secretNames, secrets, slotNames } from "../values.mjs";
 import { shownField, visibleField, visibleUri } from "../visible.mjs";
 import { check } from "../wire.mjs";
 
@@ -55,7 +55,7 @@ const matchRules = ["domain", "host", "startsWith", "exact", "regularExpression"
 const common = {
   id: uuid,
   name: text,
-  type: v.picklist([1, 2, 3, 4]),
+  type: v.picklist([1, 2, 3, 4, 5, 6, 7, 8]),
   folderId: v.nullable(uuid),
   organizationId: v.nullable(uuid),
   collectionIds: v.array(uuid),
@@ -125,6 +125,12 @@ const identity = v.strictObject({
   passportNumber: optionalText,
   licenseNumber: optionalText,
 });
+const newerKinds = Object.fromEntries(
+  Object.entries(newer).map(([kind, names]) => [
+    kind,
+    v.nullable(v.strictObject(Object.fromEntries(names.map((key) => [key, optionalText])))),
+  ]),
+);
 const passkey = v.strictObject({
   rpId: text,
   rpName: optionalText,
@@ -192,6 +198,8 @@ const detail = v.strictObject({
     fields: v.array(field),
     card: v.nullable(card),
     identity: v.nullable(identity),
+    ...newerKinds,
+    unreadable: v.array(v.picklist(Object.values(newer).flat())),
     passkeys: v.array(passkey),
     totp: v.nullable(code),
   }),
@@ -247,7 +255,7 @@ const row = v.strictObject({
     v.array(
       v.union([
         v.strictObject({
-          in: v.picklist(["field", "notes", "uri", "card", "identity", "passkey"]),
+          in: v.picklist(["field", "notes", "uri", "passkey", ...kinds.slice(2)]),
           ...shown,
         }),
         v.strictObject({ in: v.literal("field"), ...concealed }),
@@ -270,8 +278,11 @@ const searchPage = v.strictObject({
 
 function assertDetails(item, input, now) {
   check(item.id === input.id);
-  if (item.type !== 3) check(item.card === null && item.cardNumber === null);
-  if (item.type !== 4) check(item.identity === null);
+  if (item.type !== 3) check(item.cardNumber === null);
+  // Only the type's own properties are there. An old card or identity can lack them.
+  const own = kinds[item.type - 1];
+  check(kinds.slice(2).every((kind) => kind === own || item[kind] === null));
+  check(item.unreadable.every((key) => newer[own]?.includes(key) && item[own][key] === null));
   if (item.type !== 1)
     check(!item.hasTotp && item.username === null && !item.uris.length && !item.passkeys.length);
   const named = Object.keys(item.hidden);

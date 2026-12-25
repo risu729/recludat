@@ -20,7 +20,15 @@ const operations = {
   "rename-folder": "set",
 };
 const encoder = new TextEncoder();
-const groups = { 1: "login", 3: "card", 4: "identity" };
+const groups = {
+  1: "login",
+  3: "card",
+  4: "identity",
+  5: "sshKey",
+  6: "bankAccount",
+  7: "driversLicense",
+  8: "passport",
+};
 
 function validate(request) {
   exact(request, ["op", "snapshot", "id", "before"]);

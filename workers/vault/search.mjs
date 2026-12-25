@@ -48,7 +48,7 @@ function places(item) {
     found.push({ in: "notes", name: null, value: line, texts: [line] });
   for (const uri of item.uris)
     found.push({ in: "uri", name: null, value: uri, texts: [uri.replace(/^https?:\/\//iu, "")] });
-  for (const kind of ["card", "identity"]) {
+  for (const kind of kinds.slice(2)) {
     for (const [name, value] of Object.entries(item[kind] ?? {}))
       found.push({ in: kind, name, value, texts: [value] });
   }

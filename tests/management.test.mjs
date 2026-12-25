@@ -4,11 +4,12 @@ import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { fidoPrivateKey } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { isTotpSeed } from "pateat/packages/bitwarden/src/totp";
 import { openSnapshot } from "../.build/bw_client.js";
+import { createBitwardenAccountMapper } from "../packages/provider/src/account.ts";
 import { openProvider } from "../workers/provider.mjs";
 import { manage } from "../workers/vault/management.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { now, page, prepare, rawFixture, repeatCipher, rp } from "./fixtures.mjs";
-import { openVerified } from "../workers/vault/operations.mjs";
+import { catalogInput, openVerified } from "../workers/vault/operations.mjs";
 import { localValue } from "./local.mjs";
 import { setupSnapshot } from "./managed.mjs";
 import { compare } from "./setup.mjs";
@@ -910,6 +911,123 @@ test("Mixed and unsupported-only envelopes visibly report every omitted type, in
     assert.deepEqual(empty.items, []);
     assert.equal(empty.nextOffset, null);
     assert.equal(empty.complete, false);
+  }));
+
+// Items of the four newer types, as the provider returns them.
+function newerItems(enrollment) {
+  const sealed = (values) =>
+    Object.fromEntries(
+      Object.entries(values).map(([name, text]) => [name, seal(enrollment, text)]),
+    );
+  const contents = [
+    ["sshKey", { privateKey: "Sentinel-1", publicKey: "ssh-rsa A", keyFingerprint: "SHA256:B" }],
+    ["bankAccount", { bankName: "Kyoto Bank", accountNumber: "1234567", pin: "9753", iban: "" }],
+    ["driversLicense", { licenseNumber: "L-42", dateOfBirth: "1990-02-28" }],
+    ["passport", { givenName: "Example", passportNumber: "TK0", expirationDate: "2030-01-31" }],
+  ];
+  return contents.map(([kind, values], index) => ({
+    ...rawFixture("v1").sync.ciphers[0],
+    id: "a0000000-0000-4000-8000-00000000000" + (index + 5),
+    type: index + 5,
+    name: seal(enrollment, kind),
+    login: null,
+    fields: [],
+    data: null,
+    [kind]: sealed(values),
+  }));
+}
+const newerTypes = (raw) => prepare(raw, createBitwardenAccountMapper, { newerTypes: true });
+
+test("SSH keys, bank accounts, licenses and passports are read like the other types", () =>
+  compare("v1", async ({ enrollment }) => {
+    const raw = rawFixture("v1");
+    const items = newerItems(enrollment);
+    raw.sync.ciphers.push(...items);
+    const prepared = newerTypes(raw);
+    assert.deepEqual(prepared.unavailableItems, []);
+    const api = await managementOnly(prepared, enrollment);
+    const all = await readTool("search_items", {}, api);
+    assert.equal(all.complete, true);
+    assert.deepEqual(
+      all.items.slice(1).map(({ kind }) => kind),
+      ["sshKey", "bankAccount", "driversLicense", "passport"],
+    );
+    const get = async (index) =>
+      (await readTool("get_item", { id: items[index].id }, api, clock)).item;
+    const [ssh, bank, license, passport] = [await get(0), await get(1), await get(2), await get(3)];
+    assert.deepEqual(ssh.sshKey, { publicKey: "ssh-rsa A", fingerprint: "SHA256:B" });
+    assert.deepEqual(ssh.hidden, {
+      privateKey: { length: 10, characters: ["lowercase", "uppercase", "digits", "symbols"] },
+    });
+    assert.equal(bank.bankAccount.bankName, "Kyoto Bank");
+    assert.equal(bank.bankAccount.accountNumber, "1234567");
+    assert.equal(bank.bankAccount.iban, null);
+    assert.deepEqual(bank.hidden, { pin: { length: 4, characters: ["digits"] } });
+    assert.equal(license.driversLicense.dateOfBirth, "1990-02-28");
+    assert.equal(passport.passport.expirationDate, "2030-01-31");
+    assert.deepEqual([license.hidden, passport.hidden], [{}, {}]);
+    for (const item of [ssh, bank, license, passport]) {
+      assert.deepEqual(item.unreadable, []);
+      const own = ["card", "identity", "sshKey", "bankAccount", "driversLicense", "passport"];
+      assert.deepEqual(
+        own.filter((kind) => item[kind] !== null),
+        [item.kind],
+      );
+    }
+    const search = async (query) => (await readTool("search_items", { query }, api)).items;
+    const [hit] = await search("kyoto");
+    assert.equal(hit.id, items[1].id);
+    assert.deepEqual(hit.matches, [{ in: "bankAccount", name: "bankName", value: "Kyoto Bank" }]);
+    assert.equal((await readTool("search_items", { kind: "passport" }, api)).items.length, 1);
+    // A secret takes no part in a search.
+    for (const secret of ["9753", "Sentinel-1"]) assert.deepEqual(await search(secret), []);
+    exclude([all, ssh, bank], ["9753", "Sentinel-1"]);
+
+    // The provider also repeats the content in one text.
+    for (const item of raw.sync.ciphers.slice(1)) {
+      const kind = ["sshKey", "bankAccount", "driversLicense", "passport"][item.type - 5];
+      item.data = JSON.stringify({ name: item.name, ...item[kind] });
+    }
+    assert.deepEqual(newerTypes(raw), prepared);
+    for (const item of raw.sync.ciphers.slice(1))
+      for (const kind of ["sshKey", "bankAccount", "driversLicense", "passport"]) item[kind] = null;
+    assert.deepEqual(newerTypes(raw), prepared);
+  }));
+
+test("A value of a newer type that cannot be opened is reported, and Pateat never sees the type", () =>
+  compare("v1", async ({ enrollment }) => {
+    const raw = rawFixture("v1");
+    const items = newerItems(enrollment);
+    const [, bank, license, passport] = items;
+    const broken = (text) => text.replace(/^2\..{2}/u, "2.DF");
+    bank.bankAccount.bankName = broken(bank.bankAccount.bankName);
+    bank.bankAccount.pin = broken(bank.bankAccount.pin);
+    license.driversLicense.issueDate = seal(enrollment, "28 February 2020");
+    // One item that cannot be admitted leaves the others readable.
+    passport.passport.surname = "not encrypted";
+    raw.sync.ciphers.push(...items);
+    const prepared = newerTypes(raw);
+    assert.deepEqual(prepared.unavailableItems, [
+      { itemId: passport.id, reason: "unsupported-cipher-type" },
+    ]);
+    const api = await managementOnly(prepared, enrollment);
+    const get = async ({ id }) => (await readTool("get_item", { id }, api, clock)).item;
+    const account = await get(bank);
+    assert.deepEqual(account.unreadable, ["bankName"]);
+    assert.equal(account.bankAccount.bankName, null);
+    assert.equal(account.bankAccount.accountNumber, "1234567");
+    assert.deepEqual(account.hidden.pin, { length: null, characters: null });
+    assert.deepEqual((await get(license)).unreadable, ["issueDate"]);
+    assert.equal((await readTool("search_items", {}, api)).unsupportedCount, 1);
+
+    raw.sync.ciphers.pop();
+    const whole = newerTypes(raw);
+    const { items: shown } = await openProvider(openSnapshot, whole, enrollment);
+    const catalog = catalogInput({ items: shown }, whole);
+    assert.deepEqual(
+      [catalog.items, catalog.ciphers].map((rows) => rows.map(({ type }) => type)),
+      [[1], [1]],
+    );
   }));
 
 test("Unsupported type markers do not excuse malformed or over-limit snapshots", () =>

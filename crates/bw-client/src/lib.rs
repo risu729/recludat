@@ -245,7 +245,7 @@ pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, Js
             if !projected.insert(id) {
                 return Err(denied());
             }
-            items.push(read.project(&view, check)?);
+            items.push(read.project(&view, &cipher, check)?);
         } else {
             items.push(describe(&view, check)?);
             ciphers.insert(id, cipher);

@@ -408,7 +408,7 @@ test("Only an empty folder can be deleted", (t) =>
     }
     Object.assign(item, { ...states, folderId: null });
     // Vault gets only the ID of an item of an unknown type. Sync sees its folder.
-    const other = { id: crypto.randomUUID(), type: 7, folderId: id.toUpperCase() };
+    const other = { id: crypto.randomUUID(), type: 99, folderId: id.toUpperCase() };
     raw.ciphers.push(other);
     assert.deepEqual(await remove(), occupied);
     assert.equal(reads, 3);
