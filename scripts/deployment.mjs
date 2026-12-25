@@ -11,10 +11,50 @@ const contract = {
   sync: ["PROTECTION_KEY"],
   mcp: settings,
 };
+// Which Workers a Worker recognizes, and the audiences of the tokens it can get.
+const recognized = {
+  vault: ["MCP_WORKER_ID"],
+  sync: ["MCP_WORKER_ID", "VAULT_WORKER_ID"],
+  mcp: [],
+};
+const audiences = {
+  vault: { SOURCE_TOKEN: "recludat-sync/source-v1" },
+  sync: {},
+  mcp: {
+    READ_TOKEN: "recludat-vault/read-v1",
+    WRITE_TOKEN: "recludat-vault/write-v1",
+    ENROLL_VAULT_TOKEN: "recludat-vault/enroll-v1",
+    ENROLL_SYNC_TOKEN: "recludat-sync/enroll-v1",
+  },
+};
 const hostname = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]+$/u;
+const hex = /^[0-9a-f]{32}$/u;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
-export function privateShape(worker, version, installed) {
+// The number of bindings that identify callers, or undefined if one is wrong.
+// The version that a release replaces can predate them all. The released
+// version must have them, with the values that the build received.
+function callerBindings(worker, bindings, ids) {
+  const texts = recognized[worker].length ? ["ACCOUNT_ID", ...recognized[worker]] : [];
+  const tokens = Object.entries(audiences[worker]);
+  const names = [...texts, ...tokens.map(([name]) => name)];
+  if (!ids && !bindings.some((b) => names.includes(b.name))) return 0;
+  const valid =
+    texts.every((name) =>
+      bindings.some(
+        (b) =>
+          b.name === name &&
+          b.type === "plain_text" &&
+          (ids ? b.text === ids[name] : hex.test(b.text)),
+      ),
+    ) &&
+    tokens.every(([name, audience]) =>
+      bindings.some((b) => b.name === name && b.type === "oidc_token" && b.audience === audience),
+    );
+  return valid ? names.length : undefined;
+}
+
+export function privateShape(worker, version, installed, ids) {
   const vault = worker === "vault";
   if (!vault && worker !== "sync") return false;
   const state = version?.exports?.[vault ? "VaultState" : "SyncState"];
@@ -24,7 +64,7 @@ export function privateShape(worker, version, installed) {
     state.storage === "sqlite" &&
     (state.state === undefined || state.state === "created") &&
     ready(bindings, installed ? contract[worker] : []) &&
-    bindings.length === (installed ? 2 : 1) &&
+    bindings.length === (installed ? 2 : 1) + callerBindings(worker, bindings, ids) &&
     bindings.some(
       (b) =>
         b.type === "service" &&
@@ -41,12 +81,12 @@ export function privateShape(worker, version, installed) {
   );
 }
 
-// The version that a release replaces can predate the write binding. The
-// released version must have it.
-function managementShape(version, released) {
+function managementShape(version, ids) {
   const bindings = version?.bindings;
-  const writes = released || bindings?.some?.((b) => b?.name === "CHANGES");
-  if (!ready(bindings, contract.mcp) || bindings.length !== contract.mcp.length + (writes ? 5 : 4))
+  if (
+    !ready(bindings, contract.mcp) ||
+    bindings.length !== contract.mcp.length + 5 + callerBindings("mcp", bindings, ids)
+  )
     return false;
   const service = (name, worker, entrypoint, consumer, scope) =>
     bindings.some(
@@ -66,7 +106,7 @@ function managementShape(version, released) {
     service("OWNER_SYNC", "recludat-sync", "Enrollment", "recludat-owner", "enroll-v1") &&
     service("OWNER_VAULT", "recludat-vault", "Enrollment", "recludat-owner", "enroll-v1") &&
     service("MANAGEMENT", "recludat-vault", "Management", "recludat-mcp", "read-v1") &&
-    (!writes || service("CHANGES", "recludat-vault", "Changes", "recludat-mcp", "write-v1"))
+    service("CHANGES", "recludat-vault", "Changes", "recludat-mcp", "write-v1")
   );
 }
 
@@ -85,6 +125,41 @@ function ready(bindings, expected) {
   return names.length === expected.length && expected.every((name) => names.includes(name));
 }
 
+async function metadata(account, token, worker, path, resource, request) {
+  const root = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/";
+  // Do not leak API bodies, headers, parser errors or binding names into job logs.
+  try {
+    const response = await request(root + resource + "/recludat-" + worker + path, {
+      method: "GET",
+      headers: { Authorization: "Bearer " + token },
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (response.status === 200) {
+      const body = await response.json();
+      // The versions list can omit errors on success.
+      if (
+        body?.success === true &&
+        body.result &&
+        (body.errors == null || (Array.isArray(body.errors) && body.errors.length === 0))
+      )
+        return body.result;
+    }
+  } catch {
+    // All transport and parsing failures stop deployment.
+  }
+  throw new Error("Unavailable deployment metadata for " + worker);
+}
+
+// The ID that Cloudflare assigned to a Worker. It names the Worker in its tokens.
+export async function workerId(account, token, worker, request = fetch) {
+  if (!hex.test(account ?? "") || !token || !Object.hasOwn(contract, worker))
+    throw new Error("Missing or invalid deployment configuration");
+  const { id } = await metadata(account, token, worker, "", "workers", request);
+  if (typeof id !== "string" || !hex.test(id)) throw new Error("Unavailable ID for " + worker);
+  return id;
+}
+
 export function empty(current) {
   return Array.isArray(current?.deployments) && current.deployments.length === 0;
 }
@@ -100,7 +175,7 @@ export async function checkDeployment(
 ) {
   if (
     typeof account !== "string" ||
-    !/^[0-9a-f]{32}$/u.test(account) ||
+    !hex.test(account) ||
     typeof token !== "string" ||
     !token ||
     typeof host !== "string" ||
@@ -109,32 +184,12 @@ export async function checkDeployment(
   ) {
     throw new Error("Missing or invalid deployment configuration");
   }
+  const ids = released && { ACCOUNT_ID: account, ...released.ids };
+  if (ids && !recognized.sync.every((name) => hex.test(ids[name])))
+    throw new Error("Missing or invalid Worker IDs");
   for (const [worker, expected] of Object.entries(contract)) {
-    const root = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/";
-    async function read(path, resource = "scripts") {
-      // Do not leak API bodies, headers, parser errors or binding names into job logs.
-      try {
-        const response = await request(root + resource + "/recludat-" + worker + path, {
-          method: "GET",
-          headers: { Authorization: "Bearer " + token },
-          redirect: "error",
-          signal: AbortSignal.timeout(15_000),
-        });
-        if (response.status === 200) {
-          const body = await response.json();
-          // The versions list can omit errors on success.
-          if (
-            body?.success === true &&
-            body.result &&
-            (body.errors == null || (Array.isArray(body.errors) && body.errors.length === 0))
-          )
-            return body.result;
-        }
-      } catch {
-        // All transport and parsing failures stop deployment.
-      }
-      throw new Error("Unavailable deployment metadata for " + worker);
-    }
+    const read = (path, resource = "scripts") =>
+      metadata(account, token, worker, path, resource, request);
 
     const domain = await read("/subdomain");
     if (domain.enabled !== false || domain.previews_enabled !== false) {
@@ -162,9 +217,7 @@ export async function checkDeployment(
     }
     const version = await read("/versions/latest", "workers");
     const matches =
-      worker === "mcp"
-        ? managementShape(version, released !== undefined)
-        : privateShape(worker, version, true);
+      worker === "mcp" ? managementShape(version, ids) : privateShape(worker, version, true, ids);
     if (version.id !== id || !matches) {
       throw new Error("Unverified Worker configuration for " + worker);
     }

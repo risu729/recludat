@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkDeployment } from "../scripts/deployment.mjs";
+import { checkDeployment, workerId } from "../scripts/deployment.mjs";
 import { firstRelease } from "../scripts/first-release.mjs";
 
 const account = "a".repeat(32);
@@ -26,6 +26,23 @@ const deployment = {
 };
 const keys = ["PROTECTION_KEY"];
 const secret = (name) => ({ type: "secret_text", name });
+const ids = { MCP_WORKER_ID: "b".repeat(32), VAULT_WORKER_ID: "c".repeat(32) };
+const plain = (name, value = ids[name]) => ({ type: "plain_text", name, text: value });
+const oidc = (name, audience) => ({ type: "oidc_token", name, audience });
+const callers = {
+  vault: () => [
+    plain("ACCOUNT_ID", account),
+    plain("MCP_WORKER_ID"),
+    oidc("SOURCE_TOKEN", "recludat-sync/source-v1"),
+  ],
+  sync: () => [plain("ACCOUNT_ID", account), plain("MCP_WORKER_ID"), plain("VAULT_WORKER_ID")],
+  mcp: () => [
+    oidc("READ_TOKEN", "recludat-vault/read-v1"),
+    oidc("WRITE_TOKEN", "recludat-vault/write-v1"),
+    oidc("ENROLL_VAULT_TOKEN", "recludat-vault/enroll-v1"),
+    oidc("ENROLL_SYNC_TOKEN", "recludat-sync/enroll-v1"),
+  ],
+};
 
 const mcp = ["MCP_HOST", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE", "OWNER_SUBJECT"];
 function managementBindings() {
@@ -42,6 +59,7 @@ function managementBindings() {
     service("MANAGEMENT", "vault", "Management"),
     { name: "ASSETS", type: "assets" },
     ...mcp.map(secret),
+    ...callers.mcp(),
     service("CHANGES", "vault", "Changes"),
   ];
 }
@@ -79,6 +97,7 @@ function fixture(change, target = "sync") {
                   entrypoint: worker === "vault" ? "Refresh" : "SyncIngress",
                   environment: "production",
                 },
+                ...callers[worker](),
                 ...keys.map(secret),
               ],
               exports: {
@@ -168,7 +187,7 @@ test("Before and after release, private services and SQLite exports must match t
 test("The active deployment and version must match the action outputs at each stage", async () => {
   const release = { version: id, deployment: deployment.id };
   const { request, paths } = fixture();
-  await checkDeployment(account, "synthetic", host, request, { vault: release }, "vault");
+  await checkDeployment(account, "synthetic", host, request, { ids, vault: release }, "vault");
   assert.ok(paths.every(([worker]) => worker === "vault"));
   paths.length = 0;
   await checkDeployment(
@@ -176,11 +195,12 @@ test("The active deployment and version must match the action outputs at each st
     "synthetic",
     host,
     request,
-    { vault: release, sync: release },
+    { ids, vault: release, sync: release },
     "sync",
   );
   assert.deepEqual([...new Set(paths.map(([worker]) => worker))], ["vault", "sync"]);
   await checkDeployment(account, "synthetic", host, request, {
+    ids,
     vault: release,
     sync: release,
     mcp: release,
@@ -192,15 +212,16 @@ test("The active deployment and version must match the action outputs at each st
     { ...release, deployment: id },
   ]) {
     await assert.rejects(
-      checkDeployment(account, "synthetic", host, request, { vault: release, sync: wrong }),
+      checkDeployment(account, "synthetic", host, request, { ids, vault: release, sync: wrong }),
       /release for sync/u,
     );
     await assert.rejects(
-      checkDeployment(account, "synthetic", host, request, { vault: wrong }, "vault"),
+      checkDeployment(account, "synthetic", host, request, { ids, vault: wrong }, "vault"),
       /release for vault/u,
     );
     await assert.rejects(
       checkDeployment(account, "synthetic", host, request, {
+        ids,
         vault: release,
         sync: release,
         mcp: wrong,
@@ -274,21 +295,78 @@ test("Only the management binding reaches the read service and only owner bindin
   }
 });
 
-test("Only the version that a release replaces can lack the write binding", async () => {
+test("Only the version that a release replaces can lack the bindings that identify callers", async () => {
   const release = { version: id, deployment: deployment.id };
-  const { request } = fixture(({ result }) => {
-    for (const { bindings } of [result, result.resources ?? {}])
-      if (bindings?.at(-1).name === "CHANGES") bindings.pop();
-  }, "mcp");
+  const all = { ids, vault: release, sync: release, mcp: release };
+  for (const worker of ["vault", "sync", "mcp"]) {
+    const names = callers[worker]().map(({ name }) => name);
+    const altered = (alter) =>
+      fixture(({ result }, path) => {
+        if (path === "/versions/latest") alter(result);
+      }, worker).request;
+    const refused = { message: "Unverified Worker configuration for " + worker };
+    const old = altered((version) => {
+      version.bindings = version.bindings.filter(({ name }) => !names.includes(name));
+    });
+    await checkDeployment(account, "synthetic", host, old);
+    await assert.rejects(checkDeployment(account, "synthetic", host, old, all), refused);
+    for (const name of names)
+      for (const alter of [
+        (bindings, index) => bindings.splice(index, 1),
+        (bindings, index) => {
+          bindings[index].type = "json";
+        },
+        (bindings, index) => {
+          bindings[index].name = "OTHER";
+        },
+        (bindings, index) => {
+          if (bindings[index].audience) bindings[index].audience += "0";
+          else bindings[index].text = "d".repeat(31);
+        },
+      ]) {
+        const request = altered(({ bindings }) =>
+          alter(
+            bindings,
+            bindings.findIndex((b) => b.name === name),
+          ),
+        );
+        await assert.rejects(checkDeployment(account, "synthetic", host, request), refused);
+        await assert.rejects(checkDeployment(account, "synthetic", host, request, all), refused);
+      }
+  }
+  // Another valid ID passes before a release, which replaces it, but not after.
+  const { request } = fixture(({ result }, path) => {
+    if (path === "/versions/latest")
+      result.bindings.find(({ name }) => name === "VAULT_WORKER_ID").text = "d".repeat(32);
+  });
   await checkDeployment(account, "synthetic", host, request);
+  await assert.rejects(checkDeployment(account, "synthetic", host, request, all), /for sync/u);
+  for (const wrong of [undefined, {}, { ...ids, VAULT_WORKER_ID: "" }])
+    await assert.rejects(
+      checkDeployment(account, "synthetic", host, assert.fail, { ...all, ids: wrong }),
+      { message: "Missing or invalid Worker IDs" },
+    );
+});
+
+test("The build gets the ID of a calling Worker from Cloudflare", async () => {
+  const answer = (result) => async (url, options) => {
+    assert.ok(url.endsWith("/accounts/" + account + "/workers/workers/recludat-mcp"));
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.Authorization, "Bearer synthetic");
+    return Response.json({ success: true, errors: [], result });
+  };
+  const read = (request) => workerId(account, "synthetic", "mcp", request);
+  assert.equal(await read(answer({ id: ids.MCP_WORKER_ID })), ids.MCP_WORKER_ID);
+  for (const result of [{}, { id: 1 }, { id: "b".repeat(31) }, { id: ids.MCP_WORKER_ID + "\n" }])
+    await assert.rejects(read(answer(result)), { message: "Unavailable ID for mcp" });
   await assert.rejects(
-    checkDeployment(account, "synthetic", host, request, {
-      vault: release,
-      sync: release,
-      mcp: release,
-    }),
-    /configuration for mcp/u,
+    read(async () => new Response("private details", { status: 403 })),
+    { message: "Unavailable deployment metadata for mcp" },
   );
+  await assert.rejects(workerId(undefined, "synthetic", "mcp", assert.fail), /configuration/u);
+  await assert.rejects(workerId(account, "", "mcp", assert.fail), /configuration/u);
+  await assert.rejects(workerId(account, "synthetic", "other", assert.fail), /configuration/u);
 });
 
 test("Only the check before a release accepts an MCP Worker that was never deployed", async () => {
@@ -304,6 +382,7 @@ test("Only the check before a release accepts an MCP Worker that was never deplo
   );
   await assert.rejects(
     checkDeployment(account, "synthetic", host, undeployed("mcp"), {
+      ids,
       vault: release,
       sync: release,
       mcp: release,
@@ -404,7 +483,7 @@ test("The first release deploys the prebuilt MCP Worker and stops when cf fails"
 
 test("Only MCP has a host, and it is the protected one after a release", async () => {
   const release = { version: id, deployment: deployment.id };
-  const all = { vault: release, sync: release, mcp: release };
+  const all = { ids, vault: release, sync: release, mcp: release };
   const attached = (worker, ...names) =>
     fixture(({ result }, path) => {
       if (path === "") result.references.domains = names.map((name) => ({ hostname: name }));

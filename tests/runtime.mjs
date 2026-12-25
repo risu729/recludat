@@ -13,6 +13,7 @@ const dev = {
 };
 const service = (worker, exportName) => ({ type: "worker", worker, exportName });
 const text = (value) => ({ type: "text", value });
+const oidc = (audience) => ({ type: "oidc-token", audience });
 
 function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
   const path = resolve(`workers/${worker}/.cloudflare/output/v1/workers/default`);
@@ -28,7 +29,14 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
   );
   assert.equal(config.routes, undefined);
   // Only the MCP Worker has a host, and only in a build that names it.
-  const { MCP_HOST: host } = process.env;
+  const none = "0".repeat(32);
+  const {
+    MCP_HOST: host,
+    CLOUDFLARE_ACCOUNT_ID = none,
+    MCP_WORKER_ID = none,
+    VAULT_WORKER_ID = none,
+  } = process.env;
+  const known = { ACCOUNT_ID: text(CLOUDFLARE_ACCOUNT_ID), MCP_WORKER_ID: text(MCP_WORKER_ID) };
   assert.deepEqual(config.domains, worker === "mcp" && host ? [host] : undefined);
   // Check the release contract before substituting synthetic local bindings.
   // The private protocol fixtures run without any connected owner account.
@@ -46,6 +54,8 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
     worker === "sync"
       ? {
           INGEST: service("recludat-vault", "SyncIngress"),
+          ...known,
+          VAULT_WORKER_ID: text(VAULT_WORKER_ID),
         }
       : worker === "mcp"
         ? {
@@ -66,13 +76,23 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
               ...service("recludat-vault", "Changes"),
               props: { consumer: "recludat-mcp", scope: "write-v1" },
             },
+            READ_TOKEN: oidc("recludat-vault/read-v1"),
+            WRITE_TOKEN: oidc("recludat-vault/write-v1"),
+            ENROLL_VAULT_TOKEN: oidc("recludat-vault/enroll-v1"),
+            ENROLL_SYNC_TOKEN: oidc("recludat-sync/enroll-v1"),
           }
         : {
             PROVIDER: {
               ...service("recludat-sync", "Refresh"),
               props: { consumer: "recludat-vault", scope: "source-v1" },
             },
+            ...known,
+            SOURCE_TOKEN: oidc("recludat-sync/source-v1"),
           },
+  );
+  assert.deepEqual(
+    config.triggers,
+    worker === "mcp" ? [{ type: "scheduled", schedule: "*/15 * * * *" }] : undefined,
   );
   if (worker === "mcp") {
     assert.deepEqual(config.assets, { htmlHandling: "none", runWorkerFirst: true });

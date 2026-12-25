@@ -1,4 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { calledBy } from "../caller.mjs";
 import { authorized, ownerEntry, registration } from "../owner.mjs";
 import { expireKept } from "../retention.mjs";
 import { AccountStore } from "../state.mjs";
@@ -16,6 +17,16 @@ export class SyncState extends DurableObject {
   }
   status() {
     return this.#store.ownerStatus();
+  }
+  // Whether the token identifies the one Worker that has this permission.
+  async probe(scope, token) {
+    const { ACCOUNT_ID: account, MCP_WORKER_ID, VAULT_WORKER_ID } = this.env;
+    const callers = new Map([
+      ["enroll-v1", MCP_WORKER_ID],
+      ["source-v1", VAULT_WORKER_ID],
+    ]);
+    const worker = callers.get(scope);
+    return await calledBy(token, { account, worker, audience: "recludat-sync/" + scope });
   }
   async alarm() {
     await this.#store.expire(this.ctx.storage);
@@ -128,6 +139,13 @@ export class Refresh extends WorkerEntrypoint {
   #state() {
     authorized(this.ctx.props, "recludat-vault", "source-v1");
     return this.ctx.exports.SyncState.getByName("primary");
+  }
+  async probe(token) {
+    try {
+      return (await this.#state().probe("source-v1", token)) === true;
+    } catch {
+      return false;
+    }
   }
   async pull(id, format) {
     try {

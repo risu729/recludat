@@ -1,4 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { calledBy } from "../caller.mjs";
 import { authorized, ownerEntry, registration } from "../owner.mjs";
 import { expireKept } from "../retention.mjs";
 import { AccountStore } from "../state.mjs";
@@ -31,6 +32,16 @@ export class VaultState extends DurableObject {
   }
   status() {
     return this.#store.ownerStatus();
+  }
+  // Whether the token identifies the MCP Worker for this permission. For a
+  // reader it also asks the same of Sync about this Worker.
+  async probe(scope, token) {
+    const { ACCOUNT_ID: account, MCP_WORKER_ID: worker } = this.env;
+    if (!["read-v1", "write-v1", "enroll-v1"].includes(scope)) return false;
+    if (!(await calledBy(token, { account, worker, audience: "recludat-vault/" + scope })))
+      return false;
+    if (scope !== "read-v1") return true;
+    return (await this.env.PROVIDER.probe(await this.env.SOURCE_TOKEN.getToken())) === true;
   }
   async alarm() {
     await this.#store.expire(this.ctx.storage);
@@ -144,6 +155,15 @@ export class Pateat extends WorkerEntrypoint {
 // are deployment controls. The MCP Worker authenticates the owner and applies
 // the tool policy. Request arguments never select a connection or an interface.
 export class Management extends WorkerEntrypoint {
+  async probe(token) {
+    try {
+      authorized(this.ctx.props, "recludat-mcp", "read-v1");
+      const account = this.ctx.exports.VaultState.getByName("primary");
+      return (await account.probe("read-v1", token)) === true;
+    } catch {
+      return false;
+    }
+  }
   async read(request) {
     try {
       const props = this.ctx.props;
@@ -168,6 +188,15 @@ export class Management extends WorkerEntrypoint {
 // binding can never write. A request names one typed operation. It cannot name
 // a route, ciphertext or an account.
 export class Changes extends WorkerEntrypoint {
+  async probe(token) {
+    try {
+      authorized(this.ctx.props, "recludat-mcp", "write-v1");
+      const account = this.ctx.exports.VaultState.getByName("primary");
+      return (await account.probe("write-v1", token)) === true;
+    } catch {
+      return false;
+    }
+  }
   async change(request) {
     try {
       authorized(this.ctx.props, "recludat-mcp", "write-v1");

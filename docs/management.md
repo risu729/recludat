@@ -389,6 +389,12 @@ password where possible.
    both before MCP. After each deployment compare the active version and
    deployment IDs with the release outputs so far. The API can omit service
    properties. The build tests check the declared properties separately.
+   Before the build, the job [reads the IDs](../scripts/worker-ids.mjs) that
+   Cloudflare gave the MCP and Vault Workers. The build puts them and the
+   account ID into the Workers that identify their callers, and the checks
+   after each deployment compare them. A Worker that is created again gets a
+   new ID, so release all three Workers after that. Vault and Sync read
+   Cloudflare's public signing keys from `oidc.cloudflare.com`.
    Metadata cannot establish key strength or exclude concurrent writes.
 3. Verify the two Access applications and deploy MCP only after the management
    and enrollment entrypoints exist. Bind `MCP_HOST`, `ACCESS_ISSUER`,
