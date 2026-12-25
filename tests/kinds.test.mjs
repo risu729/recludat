@@ -2,13 +2,13 @@
 // item formats. The pinned Bitwarden SDK writes the items and reads the result.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { changeTool } from "../workers/mcp/change.mjs";
 import { slots } from "../workers/values.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
 import { folder, open } from "./changes.mjs";
-import { rawFixture } from "./fixtures.mjs";
 import { compare } from "./setup.mjs";
 
 const groups = { 5: "sshKey", 6: "bankAccount", 7: "driversLicense", 8: "passport" };
@@ -77,17 +77,18 @@ function toSdk({ sshKey, ...item }) {
   return { ...known, sshKey: { ...rest, fingerprint } };
 }
 
-// An account whose only item has the given type and content.
-async function start(t, name, { prepared, enrollment }, type, content, adjust) {
+// The provider's record of an item with the given type and content.
+async function stored(t, { prepared, enrollment }, type, content) {
   const sdk = await sdkOf(t, prepared, enrollment);
-  const [template] = rawFixture(name).sync.ciphers;
-  const view = {
+  const [template] = prepared.ciphers;
+  const group = groups[type];
+  const { cipher } = await sdk.encrypt({
     id: template.id,
     collectionIds: [],
     name: "Document",
     notes: "Original note",
     type,
-    [groups[type]]: content,
+    [group]: content,
     favorite: false,
     reprompt: 0,
     organizationUseTotp: false,
@@ -95,20 +96,23 @@ async function start(t, name, { prepared, enrollment }, type, content, adjust) {
     viewPassword: true,
     creationDate: template.creationDate,
     revisionDate: template.revisionDate,
-  };
-  const { cipher } = await sdk.encrypt(view);
+  });
+  // Leave out what the SDK's own record has, but the provider's has not.
+  const { type: kind, key, name, notes, data, [group]: own } = cipher;
+  const record = { type: kind, key, name, notes, data, [group]: own };
+  return toProvider(JSON.parse(JSON.stringify(record, (_, value) => value ?? null)));
+}
+
+// An account whose only item has the given type and content.
+async function start(t, name, fixture, type, content, adjust) {
+  const { prepared, enrollment } = fixture;
+  const sdk = await sdkOf(t, prepared, enrollment);
+  const record = await stored(t, fixture, type, content);
   const account = await open(t, name, enrollment, (sync) => {
     const [item] = sync.ciphers;
     for (const key of ["login", "secureNote", "card", "identity", "fields", "passwordHistory"])
       item[key] = null;
-    // Leave out what the SDK's own record has, but the provider's has not.
-    const { type: kind, key, name: label, notes, data } = cipher;
-    const group = groups[type];
-    const stored = { type: kind, key, name: label, notes, data, [group]: cipher[group] };
-    Object.assign(
-      item,
-      toProvider(JSON.parse(JSON.stringify(stored, (_, value) => value ?? null))),
-    );
+    Object.assign(item, record);
     adjust?.(item, enrollment);
   });
   assert.equal(Boolean(account.raw.ciphers[0].data), name === "v2");
@@ -285,27 +289,51 @@ test("A date has exactly the form that the official clients store", (t) =>
     assert.equal(upstream.requests.length, 0);
   }));
 
-test("A value that the SDK leaves out as unreadable is not taken for an empty one", (t) =>
+// A passport that another client has stored with the date "28 February 2026".
+const unreadableDate = {
+  v1: (item, { userKey }) => {
+    const key = Uint8Array.fromBase64(userKey);
+    const seal = (text) => nodeSdk.PureCrypto.symmetric_encrypt_string(text, key);
+    const passport = { surname: seal("Example"), issueDate: seal("28 February 2026") };
+    Object.assign(item, { key: null, name: seal("Document"), notes: null, passport });
+  },
+  v2: (item) => Object.assign(item, JSON.parse(readFileSync("tests/sealed-passport.json", "utf8"))),
+};
+
+for (const [name, format] of Object.entries(formats))
+  test(`An unreadable value with ${format} is never taken for an empty one`, (t) =>
+    compare(name, async (fixture) => {
+      const adjust = unreadableDate[name];
+      const { call, upstream, item, view, versions } = await start(t, name, fixture, 8, {}, adjust);
+      assert.deepEqual(present((await view()).passport), { surname: "Example" });
+      const values = [{ field: "issueDate", value: "2026-02-28" }];
+      for (const overwrite of [false, true])
+        assert.deepEqual(await call("set_item_values", { values, overwrite }), [
+          "refused",
+          "unsupported-item",
+        ]);
+      assert.equal(upstream.requests.length, 0);
+      const other = { values: [{ field: "givenName", value: "Next" }] };
+      assert.deepEqual(await call("set_item_values", other), ["done", null]);
+      // Another client corrects the date. The kept version still has the old one.
+      const [version] = await versions();
+      const { passport } = await view();
+      const corrected = { ...passport, issueDate: "2026-02-28" };
+      Object.assign(item(), await stored(t, fixture, 8, corrected));
+      assert.deepEqual(present((await view()).passport), corrected);
+      const back = (field) => call("restore_item_values", { version, fields: [{ field }] });
+      assert.deepEqual(await back("issueDate"), ["refused", "unreadable-version"]);
+      assert.deepEqual(await back("givenName"), ["done", null]);
+      const { givenName: _cleared, ...rest } = corrected;
+      assert.deepEqual(present((await view()).passport), rest);
+    }));
+
+test("A public key without its private key is not replaced unasked", (t) =>
   compare("v1", async (fixture) => {
-    const damage = (item, { userKey }) => {
-      const key = Uint8Array.fromBase64(userKey);
-      item.key = null;
-      const seal = (text, by = key) => nodeSdk.PureCrypto.symmetric_encrypt_string(text, by);
-      item.name = seal("Document");
-      item.notes = null;
-      item.passport = {
-        issueDate: seal("28 February 2026"),
-        surname: seal("Example"),
-      };
-    };
-    const { call, upstream } = await start(t, "v1", fixture, 8, {}, damage);
-    const values = [{ field: "issueDate", value: "2026-02-28" }];
-    for (const overwrite of [false, true])
-      assert.deepEqual(await call("set_item_values", { values, overwrite }), [
-        "refused",
-        "unsupported-item",
-      ]);
-    assert.equal(upstream.requests.length, 0);
-    const other = { values: [{ field: "givenName", value: "Next" }] };
-    assert.deepEqual(await call("set_item_values", other), ["done", null]);
+    const { publicKey, fingerprint, pem } = ed25519();
+    const orphan = { privateKey: "", publicKey, fingerprint };
+    const { call } = await start(t, "v1", fixture, 5, orphan);
+    const values = [{ field: "privateKey", value: pem }];
+    assert.deepEqual(await call("set_item_values", { values }), ["refused", "not-empty"]);
+    assert.deepEqual(await call("set_item_values", { values, overwrite: true }), ["done", null]);
   }));

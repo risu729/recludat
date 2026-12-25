@@ -472,6 +472,25 @@ pub(super) fn key_id(context: &KeyStoreContext<KeySlotIds>) -> Option<String> {
         .map(|id| id.to_string())
 }
 
+/// The decrypted content of a sealed item and its format version, or `None` if
+/// this code does not know the format.
+pub(super) fn sealed_content(
+    context: &mut KeyStoreContext<KeySlotIds>,
+    cipher: &Cipher,
+) -> Result<Option<(u8, Cbor)>, JsValue> {
+    let key = item_key(context, cipher)?;
+    let data = cipher.data.as_deref().ok_or_else(denied)?;
+    let Ok(container) = serde_json::from_str::<Container>(data) else {
+        return Ok(None);
+    };
+    let opened = container
+        .envelope
+        .unseal_with_wrapping_key(&key, &container.wrapped_cek, context);
+    Ok(opened
+        .ok()
+        .map(|Sealed::Content(content)| (container.format_version, content.0)))
+}
+
 /// A sealed item has one ciphertext for its whole content. Edit that content
 /// as it is, with all properties that a newer client may have stored there.
 /// Other clients must then read exactly the item in `changed`.
@@ -485,25 +504,18 @@ pub(super) async fn edit_sealed(
     let (sealed, output) = {
         let mut context = client.internal.get_key_store().context();
         let key = item_key(&mut context, &cipher)?;
-        let data = cipher.data.as_deref().ok_or_else(denied)?;
-        let Ok(container) = serde_json::from_str::<Container>(data) else {
+        let Some((format_version, mut content)) = sealed_content(&mut context, &cipher)? else {
             return unsupported();
         };
-        let Ok(Sealed::Content(mut content)) =
-            container
-                .envelope
-                .unseal_with_wrapping_key(&key, &container.wrapped_cek, &mut context)
-        else {
-            return unsupported();
-        };
-        if edit(&mut content.0).is_none() {
+        if edit(&mut content).is_none() {
             return unsupported();
         }
+        let content = Sealed::from(Content(content));
         let (envelope, wrapped_cek) =
-            DataEnvelope::seal_with_wrapping_key(Sealed::from(content), &key, &mut context)
+            DataEnvelope::seal_with_wrapping_key(content, &key, &mut context)
                 .map_err(|_| denied())?;
         let data = serde_json::to_string(&Container {
-            format_version: container.format_version,
+            format_version,
             wrapped_cek,
             envelope,
         })

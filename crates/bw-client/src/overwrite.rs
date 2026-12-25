@@ -21,7 +21,9 @@ use url::Url;
 use wasm_bindgen::JsValue;
 
 use super::{
-    change::{Policy, edit_sealed, generate, item_key, key_id, list, property, refused},
+    change::{
+        Policy, edit_sealed, generate, item_key, key_id, list, property, refused, sealed_content,
+    },
     current_code, denied,
     management::otp_uri,
     seed, verify,
@@ -204,6 +206,34 @@ fn sealed_place<'a>(content: &'a mut Cbor, path: &[Key]) -> Option<&'a mut Cbor>
     })
 }
 
+/// An item as it is stored. The SDK leaves out some values that it cannot read,
+/// such as a date in another form. Never take one of those for an empty value.
+enum Stored {
+    Separate(Value),
+    Sealed(Cbor),
+}
+
+impl Stored {
+    fn open(client: &Client, cipher: &Cipher) -> Result<Option<Self>, JsValue> {
+        if cipher.data.is_none() {
+            let record = serde_json::to_value(cipher).map_err(|_| denied())?;
+            return Ok(Some(Self::Separate(record)));
+        }
+        let mut context = client.internal.get_key_store().context();
+        let content = sealed_content(&mut context, cipher)?;
+        Ok(content.map(|(_, content)| Self::Sealed(content)))
+    }
+
+    fn is_empty(&mut self, path: &[Key]) -> bool {
+        match self {
+            Self::Separate(record) => stored(record, path).is_null(),
+            Self::Sealed(content) => {
+                sealed_place(content, path).is_some_and(|value| value.is_null())
+            }
+        }
+    }
+}
+
 fn builtin(view: &mut CipherView, slot: Slot) -> Option<Place<'_>> {
     let (group, key, value): (_, _, Held<'_>) = match view.r#type {
         _ if slot == Slot::Notes => {
@@ -372,7 +402,7 @@ struct Edit<'a> {
     view: CipherView,
     changed: CipherView,
     written: Vec<Vec<Key>>,
-    blank: Vec<Vec<Key>>,
+    stored: Stored,
     history: Vec<PasswordHistoryView>,
     now: DateTime<Utc>,
 }
@@ -385,13 +415,14 @@ impl<'a> Edit<'a> {
     ) -> Outcome<Edit<'a>> {
         let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| denied())?;
         let view = verify(client, &cipher).await?;
+        let stored = Stored::open(client, &cipher)?.ok_or(Stop::Refused("unsupported-item"))?;
         Ok(Edit {
             client,
             cipher,
             changed: view.clone(),
             view,
             written: Vec::new(),
-            blank: Vec::new(),
+            stored,
             history: Vec::new(),
             now,
         })
@@ -412,8 +443,8 @@ impl<'a> Edit<'a> {
         }
         let mut place = place(&mut self.changed, target)?;
         let old = place.value.get();
-        if old.is_none() {
-            self.blank.push(place.path.clone());
+        if old.is_none() && !self.stored.is_empty(&place.path) {
+            return Err(Stop::Refused("unsupported-item"));
         }
         let old = old.filter(|value| !value.is_empty());
         let new = accept(place.kind, old.is_some())?;
@@ -444,12 +475,13 @@ impl<'a> Edit<'a> {
         Ok(())
     }
 
-    /// Replace an SSH key. Its public key and fingerprint always belong to the
-    /// private key, so no caller can set them on their own.
+    /// Replace an SSH key. Its public key and fingerprint belong to the private
+    /// key, so no caller can set them on their own.
     fn write_key(&mut self, new: SshKeyView, overwrite: bool) -> Outcome<()> {
         let key = self.changed.ssh_key.as_mut();
         let key = key.ok_or(Stop::Refused("unsupported-field"))?;
-        if !overwrite && !key.private_key.is_empty() {
+        let parts = [&key.private_key, &key.public_key, &key.fingerprint];
+        if !overwrite && parts.iter().any(|part| !part.is_empty()) {
             return Err(Stop::Refused("not-empty"));
         }
         *key = new;
@@ -467,16 +499,6 @@ impl<'a> Edit<'a> {
         self.history.truncate(HISTORY);
         if self.cipher.data.is_some() {
             return self.seal_content().await;
-        }
-        // The SDK leaves out a value of these types that it cannot read. Never
-        // take one for an empty value.
-        let record = serde_json::to_value(&self.cipher).map_err(|_| denied())?;
-        if self
-            .blank
-            .iter()
-            .any(|path| !stored(&record, path).is_null())
-        {
-            return Err(Stop::Refused("unsupported-item"));
         }
         let mut context = self.client.internal.get_key_store().context();
         let key = item_key(&mut context, &self.cipher)?;
@@ -545,14 +567,7 @@ impl<'a> Edit<'a> {
             self.history.truncate(HISTORY);
             self.changed.password_history = Some(self.history);
         }
-        let blank = self.blank;
         let edit = |content: &mut Cbor| {
-            // The same as for an item without a single ciphertext.
-            for path in &blank {
-                if !sealed_place(content, path)?.is_null() {
-                    return None;
-                }
-            }
             for (path, value) in values {
                 *sealed_place(content, &path)? = Cbor::serialized(&value).ok()?;
             }
@@ -652,7 +667,9 @@ pub(super) async fn restore_values(
 ) -> Result<Value, JsValue> {
     let run = async {
         let mut edit = Edit::open(client, ciphers, now).await?;
-        let (_, mut old) = earlier(client, &edit.cipher, old).await?;
+        let (cipher, mut old) = earlier(client, &edit.cipher, old).await?;
+        let unreadable = Stop::Refused("unreadable-version");
+        let mut stored = Stored::open(client, &cipher)?.ok_or(unreadable)?;
         for target in &targets {
             if target.field == Slot::Name {
                 let name = old.name.clone();
@@ -665,12 +682,16 @@ pub(super) async fn restore_values(
                 continue;
             }
             let from = place(&mut old, target)?;
+            let value = from.value.get();
+            if value.is_none() && !stored.is_empty(&from.path) {
+                return Err(Stop::Refused("unreadable-version"));
+            }
             edit.write(target, |kind, _| {
                 // The owner may have hidden this field since then.
                 if kind != from.kind {
                     return Err(Stop::Refused("field-type-changed"));
                 }
-                Ok(from.value.get())
+                Ok(value)
             })?;
         }
         edit.seal().await
