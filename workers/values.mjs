@@ -30,6 +30,11 @@ export const slots = {
   3: [...shared, ...contents.card],
   4: [...shared, ...contents.identity],
 };
+
+// The values among them that no tool returns. An item read describes them
+// under the same names, with their length and kinds of characters only.
+export const secrets = { 1: ["password", "totp"], 2: [], 3: ["number", "code"], 4: [] };
+export const secretNames = [...new Set(Object.values(secrets).flat())];
 export const slotNames = [...new Set(Object.values(slots).flat())];
 
 // Every change that Recludat can make, as its records name them.

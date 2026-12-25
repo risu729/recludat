@@ -3,6 +3,7 @@
 import * as v from "valibot";
 import { searchFilter } from "../filter.mjs";
 import { scanLimit } from "../provider.mjs";
+import { shownField } from "../visible.mjs";
 import { check, exact, fingerprint, identifier, stampOf } from "../wire.mjs";
 import { openVerified, validateRecord } from "./operations.mjs";
 import { search } from "./search.mjs";
@@ -36,7 +37,9 @@ function makeReply(snapshot, request, data, items) {
   if (request.op === "item") {
     check(items.length === 1 && items[0].id === request.id);
     check(request.totp || items[0].totp === null);
-    return { snapshot, unsupportedCount, item: items[0] };
+    const [item] = items;
+    const fields = item.fields.map(shownField);
+    return { snapshot, unsupportedCount, item: { ...item, fields } };
   }
   const { offset } = request;
   const source = request.op === "folders" ? data.encryptedMetadata.folders : data.ciphers;

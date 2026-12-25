@@ -34,7 +34,10 @@ test("A new login carries a generated password that no reply contains", (t) =>
     const item = await detail(result.id);
     assert.equal(item.name, login.name);
     assert.equal(item.username, login.username);
-    assert.deepEqual(item.uris, login.uris);
+    assert.deepEqual(
+      item.uris,
+      login.uris.map((uri) => ({ uri, match: null })),
+    );
     assert.equal(item.folderId, folder);
     const password = decrypt(enrollment, created.key, created.login.password);
     assert.match(password, /^[!-~]{24}$/u);
@@ -670,7 +673,9 @@ for (const name of ["uri-totp", "v2"])
         assert.equal(decrypt(enrollment, key, fields.at(-1).value), value);
       }
       const { fields } = await detail(id);
-      assert.ok(fields.filter(({ type }) => type !== "hidden").length === before.length);
+      const characters = ["lowercase", "uppercase", "digits", "symbols"];
+      const hidden = { length: value.length, characters };
+      assert.deepEqual(fields, [...before, { type: "hidden", name: "Recovery", hidden }]);
       assert.ok(!JSON.stringify([fields, result, upstream.requests]).includes("JBSWY3DPEHPK3PXP"));
       const again = await change("add-field", { ...field, type: "text", value: "Open" });
       assert.deepEqual([again.status, again.reason], ["refused", "name-in-use"]);

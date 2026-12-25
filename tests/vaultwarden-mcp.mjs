@@ -138,10 +138,11 @@ async function checkKinds(tool, create, data) {
   );
   assert.ok(
     isDeepStrictEqual(
-      payment.fields.map((f) => f.linkedId),
+      payment.fields.filter((f) => "value" in f).map((f) => f.linkedId),
       [300, 301, 302, 304],
     ),
   );
+  assert.equal(payment.hidden.code.length, "private-marker-code".length);
   const { identity: person } = await get(identity);
   assert.ok(
     person.ssn === "Example ID" &&
@@ -222,12 +223,13 @@ export async function mcpFixture(t) {
       item.notes === "Visible note" &&
         item.totp === null &&
         !("password" in item) &&
-        !("passwordHistory" in item),
+        item.passwordHistory.length === 1 &&
+        item.passwordHistory[0].hidden.length === "private-marker-history".length,
     );
     assert.ok(
-      item.fields.length === 2 &&
+      item.fields.length === 4 &&
         item.fields[0].value === "Visible text" &&
-        item.fields[1].value === true,
+        item.fields[1].hidden.length === "private-marker-field".length,
     );
     assert.ok((await tool("list_folders", { snapshot: first.snapshot })).folders.length === 0);
     const { totp } = await get(first, true);
@@ -253,7 +255,7 @@ export async function mcpFixture(t) {
     assert.ok(
       detail.notes === "Updated note" &&
         detail.fields[0].value === "Updated text" &&
-        detail.fields.length === 2,
+        detail.fields.length === 4,
     );
     assert.ok((await search({ query: "Demo initial" })).items.length === 0);
 

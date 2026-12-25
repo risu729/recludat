@@ -7,7 +7,7 @@ import { owner, replace, submit } from "../workers/sync/session.mjs";
 import { VersionStore } from "../workers/sync/versions.mjs";
 import { readAccount } from "../workers/vault/account.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
-import { readHistory } from "../workers/vault/history.mjs";
+import { readHistory, readItem } from "../workers/vault/history.mjs";
 import { Journal } from "../workers/vault/journal.mjs";
 import { Notes } from "../workers/vault/notes.mjs";
 import { readReceipts, Receipts } from "../workers/vault/receipts.mjs";
@@ -180,12 +180,13 @@ export async function open(t, name, enrollment, edit) {
     receipts,
     scheduleExpiry: async () => {},
   };
+  const reading = { store: deps.store, notes, source, openSnapshot };
   const read = (request) =>
-    request.op === "changes"
-      ? readReceipts({ store: deps.store, receipts }, request)
-      : request.op === "history"
-        ? readHistory({ store: deps.store, notes, source, openSnapshot }, request)
-        : readAccount(deps.store, source, openSnapshot, request);
+    ({
+      changes: () => readReceipts({ store: deps.store, receipts }, request),
+      history: () => readHistory(reading, request),
+      item: () => readItem(reading, request),
+    })[request.op]?.() ?? readAccount(deps.store, source, openSnapshot, request);
   const first = { op: "search", offset: 0, snapshot: null, filter: { limit: 1 } };
   const snapshot = async () => (await read(first)).snapshot;
   const change = async (op, args, expected) =>

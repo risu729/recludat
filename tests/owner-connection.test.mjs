@@ -842,8 +842,11 @@ for (const accountVersion of ["v1", "v2"]) {
         const { versions } = await tool("list_item_history", { id, snapshot });
         assert.deepEqual(versions[0].written, [
           { ...fields[0], withheld: false, oldValue: "Example region" },
-          { ...fields[1], withheld: true },
+          { ...fields[1], withheld: true, hidden: extended.hidden.password },
         ]);
+        const whole = await tool("get_item", { id, snapshot });
+        assert.deepEqual(whole.history, { versions, more: false, nextBefore: null });
+        assert.equal(whole.item.hidden.password.length, 20);
         const [{ version }] = versions;
         await change("restore_item_values", { id, version, fields }, "read", "update");
         const { item: back } = await tool("get_item", { id, snapshot });
@@ -851,7 +854,8 @@ for (const accountVersion of ["v1", "v2"]) {
         const add = ["https://accounts.example.test/"];
         await change("edit_item_uris", { id, add }, "read", "update");
         const { item: moved } = await tool("get_item", { id, snapshot });
-        assert.deepEqual(moved.uris, [...extended.uris, ...add]);
+        const added = add.map((uri) => ({ uri, match: null }));
+        assert.deepEqual(moved.uris, [...extended.uris, ...added]);
         const made = await change("create_login", { name: "Example shop" }, "create");
         const { item: login } = await tool("get_item", { id: made.id, snapshot });
         assert.equal(login.name, "Example shop");

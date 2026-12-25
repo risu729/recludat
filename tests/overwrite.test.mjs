@@ -7,7 +7,7 @@ import { contentOf, digestOf } from "../workers/cipher.mjs";
 import { changeTool } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
-import { readHistory } from "../workers/vault/history.mjs";
+import { readHistory, readItem } from "../workers/vault/history.mjs";
 import { decrypt, folder, open } from "./changes.mjs";
 import { compare } from "./setup.mjs";
 
@@ -62,8 +62,10 @@ async function edit(t, name, enrollment, change, keyed = false) {
   const item = () => raw.ciphers[0];
   const target = { change: (request) => changeAccount(all, request) };
   const source = {
-    read: (request) =>
-      request.op === "history" ? readHistory({ ...all, openSnapshot }, request) : null,
+    read: (request) => {
+      const reads = { history: readHistory, item: readItem };
+      return reads[request.op]({ ...all, openSnapshot }, request);
+    },
   };
   return {
     ...account,
@@ -73,9 +75,11 @@ async function edit(t, name, enrollment, change, keyed = false) {
     call: async (tool, args) =>
       changeTool(tool, { id, snapshot: await snapshot(), ...args }, target),
     history: (args = {}) => readTool("list_item_history", { id, ...args }, source),
+    get: () => readTool("get_item", { id }, source),
   };
 }
 
+const addresses = async (item) => (await item).uris.map(({ uri }) => uri);
 const outcome = ({ status, reason }) => [status, reason];
 const set = (values, overwrite) => [
   "set_item_values",
@@ -153,16 +157,33 @@ test("A replaced password and hidden value enter Bitwarden's own history", (t) =
 
 test("Writing the same secret again does not reveal that it was the same", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { call, item, history } = await edit(t, "uri-totp", enrollment);
+    const { call, item, history, get } = await edit(t, "uri-totp", enrollment);
     const { password } = item().login;
+    const { item: before } = await get();
     const same = await call(...set([{ field: "password", value: oldPassword }], true));
+    // Neither do the dates that an item read shows.
+    const { item: read } = await get();
+    assert.equal(read.passwordHistory.length, 1);
+    assert.ok(read.passwordRevisionDate > (before.passwordRevisionDate ?? ""));
     const other = await call(...set([{ field: "password", value: "Another" }], true)); // betterleaks:allow synthetic test vector
     assert.deepEqual(outcome(same), outcome(other));
     assert.notEqual(item().login.password, password);
-    assert.equal(item().passwordHistory.length, 1);
+    assert.equal(item().passwordHistory.length, 2);
     const { versions } = await history();
     assert.deepEqual(versions[0].written, versions[1].written);
-    assert.deepEqual(versions[0].written, [{ field: "password", withheld: true }]);
+    const { hidden, ...written } = versions[0].written[0];
+    assert.deepEqual(written, { field: "password", withheld: true });
+    assert.equal(hidden.length, oldPassword.length);
+    // The same holds for a hidden field and for bringing back an equal value.
+    const pin = { field: "custom", name: "Pin" };
+    assert.equal((await call(...set([{ ...pin, value: oldPin }], true))).status, "done");
+    const [{ version }] = (await history()).versions;
+    const back = { version, fields: [pin] };
+    assert.equal((await call("restore_item_values", back)).status, "done");
+    assert.deepEqual(
+      (await get()).item.passwordHistory.map(({ field }) => field),
+      ["Pin", "Pin", null, null],
+    );
   }));
 
 test("Values of the wrong form or place are refused before anything is stored", (t) =>
@@ -346,7 +367,8 @@ test("Text that the provider would reject is refused before anything is stored",
 
 test("History shows an old value only where the item shows that field", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { call, history, item, reveal, detail, id } = await edit(t, "uri-totp", enrollment);
+    const account = await edit(t, "uri-totp", enrollment);
+    const { call, history, item, reveal, detail, id } = account;
     const { username } = await detail(id);
     const values = [
       { field: "username", value: "next@example.test" },
@@ -370,17 +392,51 @@ test("History shows an old value only where the item shows that field", (t) =>
     });
     const expected = (region) => [
       { field: "username", withheld: false, oldValue: username },
-      { field: "password", withheld: true },
-      { field: "totp", withheld: true },
+      {
+        field: "password",
+        withheld: true,
+        hidden: { length: oldPassword.length, characters: ["lowercase", "uppercase", "symbols"] },
+      },
+      { field: "totp", withheld: true, hidden: null },
       { field: "notes", withheld: false, oldValue: notes },
       region,
-      { field: "custom", name: "Pin", withheld: true },
+      {
+        field: "custom",
+        name: "Pin",
+        withheld: true,
+        hidden: { length: oldPin.length, characters: ["lowercase", "uppercase", "symbols"] },
+      },
       { field: "custom", name: "Verified", withheld: false, oldValue: true },
     ];
     const region = { field: "custom", name: "Region" };
     assert.deepEqual(written, expected({ ...region, withheld: false, oldValue: "Tokyo" }));
     for (const secret of [oldPassword, oldPin, seed])
       assert.ok(!JSON.stringify(page).includes(secret));
+    // One read of the item has the same versions and Bitwarden's own history.
+    const { snapshot, ...single } = await account.get();
+    assert.equal(snapshot, page.snapshot);
+    assert.deepEqual(single.history, { versions: page.versions, more: false, nextBefore: null });
+    const facts = (text, characters) => ({ length: text.length, characters });
+    const letters = ["lowercase", "uppercase", "symbols"];
+    assert.deepEqual(single.item.hidden, {
+      password: facts("Synthetic-next", letters),
+      totp: facts(seed, ["uppercase", "digits"]),
+    });
+    assert.deepEqual(single.item.fields[1], {
+      type: "hidden",
+      name: "Pin",
+      hidden: facts("New pin", ["lowercase", "uppercase", "space"]),
+    });
+    assert.deepEqual(
+      single.item.passwordHistory.slice(0, 2).map(({ field, hidden: old }) => [field, old]),
+      [
+        ["Pin", facts(oldPin, letters)],
+        [null, facts(oldPassword, letters)],
+      ],
+    );
+    assert.ok(single.item.passwordRevisionDate);
+    for (const secret of [oldPassword, oldPin, seed, "Synthetic-next", "New pin"])
+      assert.ok(!JSON.stringify(single).includes(secret));
     // The owner hides the field later. Its earlier visible value follows.
     item().fields[0].type = types.hidden;
     const hidden = (await history()).versions[0].written;
@@ -462,7 +518,10 @@ test("URIs change one by one, and the others keep their match rule", (t) =>
     assert.deepEqual(outcome(await call("edit_item_uris", change)), ["done", null]);
     assert.deepEqual(item().login.uris.slice(0, 2), [before[0], before[2]]);
     const { uris } = await detail(id);
-    assert.deepEqual(uris, ["https://one.example.test/", "https://three.example.test/login"]);
+    assert.deepEqual(
+      uris.map(({ uri }) => uri),
+      ["https://one.example.test/", null, "https://three.example.test/login"],
+    );
     const [{ version, written }] = (await history()).versions;
     assert.deepEqual(written, [
       {
@@ -504,24 +563,24 @@ test("A URI that clients leave out keeps its place and its text", (t) =>
       true,
     );
     const before = structuredClone(item().login.uris);
-    assert.deepEqual((await detail(id)).uris, [address("one"), address("three")]);
+    assert.deepEqual(await addresses(detail(id)), [address("one"), address("three")]);
     const removal = { remove: [address("one")] };
     assert.deepEqual(outcome(await call("edit_item_uris", removal)), ["done", null]);
     assert.deepEqual(item().login.uris, [before[0], before[2], before[3]]);
     // Adding one that no client shows writes it with a correct checksum.
     const added = { add: [address("wrong")] };
     assert.equal((await call("edit_item_uris", added)).status, "done");
-    assert.deepEqual((await detail(id)).uris, [address("three"), address("wrong")]);
+    assert.deepEqual(await addresses(detail(id)), [address("three"), address("wrong")]);
     // The first version comes back whole, and its bad checksums stay bad.
     const { version } = (await history()).versions.at(-1);
     assert.equal((await call("restore_item_uris", { version })).status, "done");
     assert.equal(item().login.uris.length, 4);
-    assert.deepEqual((await detail(id)).uris, [address("one"), address("three")]);
+    assert.deepEqual(await addresses(detail(id)), [address("one"), address("three")]);
   }));
 
 test("A history page ends before it exceeds the response limit", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { call, history } = await edit(t, "uri-totp", enrollment, (item, encrypt) => {
+    const { call, history, get } = await edit(t, "uri-totp", enrollment, (item, encrypt) => {
       item.fields = Array.from({ length: 20 }, (_, index) => ({
         type: types.text,
         name: encrypt("Field " + index),
@@ -539,10 +598,56 @@ test("A history page ends before it exceeds the response limit", (t) =>
     const first = await history();
     assert.equal(first.versions.length, 2);
     assert.ok(JSON.stringify(first).length < 200 * 1024);
+    // The item itself leaves room for one version only.
+    const whole = await get();
+    assert.equal(whole.item.fields.length, 20);
+    const [{ version }] = first.versions;
+    assert.deepEqual(whole.history, {
+      versions: first.versions.slice(0, 1),
+      more: true,
+      nextBefore: version,
+    });
+    const next = await history({ before: version });
+    assert.equal(next.versions[0].version, first.versions[1].version);
     const last = await history({ before: first.nextBefore });
     assert.equal(last.versions.length, 2);
     assert.equal(last.nextBefore, null);
     assert.equal(last.versions[1].written[0].oldValue, "a".repeat(3500));
+  }));
+
+test("An item can be read without room for its history or if that is unreadable", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const account = await edit(t, "uri-totp", enrollment, (item, encrypt) => {
+      item.fields = Array.from({ length: 30 }, (_, index) => ({
+        type: types.text,
+        name: encrypt("Field " + index),
+        value: encrypt("a".repeat(3500)),
+        linkedId: null,
+      }));
+      item.notes = encrypt("b".repeat(3500));
+    });
+    const { call, get, item, encrypt, source, history } = account;
+    const names = Array.from({ length: 20 }, (_, index) => "Field " + index);
+    const values = names.map((name) => ({ field: "custom", name, value: "c".repeat(3500) }));
+    assert.equal((await call(...set(values, true))).status, "done");
+    assert.equal((await get()).history.versions.length, 1);
+    item().fields.push(
+      ...Array.from({ length: 10 }, (_, index) => ({
+        type: types.text,
+        name: encrypt("More " + index),
+        value: encrypt("d".repeat(3500)),
+        linkedId: null,
+      })),
+    );
+    const cut = await get();
+    assert.equal(cut.item.fields.length, 40);
+    assert.deepEqual(cut.history, { versions: [], more: true, nextBefore: null });
+    assert.equal((await history()).versions.length, 1);
+    source.versions = async () => null;
+    const alone = await get();
+    assert.equal(alone.item.fields.length, 40);
+    assert.equal(alone.history, null);
+    await assert.rejects(history());
   }));
 
 test("History pages, follows the snapshot and needs a personal item", (t) =>
@@ -584,7 +689,12 @@ test("An item with a single ciphertext changes only in the chosen values", (t) =
     assert.deepEqual(outcome(await call("set_item_values", filled)), ["done", null]);
     const code = await detail();
     assert.match(code.totp.value, /^\d{6}$/u);
-    const empty = { hasTotp: false, totp: null, revisionDate: null };
+    const { password } = before.hidden;
+    assert.deepEqual(before.hidden.totp, null);
+    assert.equal(password.length, 20);
+    const totp = { length: seed.length, characters: ["uppercase", "digits"] };
+    assert.deepEqual(code.hidden, { password, totp });
+    const empty = { hasTotp: false, totp: null, revisionDate: null, hidden: null };
     assert.deepEqual({ ...code, ...empty }, { ...before, ...empty });
     const next = {
       id,
@@ -599,7 +709,7 @@ test("An item with a single ciphertext changes only in the chosen values", (t) =
     assert.equal((await call("edit_item_uris", removal)).status, "done");
     const changed = await detail();
     assert.equal(changed.username, "next@example.test");
-    assert.deepEqual(changed.uris, ["https://two.example.test/"]);
+    assert.deepEqual(changed.uris, [{ uri: "https://two.example.test/", match: null }]);
     const { versions } = await history({ id });
     assert.equal(versions.length, 3);
     const fields = [{ field: "username" }, { field: "password" }];
