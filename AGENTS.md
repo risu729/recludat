@@ -1,6 +1,7 @@
 # Working on Recludat
 
-Use English for repository artifacts. Read the [architecture](docs/design.md)
+Use English for repository artifacts and for all text that Recludat shows, such
+as pages, errors and tool descriptions. Read the [architecture](docs/design.md)
 and [verification record](docs/research/README.md) before changing a trust
 boundary. Record changes to the decisions and remaining release conditions in
 the same pull request. Keep public records free of private operational details.
