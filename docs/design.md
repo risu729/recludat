@@ -315,7 +315,9 @@ separates several Workers, and each gets only its own part.
 The form with `=` gives a Worker something that the service does not know, for
 example a name to tell several accounts apart, without another field. Everyone
 who can read the item can read it, so it is no place for a secret. The text ends
-at the next `+` or `,`. A real field of the same name is not read.
+at the next `+` or `,`. Spaces around it do not count. A real field of the same
+name is not read. An empty text, a repeated name, or a text for one of the parts
+above, such as `+password=x`, is a mistake.
 
 Nothing else leaves the item, and an ID with nothing after it is a mistake. A
 field called `username`, `password`, `totp`, `passkey` or `kogane` cannot be

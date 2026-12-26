@@ -192,7 +192,7 @@ test("The item alone says what comes along, and it must be there", async () => {
   const totp = { value: "123456", validUntilMs: 30_000 };
   assert.deepEqual(await get(["username"]), ok({ username, fields: {} }));
   // The name of a part never means a field.
-  assert.deepEqual(await get(["password"]), ok({ password, fields: {} }));
+  assert.deepEqual(await get(["password"], { totp: "123456" }), ok({ password, fields: {} }));
   assert.deepEqual(await get(["totp"], { totp: "123456" }), ok({ totp, fields: {} }));
   assert.deepEqual(await get(["branch"]), ok({ fields: { branch: "001" } }));
   // The mark can carry a text of its own, which wins over a field.
@@ -202,6 +202,7 @@ test("The item alone says what comes along, and it must be there", async () => {
     ok({ password, fields: { ...fixed, pin: "1234" } }),
   );
   assert.deepEqual(await get(["card"]), { status: "missing", field: "card" });
+  assert.deepEqual(await get(["passkey", "card=main"]), ok({ fields: { card: "main" } }));
   // Only a signature uses a passkey.
   assert.deepEqual(await get(["passkey"]), none);
   assert.deepEqual(await get(["passkey", "username"]), ok({ username, fields: {} }));
@@ -266,6 +267,7 @@ test("Vault signs with the one released passkey that fits, and with no other", a
   assert.equal(assertion.credentialId, asId(one.credentialId));
   const client = JSON.parse(Buffer.from(assertion.clientDataJSON, "base64url"));
   assert.equal(client.origin, new URL(url).origin);
+  assert.equal((await signed([held(mine + "+card=main+username", one)])).status, "ok");
   // A password, another Worker or another page releases no passkey.
   for (const items of [
     [],
