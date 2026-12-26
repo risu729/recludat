@@ -306,16 +306,22 @@ The owner releases an item with a text field called `kogane`:
 | `+totp` | The current one-time code, never its seed |
 | `+passkey` | Signatures of the saved passkey, never its key |
 | `+PIN` | The text or hidden field called `PIN` |
+| `+card=main` | The text `main`, as if it were a field called `card` |
 
 `<Worker ID>+username+password` releases a usual login, and
 `<Worker ID>+passkey` is enough to sign in with a passkey alone. A comma
 separates several Workers, and each gets only its own part.
 
+The form with `=` gives a Worker something that the service does not know, for
+example a name to tell several accounts apart, without another field. Everyone
+who can read the item can read it, so it is no place for a secret. The text ends
+at the next `+` or `,`. A real field of the same name is not read.
+
 Nothing else leaves the item, and an ID with nothing after it is a mistake. A
 field called `username`, `password`, `totp`, `passkey` or `kogane` cannot be
-released, nor one with `+`, `,` or a space at either end in its name. If the
-owner has several accounts at one service, each of their items carries the ID. A
-Worker that is deleted and created again has a new ID.
+released, nor one with `+`, `,`, `=` or a space at either end in its name. If
+the owner has several accounts at one service, each of their items carries the
+ID. A Worker that is deleted and created again has a new ID.
 
 The token names the [calling Worker](../workers/caller.mjs). Two places outside
 that Worker must allow it: the setting `KOGANE_WORKER_IDS` lists the Workers
