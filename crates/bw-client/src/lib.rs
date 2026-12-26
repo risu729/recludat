@@ -269,15 +269,38 @@ pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, Js
 }
 
 impl Snapshot {
-    async fn login(&self, id: &str) -> Result<CipherView, JsValue> {
+    async fn active(&self, id: &str) -> Result<CipherView, JsValue> {
         let item = verify(&self.client, self.ciphers.get(id).ok_or_else(denied)?).await?;
-        if item.r#type != CipherType::Login
-            || item.deleted_date.is_some()
-            || item.archived_date.is_some()
-        {
+        if item.deleted_date.is_some() || item.archived_date.is_some() {
             return Err(denied());
         }
         Ok(item)
+    }
+
+    async fn login(&self, id: &str) -> Result<CipherView, JsValue> {
+        let item = self.active(id).await?;
+        if item.r#type != CipherType::Login {
+            return Err(denied());
+        }
+        Ok(item)
+    }
+}
+
+/// The built-in fields that Pateat fills from an item that is no login. Of an
+/// identity it uses the phone number only, so nothing else is released.
+fn own_value<'a>(item: &'a CipherView, slot: &str) -> Option<&'a Option<String>> {
+    match (slot.split_once('.')?, &item.card, &item.identity) {
+        (("card", name), Some(card), _) => match name {
+            "cardholderName" => Some(&card.cardholder_name),
+            "expMonth" => Some(&card.exp_month),
+            "expYear" => Some(&card.exp_year),
+            "code" => Some(&card.code),
+            "brand" => Some(&card.brand),
+            "number" => Some(&card.number),
+            _ => None,
+        },
+        (("identity", "phone"), _, Some(identity)) => Some(&identity.phone),
+        _ => None,
     }
 }
 
@@ -331,6 +354,7 @@ impl Snapshot {
         self.metadata.clone()
     }
 
+    /// One value of a login, a card or an identity, never of a secure note.
     /// Linked custom fields resolve to an authorized built-in in the host.
     /// A custom TOTP seed cannot be returned as text.
     pub async fn field(
@@ -341,13 +365,27 @@ impl Snapshot {
         now_ms: f64,
         check: &Function,
     ) -> Result<String, JsValue> {
-        let item = self.login(id).await?;
-        let login = item.login.ok_or_else(denied)?;
-        let result = match (slot, code) {
-            ("login.username", false) => text_value(&login.username)?,
-            ("login.password", false) => text_value(&login.password)?,
-            ("login.totp-code", true) => {
-                code_value(login.totp.as_deref().ok_or_else(denied)?, now_ms)?
+        let item = self.active(id).await?;
+        if !matches!(
+            item.r#type,
+            CipherType::Login | CipherType::Card | CipherType::Identity
+        ) {
+            return Err(denied());
+        }
+        let result = match (slot.split_once('.'), code) {
+            (Some(("login", name)), code) => {
+                let login = item.login.as_ref().ok_or_else(denied)?;
+                match (name, code) {
+                    ("username", false) => text_value(&login.username)?,
+                    ("password", false) => text_value(&login.password)?,
+                    ("totp-code", true) => {
+                        code_value(login.totp.as_deref().ok_or_else(denied)?, now_ms)?
+                    }
+                    _ => return Err(denied()),
+                }
+            }
+            (Some(("card" | "identity", _)), false) => {
+                text_value(own_value(&item, slot).ok_or_else(denied)?)?
             }
             _ => {
                 let index = slot

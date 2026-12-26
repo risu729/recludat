@@ -37,6 +37,10 @@ export async function publish(control, openSnapshot, connectionId, stamp, cipher
   return (await control.commit(connectionId, stamp, pending.digest, ciphertext)) === true;
 }
 
+// A login's own fields, a card's, an identity's phone number and custom fields.
+const slotName =
+  /^(?:login\.(?:username|password|totp-code)|card\.(?:cardholderName|brand|number|expMonth|expYear|code)|identity\.phone|custom\.(?:0|[1-9]\d{0,3}))$/u;
+
 export function parseRequest(raw, assertion) {
   const request = parse(raw, 8192);
   exact(request, ["v", "id", "connectionId", "userId", "stamp", "action"]);
@@ -54,9 +58,7 @@ export function parseRequest(raw, assertion) {
       check(
         typeof action.code === "boolean" &&
           typeof action.slot === "string" &&
-          /^(?:login\.(?:username|password|totp-code)|custom\.(?:0|[1-9]\d{0,3}))$/u.test(
-            action.slot,
-          ),
+          slotName.test(action.slot),
       );
     } else {
       exact(action, ["op", "item", "credential"]);

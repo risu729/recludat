@@ -10,7 +10,7 @@ import { readTool } from "../workers/mcp/read.mjs";
 import { slots } from "../workers/values.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
 import { folder, open } from "./changes.mjs";
-import { compare } from "./setup.mjs";
+import { compare, sdkOf } from "./setup.mjs";
 
 const groups = { 5: "sshKey", 6: "bankAccount", 7: "driversLicense", 8: "passport" };
 const shared = new Set(["name", "notes", "custom"]);
@@ -50,24 +50,6 @@ function ed25519() {
     publicKey: "ssh-ed25519 " + wire.toString("base64"),
     fingerprint: "SHA256:" + digest,
   };
-}
-
-async function sdkOf(t, prepared, enrollment) {
-  const settings = new nodeSdk.ManagedSettingsClient();
-  const client = new nodeSdk.PasswordManagerClient(
-    { get_access_token: async () => undefined },
-    undefined,
-    settings,
-  );
-  t.after(() => client.free());
-  await client.crypto().initialize_user_crypto({
-    userId: enrollment.metadata.userId,
-    email: enrollment.email,
-    kdfParams: prepared.kdf,
-    accountCryptographicState: prepared.accountCryptographicState,
-    method: { decryptedKey: { decrypted_user_key: enrollment.userKey } },
-  });
-  return client.vault().ciphers();
 }
 
 // The provider and the SDK name the fingerprint differently.
