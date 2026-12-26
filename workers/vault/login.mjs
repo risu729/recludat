@@ -87,12 +87,7 @@ async function custom(provider, item, name) {
   if (item.fields.some((field, other) => other !== index && field.name === name))
     stop("unsupported");
   if (!Object.values(fieldType).includes(type) || code) stop("unsupported");
-  try {
-    return (await readField(provider, item.id, "custom." + index, false, 0)).value || undefined;
-  } catch {
-    // The checks above leave only a field without a value.
-    return undefined;
-  }
+  return (await readField(provider, item.id, "custom." + index, false, 0)).value || undefined;
 }
 
 // Every Worker that a mark names, with what it may get, or undefined if the

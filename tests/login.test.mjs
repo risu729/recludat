@@ -59,7 +59,8 @@ function provider(items, uriContext = { equivalentDomains: [], defaultMatch: 0 }
           });
         }
         const [group, name] = slot.split(".");
-        const value = group === "login" ? saved[name] : saved.fields[name].value;
+        // A custom field without a value reads as an empty one.
+        const value = group === "login" ? saved[name] : (saved.fields[name].value ?? "");
         if (typeof value !== "string") throw new Error("provider-refused");
         return JSON.stringify({ kind: "text", value });
       },
