@@ -16,9 +16,9 @@ import { openVerified } from "./operations.mjs";
 const fieldType = { text: 0, hidden: 1 };
 
 // The owner releases an item with a text field of this name, for example
-// "<Worker ID>+username+password+PIN". The Worker gets only what follows its
-// ID: one of the parts below, or the field with that name. A comma separates
-// several Workers.
+// "<Worker ID>+username+password+PIN+card=main". The Worker gets only what
+// follows its ID: one of the parts below, the field with that name, or the text
+// after "=" under that name. A comma separates several Workers.
 export const mark = "kogane";
 const parts = ["username", "password", "totp", "passkey"];
 const workerId = /^[0-9a-f]{32}$/u;
@@ -90,15 +90,23 @@ async function custom(provider, item, name) {
   return (await readField(provider, item.id, "custom." + index, false, 0)).value || undefined;
 }
 
-// Every Worker that a mark names, with what it may get, or undefined if the
-// mark is wrong.
+// Every Worker that a mark names, with the names of what it may get, or
+// undefined if the mark is wrong. A name has the text that the mark gives it,
+// or undefined.
 function parse(value) {
   const released = new Map();
   for (const entry of value.split(",")) {
-    const [id, ...names] = entry.split("+").map((part) => part.trim());
-    if (!workerId.test(id) || released.has(id) || names.length === 0) return undefined;
-    if (names.includes("") || names.includes(mark) || new Set(names).size !== names.length)
-      return undefined;
+    const [id, ...rest] = entry.split("+").map((part) => part.trim());
+    if (!workerId.test(id) || released.has(id) || rest.length === 0) return undefined;
+    const names = new Map();
+    for (const part of rest) {
+      const [name, ...text] = part.split("=");
+      const fixed = text.length > 0 ? text.join("=").trim() : undefined;
+      const key = name.trim();
+      if (!key || key === mark || names.has(key)) return undefined;
+      if (fixed === "" || (fixed && parts.includes(key))) return undefined;
+      names.set(key, fixed);
+    }
     released.set(id, names);
   }
   return released;
@@ -146,13 +154,14 @@ async function values(provider, { item, names }, now) {
   const text = async (slot) => (await readField(provider, item.id, slot, false, 0)).value;
   const login = {};
   for (const part of ["username", "password", "totp"])
-    if (names.includes(part) && !item[part]) stop("missing", { field: part });
+    if (names.has(part) && !item[part]) stop("missing", { field: part });
   for (const part of ["username", "password"])
-    if (names.includes(part)) login[part] = await text("login." + part);
-  if (names.includes("totp")) login.totp = await currentCode(provider, item, now);
+    if (names.has(part)) login[part] = await text("login." + part);
+  if (names.has("totp")) login.totp = await currentCode(provider, item, now);
   const fields = {};
-  for (const field of names.filter((name) => !parts.includes(name))) {
-    const value = await custom(provider, item, field);
+  for (const [field, fixed] of names) {
+    if (parts.includes(field)) continue;
+    const value = fixed ?? (await custom(provider, item, field));
     if (value === undefined) stop("missing", { field });
     // A name such as __proto__ must stay an ordinary key.
     Object.defineProperty(fields, field, { value, enumerable: true });
@@ -175,7 +184,9 @@ const answering = (work) => async (provider, request, worker, binding) => {
  * more than a passkey.
  */
 export const collect = answering(async (provider, _request, chosen) => {
-  const released = chosen.filter(({ names }) => names.some((name) => name !== "passkey"));
+  const released = chosen.filter(({ names }) =>
+    [...names.keys()].some((name) => name !== "passkey"),
+  );
   if (released.length === 0) stop("none");
   const now = Date.now();
   const logins = [];
@@ -185,7 +196,7 @@ export const collect = answering(async (provider, _request, chosen) => {
 
 /** The signature of the one released passkey that fits what the site asks for. */
 export const sign = answering(async (provider, { asked, scope }, chosen, binding) => {
-  const released = chosen.filter(({ names }) => names.includes("passkey"));
+  const released = chosen.filter(({ names }) => names.has("passkey"));
   if (released.length === 0) stop("none");
   const fitting = [];
   for (const { item } of released) {
