@@ -361,14 +361,15 @@ impl Snapshot {
                     .ok_or_else(denied)?;
                 match field.r#type {
                     FieldType::Text | FieldType::Hidden => {
-                        let value = field.value.as_deref().ok_or_else(denied)?;
+                        // A field that was saved without a value reads as an empty one.
+                        let value = field.value.as_deref().unwrap_or_default();
                         if seed(check, value)? != code {
                             return Err(denied());
                         }
                         if code {
                             code_value(value.trim(), now_ms)?
                         } else {
-                            text_value(&field.value)?
+                            json!({"kind":"text", "value":value})
                         }
                     }
                     FieldType::Boolean if !code => {

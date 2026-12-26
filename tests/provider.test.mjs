@@ -144,6 +144,25 @@ test("Reject an inconsistent encrypted snapshot and an invalid enrollment", () =
       await assert.rejects(remote.opened.field(id, field, false, now, isTotpSeed));
     }
   }));
+test("A custom field saved without a value reads as an empty one", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const changed = JSON.parse(JSON.stringify(prepared));
+    const [cipher] = changed.ciphers;
+    for (const field of cipher.fields) field.value = null;
+    const remote = await restore(changed, enrollment);
+    try {
+      const read = (index, code) =>
+        remote.opened.field(cipher.id, "custom." + index, code, now, isTotpSeed);
+      const named = [...cipher.fields.entries()].filter(([, { type }]) => type === 0 || type === 1);
+      assert.ok(named.length > 0);
+      for (const [index] of named) {
+        assert.deepEqual(JSON.parse(await read(index, false)), { kind: "text", value: "" });
+        await assert.rejects(read(index, true));
+      }
+    } finally {
+      remote.close();
+    }
+  }));
 test("A custom field holding a seed releases only a code", () =>
   compare("custom-code", async ({ remote }) => {
     const id = remote.items[0].id;
