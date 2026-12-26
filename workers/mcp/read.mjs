@@ -10,26 +10,61 @@ const version = v.pipe(
   v.string(),
   v.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
 );
+// What an agent reads about one argument.
+const about = (schema, text) => v.pipe(schema, v.description(text));
 const inputPage = {
-  offset: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9999))),
-  snapshot: v.optional(snapshot),
+  offset: v.optional(
+    about(
+      v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9999)),
+      "nextOffset of the previous page. Repeat all other arguments of that call.",
+    ),
+  ),
+  snapshot: v.optional(about(snapshot, "With offset, the snapshot of the previous page.")),
 };
+const before = v.optional(
+  about(version, "nextBefore of the previous reply, to get older entries. Omit for the newest."),
+);
+const filterGuide = {
+  query:
+    'Text to find, as one substring of one value, or a list of up to ten texts to find any of, such as ["京都", "Kyoto"]. Omit it to browse. Spelling differences do not matter: width, case, hiragana or katakana, spaces, hyphens, older kanji, and 1丁目2番3号 or 1-2-3. Only in a number of fewer than seven digits do hyphens matter.',
+  queryMode:
+    "literal, the default, finds the whole query in one value. With allTerms, every term between spaces must occur in the same item, possibly in different values.",
+  fields:
+    "Conditions on custom fields. All must hold, and the reply has the matching fields of each item. name is the field's whole name, apart from spelling differences, or a list of names of which one must fit. match is present by default, missing for items without such a field, or any for all items, with the field where they have it. value, only with present, is text to find in the field's value, or true or false. A hidden field is found by its name, and its value never matches.",
+  favorite: "true for favorites only, false for all others.",
+  folderId: "The ID of a folder from list_folders, or null for items without a folder.",
+  state: "active, the default, leaves out archived items and the trash.",
+  kind: "Only items of this kind.",
+  limit: "Items per page, 100 by default.",
+};
+const filter = Object.fromEntries(
+  Object.entries(filterEntries).map(([name, schema]) => [name, about(schema, filterGuide[name])]),
+);
 export const inputs = {
-  search_items: v.pipe(v.strictObject({ ...filterEntries, ...inputPage }), hasTerms),
+  search_items: v.pipe(v.strictObject({ ...filter, ...inputPage }), hasTerms),
   get_item: v.strictObject({
-    id: uuid,
-    snapshot: v.optional(snapshot),
-    totp: v.optional(v.boolean()),
+    id: about(uuid, "The item's ID from search_items."),
+    snapshot: v.optional(
+      about(snapshot, "The snapshot from search_items, to fail if the vault has changed since."),
+    ),
+    totp: v.optional(
+      about(
+        v.boolean(),
+        "true also returns the current one-time code. Only if the user explicitly asks for that code.",
+      ),
+    ),
   }),
   list_folders: v.strictObject(inputPage),
   list_item_history: v.strictObject({
-    id: uuid,
-    before: v.optional(version),
-    snapshot: v.optional(snapshot),
+    id: about(uuid, "The ID of an item, or of a folder to list its earlier names."),
+    before,
+    snapshot: v.optional(
+      about(snapshot, "The snapshot of an earlier read, to fail if the vault has changed since."),
+    ),
   }),
   list_changes: v.strictObject({
-    id: v.optional(uuid),
-    before: v.optional(version),
+    id: v.optional(about(uuid, "The ID of one item or folder. Omit for all changes.")),
+    before,
   }),
 };
 

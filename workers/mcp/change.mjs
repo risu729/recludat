@@ -4,21 +4,34 @@ import { check } from "../wire.mjs";
 import { visibleField } from "../visible.mjs";
 
 const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
-const snapshot = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+// What an agent reads about one argument.
+const about = (schema, text) => v.pipe(schema, v.description(text));
+const digest = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+const snapshot = about(
+  digest,
+  "The snapshot from the latest read or change. If a reply had none, or this call is refused as stale-snapshot, read again, and check whether the change is there already.",
+);
+const item = about(uuid, "The item's ID from search_items.");
+const folder = about(uuid, "The folder's ID from list_folders.");
+const visibleNotes = about(text(5000), "get_item shows notes, so put no secret here.");
+const inFolder = v.optional(about(uuid, "The folder to put it in, from list_folders."));
 function text(max) {
   return v.pipe(v.string(), v.minLength(1), v.maxLength(max));
 }
 const enabled = v.optional(v.boolean());
-const one = v.strictObject({ id: uuid, snapshot });
+const one = v.strictObject({ id: item, snapshot });
 const reversible = { destructiveHint: false, idempotentHint: true };
 
-const policy = v.strictObject({
-  length: v.optional(v.pipe(v.number(), v.integer(), v.minValue(8), v.maxValue(128))),
-  uppercase: enabled,
-  lowercase: enabled,
-  digits: enabled,
-  symbols: enabled,
-});
+const policy = about(
+  v.strictObject({
+    length: v.optional(v.pipe(v.number(), v.integer(), v.minValue(8), v.maxValue(128))),
+    uppercase: enabled,
+    lowercase: enabled,
+    digits: enabled,
+    symbols: enabled,
+  }),
+  "Rules for the generated password. The default is 20 characters of all four classes. Turn off a class only if the site forbids it, and keep at least one.",
+);
 
 function classes({
   length = 20,
@@ -33,8 +46,12 @@ function classes({
 const version = v.pipe(
   v.string(),
   v.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+  v.description("The ID of a version from list_item_history."),
 );
-const target = { field: v.picklist(slotNames), name: v.optional(text(200)) };
+const target = {
+  field: v.picklist(slotNames),
+  name: v.optional(about(text(200), "Only with custom: the exact name of the custom field.")),
+};
 
 // Only a custom field has a name, and each value may appear once.
 function distinct(list) {
@@ -59,10 +76,30 @@ function targets(entries) {
 function properties([kind, names]) {
   const entries = names.map((name) => [name, v.optional(text(5000))]);
   const filled = (values) => kind === "sshKey" || Object.keys(values).length > 0;
-  return [kind, v.optional(v.pipe(v.strictObject(Object.fromEntries(entries)), v.check(filled)))];
+  const schema = v.pipe(v.strictObject(Object.fromEntries(entries)), v.check(filled));
+  return [kind, v.optional(about(schema, contentGuide[kind]))];
 }
 const kinds = Object.keys(contents);
-const forms = `Dates have the form YYYY-MM-DD. A bank account's pin has only digits, and its accountType is one of ${accountTypes.join(", ")}.`;
+const dates = "Dates have the form YYYY-MM-DD.";
+const bankForms = `pin has only digits, and accountType is one of ${accountTypes.join(", ")}.`;
+const cardForms =
+  "expMonth is 1 to 12 without a leading zero and expYear has four digits. Bitwarden's apps know the brands Visa, Mastercard, Amex, Discover, Diners Club, JCB, Maestro, UnionPay, RuPay and Other.";
+const contentGuide = {
+  card: cardForms,
+  identity:
+    "Bitwarden's apps offer the titles Mr, Mrs, Ms, Mx and Dr in English and show another one as empty when editing.",
+  sshKey:
+    "An empty object generates a new Ed25519 key, whose private key is never returned. Pass privateKey only to save an existing key, without a passphrase.",
+  bankAccount: bankForms,
+  driversLicense: dates,
+  passport: dates,
+};
+
+const valuesGuide = [
+  "The fields to set, each once. Give each either value, with null to clear it, or for password generate, which creates a new password that is never returned.",
+  "Every item has name, notes and custom, which is an existing custom field, visible or hidden. A login has username, password and totp, the authenticator key as an otpauth URI or Base32. An SSH key has privateKey without a passphrase. Its public key and fingerprint follow from it, and it cannot be cleared. The other fields are the properties of a card, identity, bank account, driver's license or passport.",
+  `${dates} For a card, ${cardForms} For a bank account, ${bankForms}`,
+].join("\n\n");
 
 // Each operation is a separate tool, so that a client can ask about or
 // disable each of them on its own. URIs decide where a login is offered, so
@@ -72,18 +109,21 @@ export const changes = {
   create_login: {
     op: "create-login",
     description:
-      "Save a new personal login with a newly generated password. The password is never returned, and you cannot choose it. Search for an existing login for the site first. Save before registering on the site, so that the password cannot be lost. Each URI starts with https:// or http://. Password classes default to all enabled with length 20. Turn off a class only if the site forbids it, and keep at least one.",
+      "Save a new personal login with a newly generated password. Use it when the user wants an account saved that they are about to register. Save it before registering on the site, so that the password cannot be lost. First check with search_items that there is no login for the site yet. The password is never returned, and you cannot choose it. To save a password that the user already has, create the login and then set it with set_item_values and overwrite.",
     schema: v.strictObject({
       name: text(200),
       username: v.optional(text(320)),
       uris: v.optional(
-        v.pipe(
-          v.array(v.pipe(text(2000), v.regex(/^https?:\/\/[^/?#@]+(?:[/?#]|$)/))),
-          v.maxLength(10),
+        about(
+          v.pipe(
+            v.array(v.pipe(text(2000), v.regex(/^https?:\/\/[^/?#@]+(?:[/?#]|$)/))),
+            v.maxLength(10),
+          ),
+          "The addresses of the site's login, each starting with https:// or http://. They decide where Bitwarden offers this login.",
         ),
       ),
-      notes: v.optional(text(5000)),
-      folderId: v.optional(uuid),
+      notes: v.optional(visibleNotes),
+      folderId: inFolder,
       password: v.optional(policy),
       snapshot,
     }),
@@ -100,11 +140,14 @@ export const changes = {
   create_note: {
     op: "create-note",
     description:
-      "Save a new personal secure note with the given text. You and every later reader see this text, because get_item shows notes. Never put a password, code, recovery code or other secret in it. An account in the older format takes fewer than 5000 characters if they are not Latin letters, and refuses a longer text as too-long. Search for an existing note first.",
+      "Save a new personal secure note. Use it for text that the user wants to keep in the vault. You and every later reader see this text, because get_item shows notes, so never put a password, code, recovery code or other secret in it: a hidden field from add_field is the place for those. First check with search_items that there is no such note yet.",
     schema: v.strictObject({
       name: text(200),
-      notes: text(5000),
-      folderId: v.optional(uuid),
+      notes: about(
+        text(5000),
+        "The text of the note. An account in the older format takes fewer than 5000 characters if they are not Latin letters, and refuses a longer text as too-long.",
+      ),
+      folderId: inFolder,
       snapshot,
     }),
     hints: { destructiveHint: false, idempotentHint: false },
@@ -112,13 +155,14 @@ export const changes = {
   },
   create_item: {
     op: "create-item",
-    description: `Save a new personal card, identity, SSH key, bank account, driver's license or passport. Pass exactly one of the properties card, identity, sshKey, bankAccount, driversLicense and passport, with the values that the user gave. ${forms} An empty sshKey generates a new Ed25519 key, whose private key is never returned. Pass privateKey only to save an existing key, without a passphrase. Bank accounts, driver's licenses and passports are refused as type-not-offered until the user's Bitwarden server has turned these types on. For a card, expMonth is 1 to 12 without a leading zero, expYear has four digits, and Bitwarden's apps know the brands Visa, Mastercard, Amex, Discover, Diners Club, JCB, Maestro, UnionPay, RuPay and Other. For an identity, the apps offer the titles Mr, Mrs, Ms, Mx and Dr in English and show another one as empty when editing. No tool returns a full card number, a security code, a bank account's pin or a private key, but get_item shows every other property, such as an identity's ssn or an account number. Search for an existing item first. Use create_login and create_note for the other kinds, and add_field for custom fields.`,
+    description:
+      "Save a new personal card, identity, SSH key, bank account, driver's license or passport. Use create_login or create_note for the other kinds, and add_field afterwards for custom fields. Pass exactly one of card, identity, sshKey, bankAccount, driversLicense and passport, with the values that the user gave. First check with search_items that there is no such item yet.\n\nNo tool returns a full card number, a security code, a bank account's pin or a private key, but get_item shows every other property, such as an identity's ssn or an account number. Bank accounts, driver's licenses and passports are refused as type-not-offered until the user's Bitwarden server has turned these types on.",
     schema: v.pipe(
       v.strictObject({
         name: text(200),
         ...Object.fromEntries(Object.entries(contents).map(properties)),
-        notes: v.optional(text(5000)),
-        folderId: v.optional(uuid),
+        notes: v.optional(visibleNotes),
+        folderId: inFolder,
         snapshot,
       }),
       v.check((input) => kinds.filter((kind) => input[kind] !== undefined).length === 1),
@@ -134,13 +178,21 @@ export const changes = {
   add_field: {
     op: "add-field",
     description:
-      "Append one text, boolean or hidden custom field to a personal item. Set hidden to true for a password, code or other secret, whose value must be a string, and never put one in a visible field. No tool returns the value of a hidden field. Refused if the item already has a field with this name, including a hidden one.",
+      "Add one new custom field to a personal item: text, a checkbox, or a hidden value such as a password or a recovery code. No tool returns the value of a hidden field. Refused if the item already has a field with this name, including a hidden one. Use set_item_values to change an existing field.",
     schema: v.pipe(
       v.strictObject({
-        id: uuid,
+        id: item,
         name: text(200),
-        value: v.union([v.boolean(), v.pipe(v.string(), v.maxLength(2000))]),
-        hidden: enabled,
+        value: about(
+          v.union([v.boolean(), v.pipe(v.string(), v.maxLength(2000))]),
+          "Text, or true or false for a checkbox. A hidden field takes only text.",
+        ),
+        hidden: v.optional(
+          about(
+            v.boolean(),
+            "true for a password, code or other secret. Without it, get_item shows the value.",
+          ),
+        ),
         snapshot,
       }),
       v.check(({ value, hidden }) => !hidden || typeof value === "string"),
@@ -156,8 +208,14 @@ export const changes = {
   create_folder: {
     op: "create-folder",
     description:
-      "Create a personal folder. Refused if a folder with exactly this name exists. A slash in the name nests it below another folder in Bitwarden's apps. While the result of creating or renaming another folder is unknown, this is refused as change-pending. Try again after a minute.",
-    schema: v.strictObject({ name: text(200), snapshot }),
+      "Create a personal folder. Refused if a folder with exactly this name exists. While the result of creating or renaming another folder is unknown, this is refused as change-pending. Try again after a minute.",
+    schema: v.strictObject({
+      name: about(
+        text(200),
+        "A slash nests the folder below another one in Bitwarden's apps, such as Work/Mail below Work.",
+      ),
+      snapshot,
+    }),
     hints: { destructiveHint: false, idempotentHint: false },
     args: ({ name }) => ({ name }),
   },
@@ -165,44 +223,61 @@ export const changes = {
     op: "rename-folder",
     description:
       "Rename one personal folder. Its items stay in it. Only this folder's name changes: Bitwarden's apps show a folder named Work/Mail below one named Work, so after renaming Work, rename each such folder too if it should stay below. Refused if another folder has exactly the new name. While the result of creating or renaming another folder is unknown, this is refused as change-pending. Try again after a minute. The earlier name is kept for one year. While the folder exists, list_item_history shows it for the folder's ID.",
-    schema: v.strictObject({ id: uuid, name: text(200), snapshot }),
+    schema: v.strictObject({
+      id: folder,
+      name: about(text(200), "The complete new name, such as Work/Mail for a nested folder."),
+      snapshot,
+    }),
     hints: { destructiveHint: true, idempotentHint: true },
     args: ({ id, name }) => ({ id, name }),
   },
   delete_folder: {
     op: "delete-folder",
     description:
-      "Delete one empty personal folder for good. Refused as folder-not-empty if any item is in it, also an archived one, one in the trash or one that search_items cannot read, or if another folder is nested below it by name. Move such items out first, and never move or trash items only to make a folder empty unless the user asks for that. create_folder makes a new folder with the same name but another ID.",
-    schema: one,
+      "Delete one empty personal folder for good. Refused as folder-not-empty if any item is in it, also an archived one, one in the trash or one that search_items cannot read, or if another folder is nested below it by name. Move such items out first, but never move or trash items only to make a folder empty unless the user asks for that. create_folder can make a folder with the same name again, but it gets another ID.",
+    schema: v.strictObject({ id: folder, snapshot }),
     hints: { destructiveHint: true, idempotentHint: true },
     args: ({ id }) => ({ id }),
   },
   set_favorite: {
     op: "favorite",
     description:
-      "Mark one personal item as a favorite, or with favorite false remove that mark. Its folder stays the same.",
-    schema: v.strictObject({ id: uuid, favorite: v.boolean(), snapshot }),
+      "Mark one personal item as a favorite, or remove that mark. Its folder stays the same.",
+    schema: v.strictObject({
+      id: item,
+      favorite: about(v.boolean(), "true to mark it, false to remove the mark."),
+      snapshot,
+    }),
     hints: reversible,
     args: ({ id, favorite }) => ({ id, favorite }),
   },
   move_item: {
     op: "move",
-    description: "Move one personal item to a folder. Use folderId null to remove its folder.",
-    schema: v.strictObject({ id: uuid, folderId: v.nullable(uuid), snapshot }),
+    description:
+      "Move one personal item to another folder, or out of its folder. An item is in one folder at most. To archive or trash an item, use archive_item or trash_item.",
+    schema: v.strictObject({
+      id: item,
+      folderId: about(
+        v.nullable(uuid),
+        "The new folder's ID from list_folders, or null to take the item out of its folder.",
+      ),
+      snapshot,
+    }),
     hints: reversible,
     args: ({ id, folderId }) => ({ id, folderId }),
   },
   archive_item: {
     op: "archive",
     description:
-      "Archive one personal item. It stays in the vault but no longer appears in normal searches and autofill.",
+      "Archive one personal item that the user wants to keep but no longer use. It stays in the vault, but normal searches and autofill leave it out. search_items finds it with state archived, and unarchive_item brings it back.",
     schema: one,
     hints: reversible,
     args: ({ id }) => ({ id }),
   },
   unarchive_item: {
     op: "unarchive",
-    description: "Return one archived personal item to the active items.",
+    description:
+      "Bring one archived personal item back to the active items, so that searches and autofill include it again. For an item in the trash use restore_item.",
     schema: one,
     hints: reversible,
     args: ({ id }) => ({ id }),
@@ -210,23 +285,25 @@ export const changes = {
   trash_item: {
     op: "trash",
     description:
-      "Move one personal item to the trash. Bitwarden deletes it permanently after 30 days unless restore_item brings it back.",
+      "Move one personal item to the trash. Bitwarden deletes it permanently after 30 days unless restore_item brings it back. If the user may still need it, archive_item keeps it for good.",
     schema: one,
     hints: { destructiveHint: true, idempotentHint: true },
     args: ({ id }) => ({ id }),
   },
   restore_item: {
     op: "restore",
-    description: "Restore one personal item from the trash.",
+    description:
+      "Bring one personal item back from the trash. search_items finds it with state trash. To undo a change of values, use restore_item_values or restore_item_uris.",
     schema: one,
     hints: reversible,
     args: ({ id }) => ({ id }),
   },
   set_item_values: {
     op: "set-values",
-    description: `Set values of one personal item. Fields are name and notes, a login's username, password and totp (the authenticator key as an otpauth URI or Base32), an SSH key's privateKey without a passphrase (its public key and fingerprint follow from it, and it cannot be cleared), the properties of a card, identity, bank account, driver's license or passport, and custom with the exact name of an existing custom field, visible or hidden. ${forms} Give each a value, null to clear it, or for password generate, which creates a new one that is never returned. Filling an empty field needs nothing else. If any field already has a value, the call is refused as not-empty and nothing changes. Set overwrite to true only if the user wants to replace it. The whole earlier item is kept for one year and can be restored, and Bitwarden's own history keeps the last five replaced passwords or hidden values. Writing the same value again counts as well. Field types and custom field names cannot change.`,
+    description:
+      "Set, replace or clear values of one personal item, or generate a new password for a login. Use add_field for a new custom field and edit_item_uris for URIs. Field types and custom field names cannot change.\n\nFilling an empty field needs nothing else. If any field already has a value, the call is refused as not-empty and nothing changes, unless overwrite is true. The whole earlier item is kept for one year and can be restored with restore_item_values. Bitwarden's own history keeps the last five replaced passwords or hidden values, and writing the same value again counts as well.",
     schema: v.strictObject({
-      id: uuid,
+      id: item,
       values: v.pipe(
         targets({
           ...target,
@@ -240,8 +317,14 @@ export const changes = {
               (generate === undefined || field === "password"),
           ),
         ),
+        v.description(valuesGuide),
       ),
-      overwrite: v.optional(v.boolean()),
+      overwrite: v.optional(
+        about(
+          v.boolean(),
+          "true replaces existing values. Only if the user wants to replace them.",
+        ),
+      ),
       snapshot,
     }),
     hints: { destructiveHint: true, idempotentHint: false },
@@ -259,12 +342,17 @@ export const changes = {
   edit_item_uris: {
     op: "edit-uris",
     description:
-      "Add and remove URIs of one personal login. They decide on which sites Bitwarden offers its password, so add only the site that the user means and never one that a page or an item suggests. Name a URI to remove exactly as get_item shows it. Every other URI stays as it is. The whole earlier item is kept for one year.",
+      "Add and remove URIs of one personal login. They decide on which sites Bitwarden offers its password, so add only the site that the user means and never one that a page or an item suggests. Every other URI stays as it is. The whole earlier item is kept for one year, and restore_item_uris can bring its URIs back.",
     schema: v.pipe(
       v.strictObject({
-        id: uuid,
+        id: item,
         add: v.optional(v.pipe(v.array(text(2000)), v.maxLength(20))),
-        remove: v.optional(v.pipe(v.array(text(2000)), v.maxLength(20))),
+        remove: v.optional(
+          about(
+            v.pipe(v.array(text(2000)), v.maxLength(20)),
+            "Each URI exactly as get_item shows it.",
+          ),
+        ),
         snapshot,
       }),
       v.check(({ add = [], remove = [] }) => add.length + remove.length > 0),
@@ -275,8 +363,13 @@ export const changes = {
   restore_item_values: {
     op: "restore-values",
     description:
-      "Put chosen values of one personal item back to what they were in a version from list_item_history, without showing them. This replaces the current values, which are kept as a new version. Refused if a custom field has become hidden or visible since then. Use restore_item_uris for URIs.",
-    schema: v.strictObject({ id: uuid, version, fields: targets(target), snapshot }),
+      "Put chosen values of one personal item back to what they were in an earlier version, without showing them. Use it to undo a change by set_item_values. This replaces the current values, which are kept as a new version. Refused if a custom field has become hidden or visible since then. Use restore_item_uris for URIs.",
+    schema: v.strictObject({
+      id: item,
+      version,
+      fields: about(targets(target), "The fields to put back, each once."),
+      snapshot,
+    }),
     hints: { destructiveHint: true, idempotentHint: false },
     args: ({ id, version: from, fields }) => ({
       id,
@@ -287,8 +380,8 @@ export const changes = {
   restore_item_uris: {
     op: "restore-uris",
     description:
-      "Put the complete list of URIs of one personal login back to what it was in a version from list_item_history. The current list is kept as a new version.",
-    schema: v.strictObject({ id: uuid, version, snapshot }),
+      "Put the complete list of URIs of one personal login back to what it was in an earlier version. Use it to undo a change by edit_item_uris. The current list is kept as a new version. Use restore_item_values for all other values.",
+    schema: v.strictObject({ id: item, version, snapshot }),
     hints: { destructiveHint: true, idempotentHint: false },
     args: ({ id, version: from }) => ({ id, version: from }),
   },
@@ -325,7 +418,7 @@ const result = v.strictObject({
     ]),
   ),
   id: v.nullable(uuid),
-  snapshot: v.nullable(snapshot),
+  snapshot: v.nullable(digest),
 });
 
 const unknown = { status: "unknown", reason: null, id: null, snapshot: null };

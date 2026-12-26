@@ -550,6 +550,9 @@ test("An MCP client can list and call the packaged tools through authenticated W
       const { tools } = await client.listTools();
       assert.deepEqual(tools.map((t) => t.name).sort(), [...changeTools, ...readTools].sort());
       checkAnnotations(tools);
+      // Claude Code cuts a longer one.
+      for (const { name, description } of tools)
+        assert.ok(description && description.length <= 4096, name);
       const properties = tools.find((tool) => tool.name === "search_items").inputSchema.properties;
       assert.equal(properties.favorite.type, "boolean");
       assert.deepEqual(properties.queryMode.enum, ["literal", "allTerms"]);
