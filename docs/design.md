@@ -274,6 +274,15 @@ behavior and cannot be used as evidence of a fresh human approval.
 Return current codes and full assertions. Seeds, private keys and arbitrary
 signing operations stay outside the consumer interface.
 
+Managed Pateat may also ask for a `conditional` request, as of a passkey
+autofill, and for the RP ID of another site that lists the page as a
+[related origin](https://w3c.github.io/webauthn/#sctn-related-origins). Pateat
+decides which login answers a conditional request. It reads the other site's
+list and names the RP ID in `relatedRpId`. Vault refuses such an RP ID without
+that name. It does not read the list itself. Vault already relies on Pateat for
+the page's origin, so a false name gives nothing that a false origin would not.
+Kogane's Workers get neither kind.
+
 ## Logins for Kogane
 
 Kogane collects the owner's own account data with one Worker for each service.

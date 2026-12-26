@@ -84,6 +84,9 @@ for (const name of ["uri-passkey", "passkey"]) {
         { request: { ...request, hash: "untrusted" } },
         { policy: { presence: "activation", verification: "always" } },
         { policy: { presence: "always", verification: "never" } },
+        // Only the managed exchange may sign these two.
+        { request: { ...request, mediation: "conditional" } },
+        { origin: "https://unrelated.test", relatedRpId: rp },
       ])
         await assert.rejects(sign(patch));
       context.frameId = 1;

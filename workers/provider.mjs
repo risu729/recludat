@@ -208,7 +208,9 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
 
 // The authenticated Pateat adapter has already selected an item. Validate the
 // WebAuthn request again here, on the same revision that contains its key.
-export async function signSelection(provider, binding, id, input) {
+// Only managed Pateat may also answer a conditional request or one of a related
+// origin. It chose the passkey for its login and read the relying party's list.
+export async function signSelection(provider, binding, id, input, managed = false) {
   const { origin, request, userActivation, policy = INITIAL_PASSKEY_POLICY, credentialId } = input;
   if (
     new URL(origin).origin !== origin ||
@@ -217,7 +219,10 @@ export async function signSelection(provider, binding, id, input) {
     !["always", "never"].includes(policy.verification)
   )
     throw new Error("denied");
-  const admission = admitGetRequest({ origin, request, userActivation, policy });
+  const asked = { origin, request, userActivation, policy };
+  const admission = admitGetRequest(
+    managed ? { ...asked, conditional: true, relatedRpId: input.relatedRpId } : asked,
+  );
   if (admission.kind !== "claim") throw new Error("denied");
   const item = provider.items.find((row) => row.id === id && row.type === 1 && !row.inactive);
   const list = requireValue(

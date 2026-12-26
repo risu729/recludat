@@ -166,7 +166,7 @@ export function describeInvalidRequest(request: unknown): InvalidRequestReport |
  * Only `request` comes from the page. The trusted caller supplies the origin, activation,
  * policy and optional gates. Set `conditional` only when the caller can enforce a choice.
  * Set `relatedRpId` only after independently verifying the RP's related-origin list.
- * Vault omits both optional gates and refuses to sign any delegated request.
+ * Vault sets both for managed Pateat only, and refuses to sign any delegated request.
  */
 export function admitGetRequest(input: {
   readonly origin: string;
