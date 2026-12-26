@@ -441,14 +441,37 @@ test("A release applies the log settings of the build and reads them back", asyn
   const answer = (observability) =>
     Response.json({ success: true, errors: [], result: { logpush: false, observability } });
   const config = { enabled: true, redactQueryString: true, traces: { enabled: false } };
-  const logs = { enabled: true, invocation_logs: true };
-  const applied = { enabled: true, redact_query_string: true, logs, traces: { enabled: false } };
+  const logs = { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true };
+  const applied = {
+    enabled: true,
+    head_sampling_rate: 1,
+    redact_query_string: true,
+    logs,
+    traces: { enabled: false },
+  };
   assert.deepEqual(await run(config, answer(applied), answer(applied)), [
     ["PATCH", { observability: applied }],
     ["GET", undefined],
   ]);
+  // Vault and Sync do not name the query, and the API adds its own values.
+  const plain = { ...applied, redact_query_string: false };
+  const more = {
+    ...plain,
+    logs: { ...logs, destinations: [] },
+    traces: { enabled: false, persist: true },
+  };
+  const [[, body]] = await run(
+    { enabled: true, traces: { enabled: false } },
+    answer(),
+    answer(more),
+  );
+  assert.deepEqual(body, { observability: plain });
   for (const found of [
     null,
+    { ...applied, head_sampling_rate: 0 },
+    { ...applied, logs: { ...logs, persist: false } },
+    { ...applied, logs: { ...logs, invocation_logs: false } },
+    { ...applied, logs: { ...logs, destinations: ["elsewhere"] } },
     { ...applied, enabled: false },
     { ...applied, logs: { enabled: false } },
     { ...applied, traces: { enabled: true } },

@@ -204,22 +204,25 @@ export async function applyLogs(account, token, worker, config, request = fetch)
     throw new Error("Unexpected log settings for " + worker);
   const call = (body) =>
     metadata(account, token, worker, "/script-settings", "scripts", request, body, "PATCH");
-  await call({
-    observability: {
-      enabled,
-      redact_query_string: redactQueryString,
-      logs: { enabled: true, invocation_logs: true },
-      traces: { enabled: false },
-    },
-  });
+  // Every value is explicit, so that a change made elsewhere does not survive.
+  const wanted = {
+    enabled,
+    head_sampling_rate: 1,
+    redact_query_string: redactQueryString,
+    logs: { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true },
+    traces: { enabled: false },
+  };
+  await call({ observability: wanted });
   const { observability: found } = await call();
-  if (
-    found?.enabled !== true ||
-    found.logs?.enabled !== true ||
-    found.traces?.enabled !== false ||
-    (found.redact_query_string ?? false) !== redactQueryString
-  )
+  // A destination would send the logs out of the owner's account.
+  if (!holds(found, wanted) || found.logs.destinations?.length > 0)
     throw new Error("Unapplied log settings for " + worker);
+}
+// The API can leave out what is off, and it adds settings of its own.
+function holds(found, wanted) {
+  return Object.entries(wanted).every(([key, value]) =>
+    typeof value === "object" ? holds(found?.[key], value) : (found?.[key] ?? false) === value,
+  );
 }
 
 export function empty(current) {
