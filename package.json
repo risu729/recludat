@@ -28,7 +28,7 @@
     "valibot": "1.6.0",
     "vite": "8.4.6",
     "vitest": "5.1.2",
-    "workerd": "1.20261217.1",
+    "workerd": "1.20261223.1",
     "xstate": "5.33.5"
   },
   "packageManager": "bun@1.5.0"
