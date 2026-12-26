@@ -249,9 +249,8 @@ nothing. A new enrollment needs a new launch.
   number of an identity and the custom fields of both. Pateat fills nothing
   else of an identity, so Vault refuses its other fields, such as the name,
   address or social security number. Secure notes release nothing. The catalog
-  does not say yet which of a card's or an identity's own fields hold a value.
-  The client already accepts that list as `filled`, but every Pateat in use
-  refuses an unknown property, so Vault adds it only once they accept it.
+  names which of these own fields of a card or an identity hold a value, as
+  `filled`, but never a value itself.
 - Pateat compares the usernames of up to 32 candidates for a page. The owner
   asked on 2026-12-23 to make this faster while keeping every check. A group of
   username requests shares two provider reads, one before and one after. Both

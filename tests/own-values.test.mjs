@@ -104,7 +104,22 @@ for (const name of ["v1", "v2"]) {
           [4, true],
         ],
       );
-      // The catalog names no value.
+      const cardSlots = Object.keys(card).map((key) => "card." + key);
+      const noCode = cardSlots.filter((slot) => slot !== "card.code");
+      // The catalog names the own fields with a value, but no value. A note
+      // and a login have no such list.
+      assert.deepEqual(
+        catalog.items.map(({ filled }) => filled?.toSorted()),
+        [
+          cardSlots.toSorted(),
+          ["identity.phone"],
+          undefined,
+          noCode.toSorted(),
+          cardSlots.toSorted(),
+          ["identity.phone"],
+          ...fixture.prepared.ciphers.map(() => undefined),
+        ],
+      );
       const listed = JSON.stringify(catalog);
       for (const value of [card.number, card.cardholderName, identity.phone, birthday.value])
         assert.equal(listed.includes(value), false);
@@ -148,13 +163,14 @@ for (const name of ["v1", "v2"]) {
 
 test("An item whose content is not of its own type releases nothing", (t) =>
   compare("v1", async (fixture) => {
-    const { read } = await account("v1", fixture, t, (ciphers) => {
+    const { catalog, read } = await account("v1", fixture, t, (ciphers) => {
       const [first, second, note] = ciphers;
       first.type = 4;
       second.type = 3;
       note.type = 3;
       ciphers.at(-1).type = 3;
     });
+    for (const index of [0, 1, 2, -1]) assert.deepEqual(catalog.items.at(index).filled, []);
     for (const [index, slot] of [
       [0, "card.number"],
       [0, "identity.phone"],

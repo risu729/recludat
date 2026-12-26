@@ -40,7 +40,7 @@ async function prepare({ store, source, openSnapshot }, session, previous, catal
   // A comparison value, never a grant. The registered digest covers the
   // complete canonical input, including URI rules and records on later pages.
   const content = await fingerprint(
-    JSON.stringify(["catalog-v1", connectionId, account.userId, stamp, sourceId, record.digest]),
+    JSON.stringify(["catalog-v2", connectionId, account.userId, stamp, sourceId, record.digest]),
   );
   const unchanged = held?.snapshotId === stamp.snapshotId;
   if (unchanged) check(held.content === content);
