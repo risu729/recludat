@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fixture } from "./runtime.mjs";
 import { network } from "./signer.mjs";
 
@@ -30,7 +30,6 @@ const shape = {
   status: /^(?:\d{3}|[a-z-]{1,30})$/u,
   reason: code,
   answer: code,
-  error: /^[a-zA-Z][a-zA-Z0-9 :_-]{1,80}$/u,
   worker: /^[0-9a-f]{32}$/u,
   audience: /^recludat-(?:sync|vault)\/[a-z0-9-]{1,30}$/u,
   sent: /^(?:true|false)$/u,
@@ -38,6 +37,24 @@ const shape = {
   ms: /^\d{1,6}$/u,
 };
 const documented = readFileSync("docs/logs.md", "utf8");
+const modules = ["workers", "workers/mcp", "workers/sync", "workers/vault", "enrollment"]
+  .flatMap((directory) => readdirSync(directory).map((name) => directory + "/" + name))
+  .filter((path) => path.endsWith(".mjs"))
+  .concat("packages/provider/src/errors.ts")
+  .map((path) => readFileSync(path, "utf8"))
+  .join("\n");
+const fixed = (text) => modules.includes(JSON.stringify(text));
+
+// An error is a text from the source, the name of an error or a status.
+function isReason(error) {
+  return error.split(": ").every((part) => {
+    if (fixed(part) || /^status \d{3}$/u.test(part)) return true;
+    const [name, ...marks] = part.split(" ");
+    if (/^(?:[A-Z][A-Za-z]{0,30}Error|Error|ERR_[A-Z_]+)$/u.test(name))
+      return marks.every((mark) => ["remote", "retryable", "overloaded"].includes(mark));
+    return fixed(name) && marks.every((mark) => /^\d{3}$/u.test(mark) || fixed(mark));
+  });
+}
 
 // These name a choice of Recludat and not a value.
 const choices = "kind type state status reason operation field changedBy client".split(" ");
@@ -75,7 +92,9 @@ export function assertClean(events, secrets) {
   for (const message of lines) {
     assert.equal(message.length, 1);
     const [line] = message;
-    for (const [name, value] of Object.entries(line))
+    const { error, ...fields } = line;
+    if (error !== undefined) assert.ok(isReason(error), "Not a known reason: " + error);
+    for (const [name, value] of Object.entries(fields))
       assert.match(String(value), shape[name] ?? /^$/u, name);
     assert.ok(documented.includes("`" + line.message + "`"), "Not in docs: " + line.message);
   }
@@ -86,6 +105,6 @@ export function assertClean(events, secrets) {
 export async function settled(events) {
   for (let count = -1; count !== events.length;) {
     count = events.length;
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }

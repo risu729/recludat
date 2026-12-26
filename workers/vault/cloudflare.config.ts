@@ -23,8 +23,9 @@ export default defineConfig({
     compatibilityDate: "2026-12-17",
     workersDev: false,
     previewUrls: false,
-    // docs/logs.md says what the logs hold.
-    observability: { enabled: true },
+    // docs/logs.md says what the logs hold and why there are no traces. A later
+    // compatibility date may turn them on together with the logs.
+    observability: { enabled: true, traces: { enabled: false } },
     exports: {
       SyncIngress: exports.worker(),
       Pateat: exports.worker(),

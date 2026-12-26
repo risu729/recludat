@@ -15,8 +15,9 @@ export default defineConfig({
     compatibilityFlags: ["global_fetch_strictly_public"],
     workersDev: false,
     previewUrls: false,
-    // docs/logs.md says what the logs hold.
-    observability: { enabled: true },
+    // docs/logs.md says what the logs hold and why there are no traces. A later
+    // compatibility date may turn them on together with the logs.
+    observability: { enabled: true, traces: { enabled: false } },
     exports: {
       Refresh: exports.worker(),
       Enrollment: exports.worker(),

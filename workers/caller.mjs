@@ -56,7 +56,7 @@ export async function calledBy(token, { account, workers, audience }) {
     return worker ?? refuse(unavailable("not a listed Worker"));
   } catch (error) {
     if (error instanceof Unavailable) {
-      log("signing keys not read", { audience });
+      log("signing keys not read", { audience, error });
       throw error;
     }
     return refuse(error);

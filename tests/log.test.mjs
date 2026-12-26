@@ -32,6 +32,7 @@ test("A line names the kind of a foreign error and never its message", async (t)
     [() => Promise.reject("provider-refused"), "provider-refused"],
     [() => Promise.reject(Object.assign(new Error(secret), { remote: true })), "Error remote"],
     [() => Promise.reject(Object.assign(new Error(secret), { code: secret })), "Error"],
+    [() => Promise.reject(Object.assign(new Error(secret), { name: secret })), "Error"],
     [() => dataOf({ ok: false, error: { code: "x", status: 4, item: secret } }), "x 4"],
     [() => dataOf(null), "no result"],
   ];

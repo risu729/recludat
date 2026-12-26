@@ -19,9 +19,9 @@ have the address, the headers and the names of the called methods, but no body
 and no arguments. The Access token and the owner's email are hidden there.
 
 The [test with the built Workers](../../tests/owner-connection.test.mjs) sends
-all that they log to a local tail Worker and compares it with
-every argument and answer of the tools, the credentials and the released logins.
-It found none of them. With the ID of an item written to a line on purpose, it
+all that they log to a local tail Worker and compares it with the texts that a
+tool or another Worker got or returned, the credentials and the keys. It found
+none of them. With the ID of an item written to a line on purpose, it
 failed. Hidden headers were not part of it, because the local runtime has its
 own rule for them.
 

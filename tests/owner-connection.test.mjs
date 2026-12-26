@@ -269,6 +269,8 @@ function forward(request, ops) {
 function cloud(base, { records, forwarding, vaultwarden, claims }) {
   const ops = [];
   const events = [];
+  // What the provider and the stores are given.
+  const secrets = [];
   const raw = rawFixture(records ? "uri-totp" : "v2");
   let device;
   let changed = false;
@@ -291,6 +293,7 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
       if (req.url === identity + "/connect/token") {
         ops.push("password");
         const form = new URLSearchParams(body);
+        secrets.push(form.get("password"));
         assert.ok(form.get("grant_type") === "password" && form.get("client_id") === "web");
         // Each attempt is a new device and needs its own code.
         if (!form.has("twoFactorToken")) {
@@ -339,6 +342,8 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
     }
   };
   const runtime = (handler) => ({ outboundService: { type: "fetcher", handler } });
+  const keys = [protectedKey().value, protectedKey().value];
+  secrets.push(...keys, raw.token.refresh_token);
   const recludat = [
     output(
       "mcp",
@@ -359,13 +364,13 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
     ),
     output(
       "vault",
-      { PROTECTION_KEY: protectedKey(), ...callers.vault },
+      { PROTECTION_KEY: text(keys[0]), ...callers.vault },
       "recludat-vault",
       network(),
     ),
     output(
       "sync",
-      { PROTECTION_KEY: protectedKey(), ...callers.sync },
+      { PROTECTION_KEY: text(keys[1]), ...callers.sync },
       "recludat-sync",
       runtime(provider),
     ),
@@ -430,6 +435,7 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
   return {
     mf,
     logs: logs.events,
+    secrets,
     events,
     ops,
     client,
@@ -475,7 +481,7 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
   listener.listen(0, "127.0.0.1");
   await once(listener, "listening");
   const base = origin + ":" + listener.address().port;
-  const { mf, logs, events, ops, client, connect, change } = cloud(base, upstream);
+  const { mf, logs, secrets, events, ops, client, connect, change } = cloud(base, upstream);
   const email = vaultwarden ? serverEmail : v1Email;
   const history = [];
   let saved;
@@ -490,8 +496,9 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
   const told = [];
   const callTool = client.callTool.bind(client);
   client.callTool = async (request) => {
+    told.push(request.arguments);
     const answer = await callTool(request);
-    if (!answer.isError) told.push(request.arguments, answer.content[0].text);
+    if (!answer.isError) told.push(answer.content[0].text);
     return answer;
   };
   const search = (args = {}) => client.callTool({ name: "search_items", arguments: args });
@@ -735,10 +742,18 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     assert.deepEqual(await kept("saved"), { versions: 0, changes: 0 });
     assert.deepEqual(events, []);
     await settled(logs);
-    const lines = assertClean(logs, [email, v1Password, "123456", jwt, tools, ...textsOf(told)]);
+    const lines = assertClean(logs, [
+      email,
+      v1Password,
+      "123456",
+      jwt,
+      tools,
+      ...secrets,
+      ...textsOf(told),
+    ]);
     // Each Worker wrote its own lines.
-    for (const message of ["owner request", "enrollment", "provider read"])
-      assert.ok(lines.some((line) => line.message === message && !line.error));
+    for (const message of ["owner request", "read", "provider read"])
+      assert.ok(lines.some((line) => line.message === message));
   } finally {
     listener.closeAllConnections();
     listener.close();
@@ -847,11 +862,11 @@ test("A listed Worker gets the login released to it through the packaged Workers
     return sync;
   };
   const check = async ({ search, change, mf, ops, told }) => {
-    told.push(username, password);
     const call = await testerOf(mf);
     const ask = async (id, method = "login", ...args) => {
       const token = await caller("recludat-vault/kogane-login-v1", id);
       const { answer } = await call({ target: "LOGIN", token, method, args });
+      told.push(structuredClone(answer));
       const totp = answer.logins?.[0].totp;
       if (totp) {
         assert.match(totp.value, /^\d{6,8}$/u);

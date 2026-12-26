@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { log } from "../log.mjs";
 import { accountTypes, contents, slotNames } from "../values.mjs";
-import { check } from "../wire.mjs";
+import { check, unavailable } from "../wire.mjs";
 import { visibleField } from "../visible.mjs";
 
 const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
@@ -453,7 +453,7 @@ export async function changeTool(name, input, target) {
   }
   const parsed = v.safeParse(result, reply);
   if (!parsed.success) {
-    log("answer of the change not valid", { operation: op });
+    log("answer of the change not valid", { operation: op, error: unavailable("invalid answer") });
     return unknown;
   }
   const { output } = parsed;

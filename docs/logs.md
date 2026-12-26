@@ -27,13 +27,13 @@ the operation took, including its wait for others.
 | `account not shown` | MCP | `error` | The owner page could not name the connected account |
 | `read` | Vault | `operation`, `ms`, `error` | A read for a tool |
 | `change` | Vault | `operation`, `ms`, `status`, `reason`, `error` | A change for a tool |
-| `change stopped`, `answer of the change lost` | Vault | `operation`, `sent`, `error` | Why a change has a `status` such as `unknown`. `sent` tells whether Sync may have sent it |
+| `change stopped`, `answer of the change lost` | Vault | `operation`, `sent`, `error` | Why a change has a `status` such as `unknown`. `sent`, only on the first, tells whether Sync may have sent it |
 | `Sync not reached` | Vault | `error` | A change could not read the account |
 | `history left out` | Vault | `error` | An item was read without its history |
 | `browser` | Vault | `operation`, `ms`, `error` | A request of [managed Pateat](design.md#managed-pateat) |
 | `login` | Vault | `operation`, `worker`, `status`, `ms`, `error` | A [login for Kogane](design.md#logins-for-kogane) and the ID of the Worker that got the answer |
 | `login request not valid`, `login not answered` | Vault | `operation`, `error` | The Worker got `refused` or `unavailable` |
-| `waited for a turn` | Vault | `ahead`, `ms` | A read waited a second or longer, because reads take turns |
+| `waited for a turn` | Vault | `ahead`, `ms` | An operation on the account waited a second or longer, because they take turns |
 | `connection not activated` | Vault | `error` | The last step of the enrollment failed |
 | `kept version not discarded` | Vault | `error` | A version that no change needs stays until it expires |
 | `refresh not started`, `refresh not stored`, `refresh failed` | Vault, Sync | `error` | Only in the [comparison harness](research/managed-comparison.md) |
@@ -45,7 +45,7 @@ the operation took, including its wait for others.
 | `kept version not read` | Sync | `error` | An earlier version is missing, expired or unreadable |
 | `enrollment` | Vault, Sync | `operation`, `ms`, `error` | An operation of the owner page |
 | `caller refused` | Vault, Sync | `audience`, `error` | The [token of the caller](design.md#responsibilities) was not accepted |
-| `signing keys not read` | Vault, Sync | `audience` | The token could not be checked |
+| `signing keys not read` | Vault, Sync | `audience`, `error` | The token could not be checked |
 | `alarm` | Vault, Sync | `ms`, `error` | Expired data was removed |
 
 An `error` is a fixed text of Recludat, such as `stale snapshot`, or the name of
@@ -74,10 +74,12 @@ still add a query, so `redactQueryString` hides it. Cloudflare
 the Access token and the owner's email in the headers. The name of the called
 tool and the address of the client stay.
 
-Traces are off. They would add the address of each request to the provider,
-which has the ID of an item.
+The configuration keeps traces off. They would add the address of each request
+to the provider, which has the ID of an item.
 
 A [test](../tests/owner-connection.test.mjs) enrolls accounts and reads and
 changes items through the three built Workers, and collects all that they log.
-It fails if a text that a tool got or returned, a credential or an ID shows up
-there, or a line with a property or a `message` that is not known.
+It compares this with every text of at least four characters that a tool or
+another Worker got or returned, the credentials and the keys. It also fails on
+the form of a token or an ID, on an `error` that is not a text in the source or
+the name of an error, and on a property or a `message` that is not known here.

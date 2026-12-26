@@ -25,9 +25,9 @@ export function reasonOf(error) {
   // Cloudflare sets these on errors of its own and of a called object.
   const marks = ["remote", "retryable", "overloaded"].filter((mark) => error[mark] === true);
   // jose takes its names from classes, which the build renames. Its codes stay.
-  const { code } = error;
-  const name = typeof code === "string" && /^ERR_[A-Z_]{1,60}$/u.test(code) ? code : error.name;
-  return [name, ...marks].join(" ");
+  const names = [error.code, error.name].filter((name) => typeof name === "string");
+  const name = names.find((name) => /^(?:ERR_[A-Z_]{1,60}|[A-Z][A-Za-z]{1,40})$/u.test(name));
+  return [name ?? "Error", ...marks].join(" ");
 }
 /** Names the part of the work that failed. */
 export async function step(name, run) {

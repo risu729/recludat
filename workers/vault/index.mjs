@@ -194,7 +194,7 @@ export class VaultState extends DurableObject {
         });
       });
     try {
-      const operation = known(request.op, changeOperations);
+      const operation = known(request?.op, changeOperations);
       return await timed("change", { operation }, send, outcomeOf);
     } catch {
       return null;
