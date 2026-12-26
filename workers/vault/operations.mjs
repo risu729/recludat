@@ -62,7 +62,9 @@ export function parseRequest(raw, assertion) {
       exact(action, ["op", "item", "credential"]);
       check(action.op === "assertion" && typeof action.credential === "string");
       const input = parse(assertion, 128 * 1024);
-      exact(input, ["origin", "request", "policy", "userActivation", "credentialId"]);
+      const { relatedRpId, ...required } = input;
+      exact(required, ["origin", "request", "policy", "userActivation", "credentialId"]);
+      check(!("relatedRpId" in input) || typeof relatedRpId === "string");
       exact(input.policy, ["presence", "verification"]);
       check(input.credentialId === action.credential);
       return { request, input };
@@ -125,7 +127,7 @@ async function handle(provider, data, action, input, binding, clock) {
     return catalogPage(provider.items, provider.uriContext, data, action.offset);
   if (action.op === "field")
     return readField(provider, action.item, action.slot, action.code, clock());
-  return signSelection(provider, binding, action.item, input);
+  return signSelection(provider, binding, action.item, input, true);
 }
 
 export async function exchange(control, openSnapshot, raw, assertion, clock = Date.now) {

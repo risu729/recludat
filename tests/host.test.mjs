@@ -7,7 +7,7 @@ import { connectionId } from "../workers/ticket.mjs";
 import { createHost, createTurns } from "../workers/vault/host.mjs";
 import { check } from "../workers/wire.mjs";
 import { register } from "./account.mjs";
-import { repeatCipher } from "./fixtures.mjs";
+import { origin, repeatCipher } from "./fixtures.mjs";
 import { guest } from "./guest.mjs";
 import { assertion, makeBackend } from "./managed.mjs";
 import { compare } from "./setup.mjs";
@@ -229,6 +229,47 @@ test("Pateat signs with a passkey over the same messages", (t) =>
     const { kind, preferred } = await backend.candidates(assertion);
     assert.equal(kind, "ready");
     assert.equal((await backend.use(preferred)).kind, "assertion");
+  }));
+
+test("Pateat signs a conditional request and one of a related origin", (t) =>
+  compare("passkey", async ({ enrollment }) => {
+    const { host, session } = await launched(t, enrollment, undefined, "passkey");
+    const { scan, selection } = guest(host, session);
+    const { catalog, revision } = await scan();
+    const { id, credentials } = catalog.items.find((item) => item.credentials.length > 0);
+    const credentialId = Buffer.from(
+      credentials[0].credentialId.replaceAll("-", ""),
+      "hex",
+    ).toString("base64url");
+    const { request, userActivation } = assertion;
+    const sign = (patch) =>
+      selection(revision).assertion(catalog, id, {
+        origin,
+        request,
+        userActivation,
+        policy: { presence: "always", verification: "always" },
+        credentialId,
+        ...patch,
+      });
+    const signer = ({ clientDataJSON }) =>
+      JSON.parse(Buffer.from(clientDataJSON, "base64url").toString("utf8")).origin;
+
+    const conditional = await sign({ request: { ...request, mediation: "conditional" } });
+    assert.equal(signer(conditional), origin);
+
+    const related = "https://related.example";
+    const signed = await sign({ origin: related, relatedRpId: request.rpId });
+    assert.equal(signer(signed), related);
+    assert.deepEqual(signed.authenticatorData, conditional.authenticatorData);
+    for (const patch of [
+      { origin: related },
+      { origin: related, relatedRpId: "other.example" },
+      { origin: related, relatedRpId: null },
+      { origin: "http://related.example", relatedRpId: request.rpId },
+      { relatedOrigin: related },
+      { request: { ...request, mediation: "silent" } },
+    ])
+      await assert.rejects(sign(patch));
   }));
 
 test("An abandoned scan expires after 15 seconds and frees its place", (t) =>
