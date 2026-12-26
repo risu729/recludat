@@ -41,6 +41,17 @@ pub struct Snapshot {
     metadata: String,
 }
 
+// The own fields of a card and an identity that `own_value` releases.
+const OWN_SLOTS: [&str; 7] = [
+    "card.cardholderName",
+    "card.brand",
+    "card.number",
+    "card.expMonth",
+    "card.expYear",
+    "card.code",
+    "identity.phone",
+];
+
 fn denied() -> JsValue {
     JsValue::from_str("provider-refused")
 }
@@ -88,7 +99,7 @@ fn describe(item: &CipherView, check: &Function) -> Result<Value, JsValue> {
         .flatten()
         .map(|uri| json!({"uri": uri.uri, "match": uri.r#match}))
         .collect();
-    Ok(json!({
+    let mut described = json!({
         "id": item.id, "name": item.name, "type": item.r#type,
         "folder": item.folder_id, "collections": item.collection_ids,
         "inactive": item.archived_date.is_some() || item.deleted_date.is_some(),
@@ -97,7 +108,15 @@ fn describe(item: &CipherView, check: &Function) -> Result<Value, JsValue> {
         "password": login.is_some_and(|l| present(&l.password)),
         "totp": login.is_some_and(|l| present(&l.totp)),
         "fields": fields, "uris": uris, "credentials": credentials,
-    }))
+    });
+    // A login has its own flags, and a secure note releases nothing.
+    if matches!(item.r#type, CipherType::Card | CipherType::Identity) {
+        described["filled"] = OWN_SLOTS
+            .into_iter()
+            .filter(|slot| own_value(item, slot).is_some_and(present))
+            .collect();
+    }
+    Ok(described)
 }
 
 async fn verify(client: &Client, cipher: &Cipher) -> Result<CipherView, JsValue> {
