@@ -9,7 +9,7 @@ const about = (schema, text) => v.pipe(schema, v.description(text));
 const digest = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const snapshot = about(
   digest,
-  "The snapshot from the latest read or change. If a reply had none, or this call is refused as stale-snapshot, read again, and check whether the change is there already.",
+  "The snapshot from the latest read or change. To repeat a call after unknown or a failure, keep its old snapshot. Otherwise, if the last change returned none or this call is refused as stale-snapshot, read again and check whether the change is there already.",
 );
 const item = about(uuid, "The item's ID from search_items.");
 const folder = about(uuid, "The folder's ID from list_folders.");
@@ -46,11 +46,16 @@ function classes({
 const version = v.pipe(
   v.string(),
   v.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
-  v.description("The ID of a version from list_item_history."),
+  v.description("The version of an entry from list_item_history."),
 );
 const target = {
   field: v.picklist(slotNames),
-  name: v.optional(about(text(200), "Only with custom: the exact name of the custom field.")),
+  name: v.optional(
+    about(
+      text(200),
+      "Required with custom and not allowed otherwise: the exact name of the custom field.",
+    ),
+  ),
 };
 
 // Only a custom field has a name, and each value may appear once.
@@ -96,7 +101,7 @@ const contentGuide = {
 };
 
 const valuesGuide = [
-  "The fields to set, each once. Give each either value, with null to clear it, or for password generate, which creates a new password that is never returned.",
+  "The fields to set, each once. Give each either value, with null to clear it, or for password generate, which creates a new password that is never returned. get_item shows name, notes and visible custom fields, so put no secret there.",
   "Every item has name, notes and custom, which is an existing custom field, visible or hidden. A login has username, password and totp, the authenticator key as an otpauth URI or Base32. An SSH key has privateKey without a passphrase. Its public key and fingerprint follow from it, and it cannot be cleared. The other fields are the properties of a card, identity, bank account, driver's license or passport.",
   `${dates} For a card, ${cardForms} For a bank account, ${bankForms}`,
 ].join("\n\n");
@@ -156,7 +161,7 @@ export const changes = {
   create_item: {
     op: "create-item",
     description:
-      "Save a new personal card, identity, SSH key, bank account, driver's license or passport. Use create_login or create_note for the other kinds, and add_field afterwards for custom fields. Pass exactly one of card, identity, sshKey, bankAccount, driversLicense and passport, with the values that the user gave. First check with search_items that there is no such item yet.\n\nNo tool returns a full card number, a security code, a bank account's pin or a private key, but get_item shows every other property, such as an identity's ssn or an account number. Bank accounts, driver's licenses and passports are refused as type-not-offered until the user's Bitwarden server has turned these types on.",
+      "Save a new personal card, identity, SSH key, bank account, driver's license or passport. Use create_login or create_note for the other kinds, and add_field afterwards for custom fields. Pass exactly one of card, identity, sshKey, bankAccount, driversLicense and passport, with at least one value that the user gave, except for a new sshKey. First check with search_items that there is no such item yet.\n\nNo tool returns a full card number, a security code, a bank account's pin or a private key, but get_item shows every other property, such as an identity's ssn or an account number. Bank accounts, driver's licenses and passports are refused as type-not-offered until the user's Bitwarden server has turned these types on.",
     schema: v.pipe(
       v.strictObject({
         name: text(200),
@@ -346,7 +351,12 @@ export const changes = {
     schema: v.pipe(
       v.strictObject({
         id: item,
-        add: v.optional(v.pipe(v.array(text(2000)), v.maxLength(20))),
+        add: v.optional(
+          about(
+            v.pipe(v.array(text(2000)), v.maxLength(20)),
+            "Each address to add, starting with https:// or http:// and without a username or password in it. Pass add, remove or both.",
+          ),
+        ),
         remove: v.optional(
           about(
             v.pipe(v.array(text(2000)), v.maxLength(20)),

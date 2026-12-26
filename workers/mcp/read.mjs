@@ -26,9 +26,9 @@ const before = v.optional(
 );
 const filterGuide = {
   query:
-    'Text to find, as one substring of one value, or a list of up to ten texts to find any of, such as ["京都", "Kyoto"]. Omit it to browse. Spelling differences do not matter: width, case, hiragana or katakana, spaces, hyphens, older kanji, and 1丁目2番3号 or 1-2-3. Only in a number of fewer than seven digits do hyphens matter.',
+    'Text to find, as one substring of one value, or a list of up to ten texts to find any of, such as ["京都", "Kyoto"]. Omit it to browse. Spelling differences do not matter: width, case, hiragana or katakana, spaces, hyphens, older kanji, and 1丁目2番3号 or 1-2-3. Only in a number of fewer than seven digits do hyphens matter. Never search for a password or another secret.',
   queryMode:
-    "literal, the default, finds the whole query in one value. With allTerms, every term between spaces must occur in the same item, possibly in different values.",
+    "literal, the default, finds the whole query in one value. With allTerms, every term between spaces must occur in the same item, possibly in different values. It needs query.",
   fields:
     "Conditions on custom fields. All must hold, and the reply has the matching fields of each item. name is the field's whole name, apart from spelling differences, or a list of names of which one must fit. match is present by default, missing for items without such a field, or any for all items, with the field where they have it. value, only with present, is text to find in the field's value, or true or false. A hidden field is found by its name, and its value never matches.",
   favorite: "true for favorites only, false for all others.",

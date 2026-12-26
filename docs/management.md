@@ -127,15 +127,17 @@ master password.
 | `get_item` | Select one ID and get [everything about the item](#item-details) in one call, with its history and a description of its [hidden values](#hidden-values). Include the search snapshot to detect a change. Request `totp: true` only when the owner explicitly wants a current numeric code. |
 | `list_folders` | List personal folders, including empty ones. |
 
-Each argument has its own description. Every tool description works without the
-server's instructions, because on 2026-12-26 Claude Code showed only the start
-of the Portal's combined instructions, without those of Recludat. So each tool
-that changes something also explains the results. Claude Code
+Arguments that need an explanation have their own description. Every tool
+description works without the server's instructions, because on 2026-12-26
+Claude Code showed only the start of the Portal's combined instructions, without
+those of Recludat. So each tool that changes something also explains the
+results. Claude Code
 [cuts](https://code.claude.com/docs/en/mcp#for-mcp-server-authors) a tool
-description after 4,096 characters unless the tool comes from a tool search. In
-36 simulated conversations each with Claude Opus 5.6, the texts before and after
-this change passed 34 and 36 checks. Both failures were item reads after a
-search that had already answered the question.
+description after 4,096 characters, or after 16,384 if the tool comes from a
+tool search. In 36 simulated conversations each with Claude Opus 5.6, the texts
+before this change passed 34 of 36 checks and the new ones all 36. Both failures
+were item reads after a search that had already answered the question. No other
+model or client was tried, and small corrections after a review came later.
 
 ### Search
 
