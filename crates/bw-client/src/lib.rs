@@ -269,15 +269,49 @@ pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, Js
 }
 
 impl Snapshot {
-    async fn login(&self, id: &str) -> Result<CipherView, JsValue> {
+    async fn active(&self, id: &str) -> Result<CipherView, JsValue> {
         let item = verify(&self.client, self.ciphers.get(id).ok_or_else(denied)?).await?;
-        if item.r#type != CipherType::Login
-            || item.deleted_date.is_some()
-            || item.archived_date.is_some()
-        {
+        if item.deleted_date.is_some() || item.archived_date.is_some() {
             return Err(denied());
         }
         Ok(item)
+    }
+
+    async fn login(&self, id: &str) -> Result<CipherView, JsValue> {
+        let item = self.active(id).await?;
+        if item.r#type != CipherType::Login {
+            return Err(denied());
+        }
+        Ok(item)
+    }
+}
+
+/// A built-in value that is no code. Only the content of the item's own type
+/// counts. Of an identity Pateat fills the phone number only.
+fn own_value<'a>(item: &'a CipherView, slot: &str) -> Option<&'a Option<String>> {
+    match (item.r#type, slot.split_once('.')?) {
+        (CipherType::Login, ("login", name)) => {
+            let login = item.login.as_ref()?;
+            match name {
+                "username" => Some(&login.username),
+                "password" => Some(&login.password),
+                _ => None,
+            }
+        }
+        (CipherType::Card, ("card", name)) => {
+            let card = item.card.as_ref()?;
+            match name {
+                "cardholderName" => Some(&card.cardholder_name),
+                "expMonth" => Some(&card.exp_month),
+                "expYear" => Some(&card.exp_year),
+                "code" => Some(&card.code),
+                "brand" => Some(&card.brand),
+                "number" => Some(&card.number),
+                _ => None,
+            }
+        }
+        (CipherType::Identity, ("identity", "phone")) => Some(&item.identity.as_ref()?.phone),
+        _ => None,
     }
 }
 
@@ -331,6 +365,7 @@ impl Snapshot {
         self.metadata.clone()
     }
 
+    /// One value of a login, a card or an identity, never of a secure note.
     /// Linked custom fields resolve to an authorized built-in in the host.
     /// A custom TOTP seed cannot be returned as text.
     pub async fn field(
@@ -341,13 +376,25 @@ impl Snapshot {
         now_ms: f64,
         check: &Function,
     ) -> Result<String, JsValue> {
-        let item = self.login(id).await?;
-        let login = item.login.ok_or_else(denied)?;
+        let item = self.active(id).await?;
+        // Secure notes and newer types release nothing, nor does an item without
+        // the content of its own type.
+        let complete = match item.r#type {
+            CipherType::Login => item.login.is_some(),
+            CipherType::Card => item.card.is_some(),
+            CipherType::Identity => item.identity.is_some(),
+            _ => false,
+        };
+        if !complete {
+            return Err(denied());
+        }
         let result = match (slot, code) {
-            ("login.username", false) => text_value(&login.username)?,
-            ("login.password", false) => text_value(&login.password)?,
-            ("login.totp-code", true) => {
+            ("login.totp-code", true) if item.r#type == CipherType::Login => {
+                let login = item.login.as_ref().ok_or_else(denied)?;
                 code_value(login.totp.as_deref().ok_or_else(denied)?, now_ms)?
+            }
+            (_, false) if !slot.starts_with("custom.") => {
+                text_value(own_value(&item, slot).ok_or_else(denied)?)?
             }
             _ => {
                 let index = slot

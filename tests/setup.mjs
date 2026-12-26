@@ -27,3 +27,22 @@ export async function compare(name, run) {
     local.close();
   }
 }
+
+// The pinned Bitwarden SDK with the key of the account, to write items.
+export async function sdkOf(t, prepared, enrollment) {
+  const settings = new nodeSdk.ManagedSettingsClient();
+  const client = new nodeSdk.PasswordManagerClient(
+    { get_access_token: async () => undefined },
+    undefined,
+    settings,
+  );
+  t.after(() => client.free());
+  await client.crypto().initialize_user_crypto({
+    userId: enrollment.metadata.userId,
+    email: enrollment.email,
+    kdfParams: prepared.kdf,
+    accountCryptographicState: prepared.accountCryptographicState,
+    method: { decryptedKey: { decrypted_user_key: enrollment.userKey } },
+  });
+  return client.vault().ciphers();
+}

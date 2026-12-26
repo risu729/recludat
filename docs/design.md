@@ -16,7 +16,7 @@ and remaining limits.
 | Owner enrollment page | Open the existing user symmetric key (USK) inside the owner's browser | Separate authenticated session outside AI control, recording and browser snapshots |
 | Sync | Provider authentication, refresh, encrypted records and a fixed list of changes | No USK, decryption or field access |
 | Vault | Verify and decrypt one account generation, answer authorized requests | No public endpoint or provider bearer token |
-| Pateat in a managed browser | Enumerate the entire connected catalog and use selected logins | Enforce browser, account, item, site and field choices in the trusted extension |
+| Pateat in a managed browser | Enumerate the entire connected catalog and use selected logins, cards and identities | Enforce browser, account, item, site and field choices in the trusted extension |
 | Recludat MCP | Search, get visible item data and enumerate folders | Owner Access application, explicit disclosure rules and a separate binding for changes |
 | Browser MCP | Browser operations | Cannot choose a vault role, proxy arbitrary RPC or fetch the catalog |
 
@@ -164,7 +164,7 @@ connection.
 | --- | --- |
 | Management Worker or enrollment publisher | Assume exposure of all permitted reads and unwanted use of the typed changes. A changed publisher could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
 | Listed Worker of Kogane | It could use what the items release to it, and act in the accounts that it signs in to. Remove its ID from those items and from the list, end its sessions at the sites and look for passkeys added there, and replace the released passwords. |
-| Lustret's Worker, or a credential that can deploy it | It could read the whole catalog and every password, current TOTP code and passkey assertion in it. Vault cannot tell an invented launch from a real one. Unset `LUSTRET_WORKER_ID`, release, and replace every login in the vault. |
+| Lustret's Worker, or a credential that can deploy it | It could read the whole catalog and every password, current TOTP code and passkey assertion in it, every card with its number and security code, and the phone number and custom fields of every identity. Vault cannot tell an invented launch from a real one. Unset `LUSTRET_WORKER_ID`, release, replace every login in the vault and have the cards reissued. |
 | Site cookie, Chrome or site TLS termination | Revoke affected site sessions and assess any values visible while filling. |
 | Sync token | Revoke the provider connection. Review the upstream actions authorized by the token. |
 | Authorization signing key or epoch | Invalidate affected grants and generations independently of the stored records. |
@@ -244,6 +244,14 @@ nothing. A new enrollment needs a new launch.
   grouped usernames below. Pull again,
   refuse a changed selection and confirm before releasing a result.
   Discard a code that has left its time window. Re-select after a change.
+- The owner decided on 2026-12-26 that a managed browser also gets cards and
+  identities. A field request can name the six fields of a card, the phone
+  number of an identity and the custom fields of both. Pateat fills nothing
+  else of an identity, so Vault refuses its other fields, such as the name,
+  address or social security number. Secure notes release nothing. The catalog
+  does not say yet which of a card's or an identity's own fields hold a value.
+  The client already accepts that list as `filled`, but every Pateat in use
+  refuses an unknown property, so Vault adds it only once they accept it.
 - Pateat compares the usernames of up to 32 candidates for a page. The owner
   asked on 2026-12-23 to make this faster while keeping every check. A group of
   username requests shares two provider reads, one before and one after. Both

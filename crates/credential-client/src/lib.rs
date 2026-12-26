@@ -7,6 +7,16 @@ use wasm_bindgen::prelude::*;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ITEMS: usize = 10_000;
 const MAX_PAGE: usize = 64;
+/// The built-in fields of a card or an identity that can be requested.
+const OWN_SLOTS: [&str; 7] = [
+    "card.cardholderName",
+    "card.brand",
+    "card.number",
+    "card.expMonth",
+    "card.expYear",
+    "card.code",
+    "identity.phone",
+];
 
 // The trusted Vault already parsed the provider format. Make the wire shape
 // exact, including nested metadata, so new secret-bearing properties cannot
@@ -44,7 +54,7 @@ record!(Item {
     id:String,name:String,r#type:u8,folder:Option<String>,collections:Vec<String>,
     inactive:bool,reprompt:bool,username:bool,password:bool,totp:bool,
     fields:Vec<Field>,uris:Vec<Uri>,credentials:Vec<Credential>,
-    evidence:Option<String>,revision_date:Option<String>
+    evidence:Option<String>,revision_date:Option<String>,filled:Option<Vec<String>>
 });
 record!(Request {
     v:u8,id:String,connection_id:String,user_id:String,stamp:Option<Stamp>,action:Action
@@ -127,10 +137,30 @@ fn valid_slot(slot: &str, code: bool) -> bool {
     match slot {
         "login.username" | "login.password" => !code,
         "login.totp-code" => code,
+        _ if OWN_SLOTS.contains(&slot) => !code,
         _ => slot
             .strip_prefix("custom.")
             .is_some_and(|i| i.parse::<u16>().is_ok_and(|index| index.to_string() == i)),
     }
+}
+/// Which built-in fields of a card or an identity hold a value. A login has
+/// its own flags, and a secure note has no such field.
+fn valid_filled(item: &Item) -> bool {
+    let prefix = match item.r#type {
+        3 => "card.",
+        4 => "identity.",
+        _ => return item.filled.is_none(),
+    };
+    item.filled.iter().flatten().enumerate().all(|(at, slot)| {
+        slot.starts_with(prefix)
+            && OWN_SLOTS.contains(&slot.as_str())
+            && !item
+                .filled
+                .iter()
+                .flatten()
+                .take(at)
+                .any(|other| other == slot)
+    })
 }
 impl Request {
     fn valid(&self) -> bool {
@@ -189,7 +219,7 @@ fn correlate(request: &Request, reply: &Reply) -> bool {
                 && !matches!(uri_context.default_match, Availability::Known(6..))
                 && items
                     .iter()
-                    .all(|i| identifier(&i.id) && (1..=4).contains(&i.r#type))
+                    .all(|i| identifier(&i.id) && (1..=4).contains(&i.r#type) && valid_filled(i))
         }
         (Action::Field { code: false, .. }, Outcome::Text { value }) => value.len() <= 1_048_576,
         (
@@ -349,6 +379,51 @@ mod tests {
             "notes",
         ] {
             assert!(!valid_slot(invalid, false));
+        }
+        for slot in OWN_SLOTS {
+            assert!(valid_slot(slot, false));
+            assert!(!valid_slot(slot, true));
+        }
+        for invalid in [
+            "card",
+            "card.",
+            "card.pin",
+            "identity.ssn",
+            "identity.email",
+        ] {
+            assert!(!valid_slot(invalid, false));
+        }
+    }
+
+    #[test]
+    fn filled_fields_belong_to_the_item() {
+        let accepted = |r#type: u8, filled: &str| {
+            let item = format!(
+                r#"{{"id":"i","name":"Sample","type":{type},"folder":null,"collections":[],"inactive":false,"reprompt":false,"username":false,"password":false,"totp":false,"fields":[],"uris":[],"credentials":[],"evidence":null,"revisionDate":null{filled}}}"#
+            );
+            let request = r#"{"v":1,"id":"r","connectionId":"a","userId":"u","stamp":null,"action":{"op":"catalog","offset":0}}"#;
+            let reply = format!(
+                r#"{{"v":1,"id":"r","connectionId":"a","userId":"u","stamp":{{"snapshotId":"s","keyGeneration":"k"}},"result":{{"kind":"page","offset":0,"total":1,"items":[{item}],"uriContext":{{"defaultMatch":0,"equivalentDomains":[]}}}}}}"#
+            );
+            checked(request, &reply).is_some()
+        };
+        for r#type in 1..=4 {
+            assert!(accepted(r#type, ""));
+        }
+        assert!(accepted(3, r#","filled":[]"#));
+        assert!(accepted(3, r#","filled":["card.number","card.code"]"#));
+        assert!(accepted(4, r#","filled":["identity.phone"]"#));
+        for (r#type, slots) in [
+            (1, r#""card.number""#),
+            (1, ""),
+            (2, r#""identity.phone""#),
+            (3, r#""identity.phone""#),
+            (4, r#""card.number""#),
+            (4, r#""identity.ssn""#),
+            (3, r#""login.password""#),
+            (3, r#""card.code","card.code""#),
+        ] {
+            assert!(!accepted(r#type, &format!(r#","filled":[{slots}]"#)));
         }
     }
 }
