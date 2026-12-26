@@ -4,7 +4,7 @@ import * as v from "valibot";
 import { searchFilter } from "../filter.mjs";
 import { scanLimit } from "../provider.mjs";
 import { shownField } from "../visible.mjs";
-import { check, exact, fingerprint, identifier, stampOf } from "../wire.mjs";
+import { check, concealed, exact, fingerprint, identifier, stampOf } from "../wire.mjs";
 import { openVerified, validateRecord } from "./operations.mjs";
 import { search } from "./search.mjs";
 
@@ -81,7 +81,7 @@ export async function manage(control, openSnapshot, connectionId, request, clock
     validateRecord(record, connectionId);
     const stamp = stampOf(record);
     const snapshot = await snapshotOf(stamp);
-    check(read.snapshot === null || read.snapshot === snapshot);
+    check(read.snapshot === null || read.snapshot === snapshot, "stale snapshot");
     const selection =
       read.op === "item"
         ? { op: read.op, item: read.id, totp: read.totp, nowMs: read.totp ? clock() : 0 }
@@ -102,8 +102,8 @@ export async function manage(control, openSnapshot, connectionId, request, clock
     check((await control.confirm(connectionId, stamp, record.digest)) === true);
     if (reply.item?.totp != null) checkCode(reply.item.totp, clock());
     return reply;
-  } catch {
+  } catch (error) {
     // Discard errors from the SDK, the authority and parsers before RPC.
-    throw new Error("unavailable");
+    throw concealed(error);
   }
 }

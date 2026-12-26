@@ -8,7 +8,7 @@ import {
   generateKeyPair,
   importJWK,
 } from "jose";
-import { check, exact } from "./wire.mjs";
+import { check, concealed, exact } from "./wire.mjs";
 
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -32,9 +32,9 @@ const response = {
 async function guarded(operation) {
   try {
     return await operation();
-  } catch {
+  } catch (error) {
     // No JOSE diagnostics, input excerpts or key material cross this boundary.
-    throw new Error("unavailable");
+    throw concealed(error);
   }
 }
 

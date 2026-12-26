@@ -1,10 +1,12 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { calledBy, grant } from "../caller.mjs";
+import { known, log, reported, timed } from "../log.mjs";
 import { authorized, ownerEntry } from "../owner.mjs";
 import { expireKept } from "../retention.mjs";
 import { AccountStore } from "../state.mjs";
 import { account, relay, stage, pull, confirm, lost, submit, replace, owner } from "./session.mjs";
 import { VersionStore } from "./versions.mjs";
+import { operations as changeOperations } from "../values.mjs";
 import { check, envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
 
 export class SyncState extends DurableObject {
@@ -30,12 +32,14 @@ export class SyncState extends DurableObject {
     return grant(operations);
   }
   async alarm() {
-    await this.#store.expire(this.ctx.storage);
-    await expireKept(this.#versions, this.ctx.storage);
+    await timed("alarm", {}, async () => {
+      await this.#store.expire(this.ctx.storage);
+      await expireKept(this.#versions, this.ctx.storage);
+    });
   }
   #enrollment() {
     const store = this.#store;
-    return {
+    return reported("enrollment", {
       status: () => store.ownerStatus(),
       begin: async (expected, ticket) => {
         const key = await store.begin(expected, ticket);
@@ -53,7 +57,7 @@ export class SyncState extends DurableObject {
         this.#versions.clear();
         return this.#versions.count() === 0;
       },
-    };
+    });
   }
   #records() {
     const store = this.#store;
@@ -61,20 +65,27 @@ export class SyncState extends DurableObject {
       await this.#versions.save(row);
       await expireKept(this.#versions, this.ctx.storage);
     };
+    // What the provider got to do, and what it answered.
+    const change = (op, run) => {
+      const operation = known(op, [...changeOperations, "update"]);
+      return timed("provider change", { operation }, run, (answer) => ({ answer }));
+    };
     return {
-      pull: (id, format) => pull(store, id, format),
+      pull: (id, format) => timed("provider read", {}, () => pull(store, id, format)),
       confirm: (id, digest, sourceId) => confirm(store, id, digest, sourceId),
       lost: (id) => lost(store, id),
-      submit: (id, digest, sourceId, change) => submit(store, id, digest, sourceId, change),
-      replace: (id, digest, sourceId, change, version) =>
-        replace(store, save, id, digest, sourceId, change, version),
+      submit: (id, digest, sourceId, request) =>
+        change(request?.op, () => submit(store, id, digest, sourceId, request)),
+      replace: (id, digest, sourceId, request, version) =>
+        change(request?.op, () => replace(store, save, id, digest, sourceId, request, version)),
       versions: async (id, itemId, before) =>
         this.#versions.list(await owner(store, id), itemId, before),
       // Null for a version that is missing, expired or unreadable.
       version: async (id, itemId, versionId) => {
         try {
           return await this.#versions.read(await owner(store, id), itemId, versionId);
-        } catch {
+        } catch (error) {
+          log("kept version not read", { error });
           return null;
         }
       },
@@ -102,7 +113,8 @@ export class Refresh extends WorkerEntrypoint {
       const stamp = stampOf(update);
       envelopeBytes(update.ciphertext);
       return (await this.env.INGEST.publish(connectionId, stamp, update.ciphertext)) === true;
-    } catch {
+    } catch (error) {
+      log("refresh failed", { error });
       return false;
     }
   }

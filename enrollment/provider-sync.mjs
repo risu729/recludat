@@ -11,7 +11,7 @@ import {
   record,
   tokenClaims,
 } from "../packages/provider/src/account-response.ts";
-import { check, exact } from "../workers/wire.mjs";
+import { check, concealed, exact, step, unavailable } from "../workers/wire.mjs";
 import { complete, contentOf, digestOf, foldersOf } from "../workers/cipher.mjs";
 import { protocolHeaders, PROVIDER_RESPONSE_LIMIT } from "./provider-protocol.mjs";
 import { admitProviderSession, prepareAccount, sessionTokens } from "./provider-session.mjs";
@@ -19,7 +19,8 @@ import { admitProviderSession, prepareAccount, sessionTokens } from "./provider-
 export { admitProviderSession };
 
 async function readJson(response, url, limit) {
-  check(response.status === 200 && !response.redirected && (!response.url || response.url === url));
+  check(response.status === 200, "status " + response.status);
+  check(!response.redirected && (!response.url || response.url === url), "redirected");
   const type = response.headers.get("Content-Type")?.split(";")[0]?.trim();
   check(/^application\/(?:json|[a-z0-9!#$&^_.+-]+\+json)$/iu.test(type));
   const size = response.headers.get("Content-Length");
@@ -47,12 +48,13 @@ async function request(url, init, { fetch, signal, clientId }, read) {
   check(!signal?.aborted);
   const controller = new AbortController();
   const { promise, reject } = Promise.withResolvers();
-  const stop = () => {
+  const stop = (reason) => {
     controller.abort();
-    reject(new Error("unavailable"));
+    reject(unavailable(reason));
   };
-  const timer = setTimeout(stop, 15_000);
-  signal?.addEventListener("abort", stop, { once: true });
+  const aborted = () => stop("aborted");
+  const timer = setTimeout(() => stop("no answer in time"), 15_000);
+  signal?.addEventListener("abort", aborted, { once: true });
   try {
     const pending = fetch(url, {
       ...init,
@@ -77,7 +79,7 @@ async function request(url, init, { fetch, signal, clientId }, read) {
     return await Promise.race([pending, promise]);
   } finally {
     clearTimeout(timer);
-    signal?.removeEventListener("abort", stop);
+    signal?.removeEventListener("abort", aborted);
     controller.abort();
   }
 }
@@ -113,47 +115,55 @@ export async function refreshProvider(input, options = {}) {
     const { identityUrl, apiUrl } = bitwardenEndpoints(session.profile);
     if (session.expiresAt <= Date.now() + 60_000) {
       check(typeof onRotate === "function");
-      const reply = await request(
-        identityUrl + "/connect/token",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" },
-          body: new URLSearchParams({
-            grant_type: "refresh_token",
-            client_id: clientId,
-            refresh_token: session.refreshToken,
-          }).toString(),
-        },
-        transport,
-        (response, url) => readJson(response, url, 256 * 1024),
-      );
-      // Keep auth-models' password and challenge schemas out of Sync.
-      check(reply.error === undefined && reply.token_type.toLowerCase() === "bearer");
-      check(reply.expires_in <= 2_147_483_647);
-      const renewed = {
-        tokenType: "Bearer",
-        accessToken: reply.access_token,
-        refreshToken: reply.refresh_token,
-        expiresIn: reply.expires_in,
-      };
-      session = admitProviderSession({
-        ...session,
-        ...sessionTokens(renewed, { ...session, clientId }, Date.now()),
-      });
+      session = await step("refresh", () => renew(session, identityUrl, transport));
       check((await onRotate(structuredClone(session))) === true);
     }
-    check(session.expiresAt > Date.now());
-    const sync = await request(
-      apiUrl + "/sync",
-      { method: "GET", headers: { Authorization: "Bearer " + session.accessToken } },
-      transport,
-      (response, url) => readJson(response, url, PROVIDER_RESPONSE_LIMIT),
-    );
-    check(!signal?.aborted);
-    return { prepared: prepareAccount(session, authentication(session), sync), session };
-  } catch {
-    throw new Error("unavailable");
+    check(session.expiresAt > Date.now(), "expired");
+    const prepared = await step("sync", async () => {
+      const sync = await request(
+        apiUrl + "/sync",
+        { method: "GET", headers: { Authorization: "Bearer " + session.accessToken } },
+        transport,
+        (response, url) => readJson(response, url, PROVIDER_RESPONSE_LIMIT),
+      );
+      check(!signal?.aborted, "aborted");
+      return prepareAccount(session, authentication(session), sync);
+    });
+    return { prepared, session };
+  } catch (error) {
+    throw concealed(error);
   }
+}
+
+async function renew(session, identityUrl, transport) {
+  const { clientId } = transport;
+  const reply = await request(
+    identityUrl + "/connect/token",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: session.refreshToken,
+      }).toString(),
+    },
+    transport,
+    (response, url) => readJson(response, url, 256 * 1024),
+  );
+  // Keep auth-models' password and challenge schemas out of Sync.
+  check(reply.error === undefined && reply.token_type.toLowerCase() === "bearer");
+  check(reply.expires_in <= 2_147_483_647);
+  const renewed = {
+    tokenType: "Bearer",
+    accessToken: reply.access_token,
+    refreshToken: reply.refresh_token,
+    expiresIn: reply.expires_in,
+  };
+  return admitProviderSession({
+    ...session,
+    ...sessionTokens(renewed, { ...session, clientId }, Date.now()),
+  });
 }
 
 const itemId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
@@ -256,11 +266,12 @@ function offered(raw) {
 // "changed", "incomplete", "occupied" and "unoffered" mean that nothing was sent.
 // "accepted" and "rejected" are the provider's clear answers, and "unknown" is
 // every other end. Never sends twice. `keep` stores the encrypted item or
-// folder as it is right before the change. If it fails, nothing is sent.
+// folder as it is right before the change. If it fails, nothing is sent. `report`
+// gets the status of a rejected change, or the error that ended this one.
 export async function sendChange(input, change, options = {}) {
   let sent = false;
   try {
-    const { signal, fetch = globalThis.fetch.bind(globalThis), keep } = options;
+    const { signal, fetch = globalThis.fetch.bind(globalThis), keep, report } = options;
     const session = admitProviderSession(input);
     check(session.expiresAt > Date.now());
     const transport = { fetch, signal, clientId: tokenClaims(session.accessToken, 0).client_id };
@@ -325,11 +336,14 @@ export async function sendChange(input, change, options = {}) {
       async (response, url) => {
         check(!response.redirected && (!response.url || response.url === url));
         if (response.status >= 200 && response.status < 300) return "accepted";
-        check(response.status >= 400 && response.status < 500 && response.status !== 408);
+        const { status } = response;
+        check(status >= 400 && status < 500 && status !== 408, "status " + status);
+        report?.({ status });
         return "rejected";
       },
     );
-  } catch {
+  } catch (error) {
+    options.report?.({ sent, error });
     return sent ? "unknown" : "refused";
   }
 }

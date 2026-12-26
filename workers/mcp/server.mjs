@@ -4,7 +4,9 @@ import * as v from "valibot";
 import { authorize } from "./access.mjs";
 import { changes, changeTool } from "./change.mjs";
 import { inputs, readTool } from "./read.mjs";
+import { log, outcomeOf, timed } from "../log.mjs";
 import { opened } from "../open.mjs";
+import { check } from "../wire.mjs";
 
 // A client can cut a description after 4,096 characters, and can leave out the
 // instructions of the server. So the start of a description says when to use the
@@ -47,7 +49,7 @@ const instructions = [
   "Every change is one call, needs the snapshot of the latest read or change, and is only for what the user asked for.",
 ].join("\n\n");
 // Return a generic diagnostic even when a validator would echo a supplied input.
-function inputSchema(schema) {
+function inputSchema(tool, schema) {
   const json = toStandardJsonSchema(schema)["~standard"];
   return {
     "~standard": {
@@ -60,9 +62,9 @@ function inputSchema(schema) {
       },
       validate: (input) => {
         const result = v.safeParse(schema, input);
-        return result.success
-          ? { value: result.output }
-          : { issues: [{ message: "Invalid arguments" }] };
+        if (result.success) return { value: result.output };
+        log("arguments refused", { tool });
+        return { issues: [{ message: "Invalid arguments" }] };
       },
     },
   };
@@ -73,19 +75,25 @@ export function makeServer(env) {
     { name: "recludat", version: "1.0.0", title: "Recludat" },
     { instructions },
   );
-  function register(name, description, schema, annotations, run) {
+  function register(name, description, schema, annotations, run, outcome) {
     server.registerTool(
       name,
       {
         description,
-        inputSchema: inputSchema(schema),
+        inputSchema: inputSchema(name, schema),
         annotations: { ...annotations, openWorldHint: false },
       },
       async (args) => {
         try {
-          const text = JSON.stringify(await run(args));
-          if (new TextEncoder().encode(text).byteLength > 256 * 1024)
-            throw new Error("Response too large");
+          const call = async () => {
+            const answer = await run(args);
+            const text = JSON.stringify(answer);
+            const { byteLength } = new TextEncoder().encode(text);
+            check(byteLength <= 256 * 1024, "answer too large");
+            return { answer, text };
+          };
+          const said = outcome && (({ answer }) => outcome(answer));
+          const { text } = await timed("tool", { tool: name }, call, said);
           return { content: [{ type: "text", text }] };
         } catch {
           return {
@@ -113,6 +121,7 @@ export function makeServer(env) {
       schema,
       { readOnlyHint: false, ...hints },
       (args) => opened(env.CHANGES, env.WRITE_TOKEN, (account) => changeTool(name, args, account)),
+      outcomeOf,
     );
   return server;
 }
@@ -149,7 +158,8 @@ export async function serve(request, env, resolveKeys) {
   try {
     const result = await handler.fetch(request);
     return reply(result.status, result);
-  } catch {
+  } catch (error) {
+    log("request failed", { error });
     return reply(500);
   } finally {
     await handler.close();

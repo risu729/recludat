@@ -8,10 +8,11 @@ import {
   refreshProvider,
   sendChange,
 } from "../../enrollment/provider-sync.mjs";
+import { log } from "../log.mjs";
 import { unseal } from "../protection.mjs";
 import { sealResponse } from "../response-packet.mjs";
 import { binding, connectionId, generation, live } from "../ticket.mjs";
-import { check, exact, fingerprint, serverEnvironment } from "../wire.mjs";
+import { check, concealed, exact, fingerprint, serverEnvironment, step } from "../wire.mjs";
 
 // How long one request to the provider can hold the account.
 const claimMs = 45_000;
@@ -19,8 +20,8 @@ const claimMs = 45_000;
 async function guarded(run) {
   try {
     return await run();
-  } catch {
-    throw new Error("unavailable");
+  } catch (error) {
+    throw concealed(error);
   }
 }
 
@@ -183,13 +184,14 @@ export async function relay(store, id, index, payload) {
     // dies here or delivery fails, no actor can replay this provider call.
     const claim = await store.swap(prior, "pending", { ticket, busy: true });
     live(ticket, id);
-    const result = await relayProvider(request, {
+    const options = {
       server: ticket.server,
       connectionId,
       email: flow.email,
       userId: flow.userId,
       fetch: store.fetch,
-    });
+    };
+    const result = await step(request.op, () => relayProvider(request, options));
     const progress = await advance(ticket, flow, request, result);
     const response = await sealResponse(packet.replyKey, context, result);
     live(ticket, id);
@@ -242,7 +244,7 @@ export async function owner(store, id) {
 async function active(store, id) {
   generation(id);
   const record = await store.load();
-  check(record.phase === "active" && record.id === id);
+  check(record.phase === "active" && record.id === id, "not connected");
   // Existing enrollments acquire their first source generation on pull.
   const keys = ["digest", "session", "ready", "readUntil"];
   if (Object.hasOwn(record.value, "sourceId")) {
@@ -260,12 +262,14 @@ async function active(store, id) {
 export async function confirm(store, id, digest, sourceId) {
   try {
     const { value } = await active(store, id);
-    check(value.ready && value.readUntil === 0 && value.digest === digest);
+    const settled = value.ready && value.readUntil === 0;
+    check(settled && value.digest === digest, "account changed or in use");
     if (sourceId === undefined) return true;
     generation(sourceId);
     // A boolean from an older peer can never acknowledge a versioned read.
     return value.sourceId === sourceId ? sourceId : false;
-  } catch {
+  } catch (error) {
+    log("read not confirmed", { error });
     return false;
   }
 }
@@ -286,7 +290,7 @@ export async function pull(store, id, format) {
     check(format === undefined || format === "snapshot-v1");
     const prior = await active(store, id);
     const { digest, session, readUntil } = prior.value;
-    check(readUntil <= Date.now());
+    check(readUntil <= Date.now(), "account in use");
     // After taking over an expired read, its response may have been lost
     // before a digest was committed. Require re-selection on recovery.
     const previous =
@@ -339,7 +343,7 @@ export async function pull(store, id, format) {
         readUntil: 0,
       });
       return format === "snapshot-v1" ? { ciphertext, sourceId } : ciphertext;
-    } catch {
+    } catch (error) {
       // Safe to try a fresh read again. Never restore a spent token, mark
       // an unverified generation current, or undo another actor's revoke.
       if (claim.value.session) {
@@ -351,7 +355,7 @@ export async function pull(store, id, format) {
         // The refresh has failed, and its credential is spent.
         await store.swap(claim, "active", { ...claim.value, until: 0 });
       }
-      throw new Error("unavailable");
+      throw concealed(error);
     }
   });
 }
@@ -366,8 +370,9 @@ export async function submit(store, id, digest, sourceId, change, keep) {
     const prior = await active(store, id);
     const { session, ready, readUntil } = prior.value;
     generation(sourceId);
-    check(ready && readUntil === 0);
-    check(prior.value.digest === digest && prior.value.sourceId === sourceId);
+    check(ready && readUntil === 0, "account in use");
+    const current = prior.value.digest === digest && prior.value.sourceId === sourceId;
+    check(current, "account changed");
     // From here on no read of the earlier state can be confirmed. Another
     // read starts only after this one ends or its claim expires.
     claim = await store.swap(prior, "active", {
@@ -377,11 +382,14 @@ export async function submit(store, id, digest, sourceId, change, keep) {
       ready: false,
       readUntil: Date.now() + claimMs,
     });
-  } catch {
+  } catch (error) {
+    log("change not sent", { error });
     return "refused";
   }
   const fetch = store.fetch ?? globalThis.fetch.bind(globalThis);
-  const result = await sendChange(claim.value.session, change, { fetch, keep });
+  // Says which status the provider refused the change with, or what failed.
+  const report = (details) => log("provider refused or failed", details);
+  const result = await sendChange(claim.value.session, change, { fetch, keep, report });
   try {
     // Even a change that is undone before the next read retires every
     // selection made before it.
@@ -390,8 +398,9 @@ export async function submit(store, id, digest, sourceId, change, keep) {
       sourceId: crypto.randomUUID(),
       readUntil: 0,
     });
-  } catch {
+  } catch (error) {
     // The owner revoked the account meanwhile. The next read will fail.
+    log("change not settled", { error });
   }
   return result;
 }

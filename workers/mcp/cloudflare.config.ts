@@ -8,6 +8,10 @@ export default defineConfig({
     compatibilityDate: "2026-12-17",
     workersDev: false,
     previewUrls: false,
+    // docs/logs.md says what the logs hold and why there are no traces. A later
+    // compatibility date may turn them on together with the logs. No address
+    // here has a query, but a caller could still put a secret there.
+    observability: { enabled: true, redactQueryString: true, traces: { enabled: false } },
     assets: { runWorkerFirst: true, htmlHandling: "none" },
     env: {
       MCP_HOST: bindings.secret(),

@@ -450,8 +450,16 @@ async function searchItems({ offset = 0, snapshot: expected = null, ...filter },
   };
 }
 
-export async function readTool(name, args, source, now = Date.now) {
+export async function readTool(name, args, account, now = Date.now) {
   check(Object.hasOwn(inputs, name));
+  // Null says only that Vault has no answer. Its own log has the reason.
+  const source = {
+    async read(request) {
+      const answer = await account.read(request);
+      check(answer !== null, "no answer from Vault");
+      return answer;
+    },
+  };
   const input = v.parse(inputs[name], args);
   if (name === "list_changes") return await readChanges(input, source);
   const expected = input.snapshot ?? null;

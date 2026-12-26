@@ -1,5 +1,6 @@
 import { authorize } from "./access.mjs";
-import { accountLabel, check, exact, fingerprint } from "../wire.mjs";
+import { known, log, timed } from "../log.mjs";
+import { accountLabel, check, concealed, exact, fingerprint } from "../wire.mjs";
 import { opened } from "../open.mjs";
 import { generation, newTicket } from "../ticket.mjs";
 
@@ -93,15 +94,19 @@ async function connectedAccount(sync) {
     const account = await sync.account();
     accountLabel(account);
     return account;
-  } catch {
+  } catch (error) {
+    log("account not shown", { error });
     return null;
   }
 }
+const operations = ["state", "saved", "clear-saved", "start", "revoke", "relay", "finish"];
 async function operation(request, env) {
   const input = await json(request);
-  return await opened(env.OWNER_SYNC, env.ENROLL_SYNC_TOKEN, (sync) =>
-    opened(env.OWNER_VAULT, env.ENROLL_VAULT_TOKEN, (vault) => perform(input, sync, vault)),
-  );
+  const run = () =>
+    opened(env.OWNER_SYNC, env.ENROLL_SYNC_TOKEN, (sync) =>
+      opened(env.OWNER_VAULT, env.ENROLL_VAULT_TOKEN, (vault) => perform(input, sync, vault)),
+    );
+  return await timed("owner request", { operation: known(input?.op, operations) }, run);
 }
 async function perform(input, sync, vault) {
   const { op, id } = input;
@@ -129,7 +134,7 @@ async function perform(input, sync, vault) {
   if (op === "start" || op === "revoke") {
     exact(input, op === "start" ? ["op", "revision", "server"] : ["op", "revision"]);
     const { syncId, vaultId, visible } = await inspect(sync, vault);
-    check(visible.revision === input.revision);
+    check(visible.revision === input.revision, "connection changed");
     if (op === "revoke") {
       const result = await Promise.allSettled([vault.revoke(vaultId), sync.revoke(syncId)]);
       check(result.every((item) => item.status === "fulfilled" && item.value === true));
@@ -150,10 +155,10 @@ async function perform(input, sync, vault) {
         check(key.kty === "EC" && key.crv === "P-256");
       }
       check(syncKey.x !== vaultKey.x);
-    } catch {
+    } catch (error) {
       // One half alone is of no use. Do not leave it pending.
       await Promise.allSettled([sync.revoke(ticket.id), vault.revoke(ticket.id)]);
-      throw new Error("unavailable");
+      throw concealed(error);
     }
     // Lets the page clear this attempt, and no other one, if it fails.
     const pending = await revisionOf(ticket.id, ticket.id);
@@ -176,12 +181,12 @@ async function perform(input, sync, vault) {
   // fresh ciphertext from Sync and verifying the owner's sealed digest.
   check((await sync.stage(id, input.sync)) === true);
   try {
-    check((await vault.stage(id, input.vault)) === true);
-  } catch {
+    check((await vault.stage(id, input.vault)) === true, "connection not activated");
+  } catch (error) {
     // Only the invocation that consumed this exact Sync grant can clean
     // up a partial activation. A replay cannot revoke a successful one.
     await Promise.allSettled([sync.revoke(id), vault.revoke(id)]);
-    throw new Error("unavailable");
+    throw concealed(error);
   }
   const current = await inspect(sync, vault);
   check(current.visible.state === "active" && current.vaultId === id);
@@ -224,9 +229,10 @@ export async function owner(request, env, resolveKeys) {
     if (request.method !== "GET") return respond(405);
     const [name, type] = assets.get(url.pathname);
     const asset = await env.ASSETS.fetch(new Request(new URL(base + "/" + name, url.origin)));
-    check(asset.status === 200);
+    check(asset.status === 200, "status " + asset.status);
     return respond(200, asset.body, type);
-  } catch {
+  } catch (error) {
+    log("owner page failed", { error });
     return respond(409);
   }
 }

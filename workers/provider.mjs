@@ -8,14 +8,10 @@ import {
   createPasskeyAssertion,
   matchingPasskeys,
 } from "../packages/provider/src/passkeys/index.ts";
+import { concealed, dataOf, unavailable } from "./wire.mjs";
 
 // Opening items costs CPU time. One search opens at most this many.
 export const scanLimit = 2000;
-
-function requireValue(result) {
-  if (!result?.ok) throw new Error("unavailable");
-  return result.data;
-}
 
 // This metadata comes exclusively from the verified envelope. Never accept
 // permission flags, folder ciphertexts or a clock from a management caller.
@@ -23,7 +19,7 @@ function managementRead({ encryptedMetadata: { folders, collections } }, selecti
   const ids = new Set();
   for (const group of [...folders, ...collections]) {
     const id = group.id.toLowerCase();
-    if (ids.has(id)) throw new Error("unavailable");
+    if (ids.has(id)) throw unavailable();
     ids.add(id);
   }
   const { op, offset } = selection;
@@ -38,7 +34,7 @@ function managementRead({ encryptedMetadata: { folders, collections } }, selecti
 }
 
 function admit(envelope, enrollment, allowUnsupported) {
-  const data = requireValue(admitPreparedBitwardenAccount(envelope, enrollment.profile));
+  const data = dataOf(admitPreparedBitwardenAccount(envelope, enrollment.profile));
   const own = enrollment.metadata;
   // The pinned mapper strips unsupported kinds to unique ID/reason markers.
   // Only the management channel can report those omissions to the caller.
@@ -55,7 +51,7 @@ function admit(envelope, enrollment, allowUnsupported) {
     ) ||
     !data.uriMatchContext
   )
-    throw new Error("unavailable");
+    throw unavailable();
   return data;
 }
 
@@ -97,7 +93,7 @@ export async function openCopies(openSnapshot, envelope, enrollment, copies) {
   };
   const views = [];
   for (const copy of copies) {
-    if (copy.organizationId) throw new Error("unavailable");
+    if (copy.organizationId) throw unavailable();
     let opened;
     try {
       opened = await openSnapshot(JSON.stringify({ ...shared, ciphers: [copy] }), isTotpSeed);
@@ -157,17 +153,17 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
     } else if (logins) {
       // The personal logins only. No other item is opened.
       ciphers = ciphers.filter(({ type, organizationId }) => type === 1 && !organizationId);
-      if (ciphers.length > scanLimit) throw new Error("unavailable");
+      if (ciphers.length > scanLimit) throw unavailable("too many logins");
     } else if (selection.op === "search") {
       ciphers = ciphers.slice(selection.offset, selection.offset + scanLimit);
     } else if (["field", "assertion", "item"].includes(selection.op)) {
       ciphers = ciphers.filter((cipher) => cipher.id === selection.item);
-      if (ciphers.length !== 1) throw new Error("unavailable");
+      if (ciphers.length !== 1) throw unavailable("no such item");
     } else if (selection.op === "fields") {
       const wanted = new Set(selection.items);
       ciphers = ciphers.filter((cipher) => wanted.has(cipher.id));
-      if (ciphers.length !== selection.items.length) throw new Error("unavailable");
-    } else throw new Error("unavailable");
+      if (ciphers.length !== selection.items.length) throw unavailable();
+    } else throw unavailable();
   }
   const args = {
     ...unlockInput(data, enrollment),
@@ -190,7 +186,7 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
         // Null stands for an item of a newer type that does not open.
         items.some((item, index) => item !== null && item.id !== ciphers[index].id)
       )
-        throw new Error("unavailable");
+        throw unavailable();
       return { securityVersion, close: () => opened.free() };
     }
     return {
@@ -200,9 +196,9 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
       opened,
       close: () => opened.free(),
     };
-  } catch {
+  } catch (error) {
     opened.free();
-    throw new Error("unavailable");
+    throw concealed(error);
   }
 }
 
@@ -218,19 +214,19 @@ export async function signSelection(provider, binding, id, input, managed = fals
     !["always", "activation"].includes(policy.presence) ||
     !["always", "never"].includes(policy.verification)
   )
-    throw new Error("denied");
+    throw unavailable("denied");
   const asked = { origin, request, userActivation, policy };
   const admission = admitGetRequest(
     managed ? { ...asked, conditional: true, relatedRpId: input.relatedRpId } : asked,
   );
-  if (admission.kind !== "claim") throw new Error("denied");
+  if (admission.kind !== "claim") throw unavailable("denied");
   const item = provider.items.find((row) => row.id === id && row.type === 1 && !row.inactive);
-  const list = requireValue(
+  const list = dataOf(
     mapLocalPasskeyCredentials({ ...binding, itemId: id, credentials: item?.credentials }),
   );
   const [credential] = matchingPasskeys(admission.request, list);
   if (list.length !== 1 || !credential || credential.credentialId !== credentialId)
-    throw new Error("denied");
+    throw unavailable("denied");
   const assertion = await createPasskeyAssertion(admission.request, credential, (auth, hash) =>
     provider.opened.signAssertion(id, admission.request.rpId, auth, hash),
   );

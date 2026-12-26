@@ -7,6 +7,8 @@ import {
   stampOf,
   fingerprint,
   parse,
+  step,
+  unavailable,
 } from "../wire.mjs";
 import { binding, connectionId, generation, live } from "../ticket.mjs";
 import { manage } from "./management.mjs";
@@ -95,7 +97,7 @@ async function verify(source, openSnapshot, id, value, ciphertext, collect = fal
     provider.close();
   }
   const account = await accountDigest(data);
-  await confirmSource(source, id, record.digest, value.sourceId);
+  await step("confirm", () => confirmSource(source, id, record.digest, value.sourceId));
   return { account, listing };
 }
 
@@ -107,7 +109,7 @@ export async function activate(store, source, openSnapshot, id, payload) {
   const content = await unseal(privateKey, "vault", binding(ticket, "stage"), payload);
   exact(content, ["enrollment", "digest"]);
   admit(content.enrollment, ticket);
-  const { ciphertext, sourceId } = await pullSource(source, id, false);
+  const { ciphertext, sourceId } = await step("sync", () => pullSource(source, id, false));
   const value = { ...content, snapshotId: crypto.randomUUID() };
   if (sourceId !== undefined) value.sourceId = sourceId;
   const { account } = await verify(source, openSnapshot, id, value, ciphertext);
@@ -128,7 +130,7 @@ async function advance(store, source, openSnapshot, prior, incoming, catalog) {
   if ((await accountDigest(data)) !== prior.value.account) {
     // Drop the key instead of letting a rollback re-enable this account.
     await store.swap(prior, "active", { disabled: true });
-    throw new Error("unavailable");
+    throw unavailable("another account or key");
   }
   const next = { ...prior.value, digest, snapshotId: crypto.randomUUID() };
   if (sourceId !== undefined) next.sourceId = sourceId;
@@ -148,7 +150,7 @@ async function advance(store, source, openSnapshot, prior, incoming, catalog) {
 // enrollment independently of request arguments. Management never opts in.
 export async function freshAccount(store, source, openSnapshot, session, catalog = false) {
   const starting = await store.load();
-  check(starting.phase === "active" && starting.value.enrollment);
+  check(starting.phase === "active" && starting.value.enrollment, "not connected");
   const { id } = starting;
   if (session) {
     check(session.connectionId === connectionId && session.keyGeneration === id);
@@ -159,8 +161,8 @@ export async function freshAccount(store, source, openSnapshot, session, catalog
   // the fixed provider. Never use a digest or ciphertext from the MCP caller.
   const pinned = Object.hasOwn(starting.value, "sourceId");
   if (pinned) generation(starting.value.sourceId);
-  const incoming = await pullSource(source, id, pinned || session);
-  check(store.status().id === id);
+  const incoming = await step("sync", () => pullSource(source, id, pinned || session));
+  check(store.status().id === id, "connection changed");
   const { selected, listing } = await advance(
     store,
     source,
@@ -187,7 +189,7 @@ export async function freshAccount(store, source, openSnapshot, session, catalog
     async confirm(connection, stamp, digest) {
       check(connection === connectionId && expected === digest);
       sameStamp(stamp, held);
-      await confirmSource(source, id, digest, sourceId);
+      await step("confirm", () => confirmSource(source, id, digest, sourceId));
       const current = await store.load();
       return current.id === id && current.phase === "active" && current.version === version;
     },

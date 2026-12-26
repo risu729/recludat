@@ -3,6 +3,7 @@
 // and is judged by a fresh read. Errors never say more than a fixed reason.
 import { contentOf, digestOf, foldersOf, patch, sshKeyOf, updateOf } from "../cipher.mjs";
 import { encryptChange } from "../provider.mjs";
+import { log } from "../log.mjs";
 import { connectionId, generation } from "../ticket.mjs";
 import { accountTypes, contents, slotNames } from "../values.mjs";
 import { check, exact, fingerprint, stampOf } from "../wire.mjs";
@@ -530,8 +531,9 @@ async function drop(source, id, { op, id: itemId, operation }) {
   if (!copied.includes(op)) return;
   try {
     await source.discard(id, itemId, operation);
-  } catch {
+  } catch (error) {
     // The copy stays until it expires.
+    log("kept version not discarded", { error });
   }
 }
 
@@ -670,8 +672,9 @@ async function attempt(deps, request, intent, progress, clock) {
     answer = plan.version
       ? await source.replace(id, record.digest, before.sourceId, plan.change, plan.version)
       : await source.submit(id, record.digest, before.sourceId, plan.change);
-  } catch {
+  } catch (error) {
     // The request may have left. Only a fresh read can tell.
+    log("answer of the change lost", { operation: op, error });
   }
   if (Object.hasOwn(unsent, answer)) {
     await drop(source, id, entry);
@@ -705,7 +708,8 @@ export async function changeAccount(deps, input, clock = Date.now) {
   const progress = { sent: false };
   try {
     return await attempt(deps, request, intent, progress, clock);
-  } catch {
+  } catch (error) {
+    log("change stopped", { operation: op, sent: progress.sent, error });
     if (progress.sent) return outcome("unknown", args.id ?? null);
     // An earlier call with these arguments may have sent the change. Then the
     // journal still has it. Without an entry nothing has left.
