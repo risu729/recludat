@@ -22,6 +22,11 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
   assert.equal(config.workersDev, false);
   assert.equal(config.previewUrls, false);
   assert.equal(config.compatibilityDate, compatibilityDate);
+  // Logs, but no traces.
+  assert.deepEqual(
+    config.observability,
+    worker === "mcp" ? { enabled: true, redactQueryString: true } : { enabled: true },
+  );
   // Sync's requests to the server that the owner names stay public ones.
   assert.deepEqual(
     config.compatibilityFlags ?? [],

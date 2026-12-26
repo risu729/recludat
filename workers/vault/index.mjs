@@ -6,11 +6,13 @@ import { expireKept } from "../retention.mjs";
 import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
 import { changeAccount } from "./changes.mjs";
-import { createHost, createTurns } from "./host.mjs";
+import { createHost, createTurns, hostOperations } from "./host.mjs";
 import { readHistory, readItem } from "./history.mjs";
 import { Journal } from "./journal.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
+import { known, log, outcomeOf, reported, timed } from "../log.mjs";
+import { operations as changeOperations } from "../values.mjs";
 import { check, identifier } from "../wire.mjs";
 import { collect, disconnected, loginRequest, readLogin, sign, signRequest } from "./login.mjs";
 import { manage } from "./management.mjs";
@@ -19,6 +21,8 @@ import { publish, exchange } from "./operations.mjs";
 import { readReceipts, Receipts } from "./receipts.mjs";
 
 initSync({ module });
+const readOperations = ["changes", "folders", "history", "item", "search"];
+
 export class VaultState extends DurableObject {
   #store;
   #journal;
@@ -49,7 +53,7 @@ export class VaultState extends DurableObject {
         read: (request) => this.#read(request),
       },
       "write-v1": { change: (request) => this.#change(request) },
-      "enroll-v1": {
+      "enroll-v1": reported("enrollment", {
         status: () => this.#store.ownerStatus(),
         begin: (expected, ticket) => this.#begin(expected, ticket),
         stage: (id, payload) => this.#stage(id, payload),
@@ -57,10 +61,11 @@ export class VaultState extends DurableObject {
         // Change records outlive a revoke, so the owner needs a way to delete them.
         receiptCount: () => this.#receipts.count(),
         clearReceipts: () => this.#clearReceipts(),
-      },
+      }),
       "browser-v1": {
-        session: () => this.#host.session().catch(() => null),
-        request: (session, body) => this.#host.request(session, body).catch(() => null),
+        session: () => this.#browser("session", () => this.#host.session()),
+        request: (session, body) =>
+          this.#browser(known(body?.op, hostOperations), () => this.#host.request(session, body)),
         end: (launchId) => this.#host.end(launchId),
       },
     };
@@ -71,22 +76,33 @@ export class VaultState extends DurableObject {
     check(await calledBy(token, { account, workers: [worker], audience }));
     return grant(operations[scope]);
   }
+  async #browser(operation, run) {
+    return await timed("browser", { operation }, run).catch(() => null);
+  }
   // What the owner released to a Worker outside Recludat, or a reason. The caller
   // gets a plain value in one call, so nothing stays open for it.
   login(token, input) {
-    return this.#released(token, collect, loginRequest(input));
+    return this.#released("login", token, collect, loginRequest(input));
   }
   assertion(token, input, options) {
-    return this.#released(token, sign, signRequest(input, options));
+    return this.#released("assertion", token, sign, signRequest(input, options));
   }
-  async #released(token, answer, request) {
+  async #released(operation, token, answer, request) {
     const { ACCOUNT_ID: account, KOGANE_WORKER_IDS: ids } = this.env;
     const audience = "recludat-vault/kogane-login-v1";
-    if (!request) return { status: "refused" };
+    if (!request) {
+      log("login request not valid", { operation });
+      return { status: "refused" };
+    }
     try {
       const worker = await calledBy(token, { account, workers: ids.split(","), audience });
       if (!worker) return { status: "refused" };
-      return await this.#turns(() => this.#login(answer, request, worker));
+      return await timed(
+        "login",
+        { operation, worker },
+        () => this.#turns(() => this.#login(answer, request, worker)),
+        outcomeOf,
+      );
     } catch {
       return { status: "unavailable" };
     }
@@ -106,8 +122,10 @@ export class VaultState extends DurableObject {
     return await opened(this.env.PROVIDER, this.env.SOURCE_TOKEN, use);
   }
   async alarm() {
-    await this.#store.expire(this.ctx.storage);
-    await expireKept(this.#receipts, this.ctx.storage);
+    await timed("alarm", {}, async () => {
+      await this.#store.expire(this.ctx.storage);
+      await expireKept(this.#receipts, this.ctx.storage);
+    });
   }
   #clearReceipts() {
     this.#receipts.clear();
@@ -128,23 +146,28 @@ export class VaultState extends DurableObject {
       return await this.#source((source) =>
         activate(this.#store, source, openSnapshot, id, payload),
       );
-    } catch {
+    } catch (error) {
+      log("connection not activated", { error });
       return false;
     }
   }
   async #read(request) {
     try {
-      if (request.op === "changes")
-        return await readReceipts({ store: this.#store, receipts: this.#receipts }, request);
-      const withVersions = { history: readHistory, item: readItem }[request.op];
-      const read = (source) =>
-        withVersions
-          ? withVersions({ store: this.#store, notes: this.#notes, source, openSnapshot }, request)
-          : readAccount(this.#store, source, openSnapshot, request);
-      return await this.#turns(() => this.#source(read));
+      const operation = known(request.op, readOperations);
+      return await timed("read", { operation }, () => this.#answer(request));
     } catch {
       return null;
     }
+  }
+  async #answer(request) {
+    if (request.op === "changes")
+      return await readReceipts({ store: this.#store, receipts: this.#receipts }, request);
+    const withVersions = { history: readHistory, item: readItem }[request.op];
+    const read = (source) =>
+      withVersions
+        ? withVersions({ store: this.#store, notes: this.#notes, source, openSnapshot }, request)
+        : readAccount(this.#store, source, openSnapshot, request);
+    return await this.#turns(() => this.#source(read));
   }
   async #change(request) {
     const deps = {
@@ -156,8 +179,8 @@ export class VaultState extends DurableObject {
       prepareChange,
       scheduleExpiry: () => expireKept(this.#receipts, this.ctx.storage),
     };
-    try {
-      return await this.#turns(() => {
+    const send = () =>
+      this.#turns(() => {
         let started = false;
         const run = (source) => {
           started = true;
@@ -166,9 +189,13 @@ export class VaultState extends DurableObject {
         // Without Sync nothing is sent. The journal still knows an earlier call.
         return this.#source(run).catch((error) => {
           if (started) throw error;
+          log("Sync not reached", { error });
           return run({});
         });
       });
+    try {
+      const operation = known(request.op, changeOperations);
+      return await timed("change", { operation }, send, outcomeOf);
     } catch {
       return null;
     }
@@ -181,14 +208,16 @@ export class SyncIngress extends WorkerEntrypoint {
     try {
       identifier(connectionId);
       return (await this.env.CONTROL.begin(connectionId)) === true;
-    } catch {
+    } catch (error) {
+      log("refresh not started", { error });
       return false;
     }
   }
   async publish(connectionId, stamp, ciphertext) {
     try {
       return await publish(this.env.CONTROL, openSnapshot, connectionId, stamp, ciphertext);
-    } catch {
+    } catch (error) {
+      log("refresh not stored", { error });
       return false;
     }
   }
@@ -261,10 +290,14 @@ export class KoganeLogin extends WorkerEntrypoint {
   async #ask(method, token, ...options) {
     try {
       const { consumer, ...input } = this.ctx.props;
-      if (consumer !== "kogane") return { status: "refused" };
+      if (consumer !== "kogane") {
+        log("login request not valid", { operation: method });
+        return { status: "refused" };
+      }
       const state = this.ctx.exports.VaultState.getByName("primary");
       return await state[method](token, input, ...options);
-    } catch {
+    } catch (error) {
+      log("login not answered", { operation: method, error });
       return { status: "unavailable" };
     }
   }

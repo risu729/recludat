@@ -2,7 +2,8 @@
 // The host keeps the session from its own launch record. The guest supplies
 // only the body, which never selects an account, an enrollment or a launch.
 import { connectionId, generation } from "../ticket.mjs";
-import { check, exact } from "../wire.mjs";
+import { log } from "../log.mjs";
+import { check, exact, unavailable } from "../wire.mjs";
 import { exchangeManaged, scanManaged, usernamesManaged } from "./managed.mjs";
 
 // Pateat cancels a read after this time as well.
@@ -13,6 +14,10 @@ const maxScans = 8;
 const maxRequests = 4;
 // Reads of all launches and of management that wait or run.
 const maxTurns = 32;
+// A shorter wait for a turn is not worth a line in the log.
+const longWaitMs = 1000;
+// What the body of a request can name.
+export const hostOperations = ["scan", "page", "finish", "exchange", "usernames"];
 
 // Sync answers one provider read at a time and refuses the rest. Give the
 // account's readers turns, so that two browsers do not fail each other. A read
@@ -21,14 +26,18 @@ export function createTurns() {
   let last = Promise.resolve();
   let count = 0;
   return async (run) => {
-    check(count < maxTurns);
+    check(count < maxTurns, "too many readers wait");
+    const ahead = count;
     count++;
+    const asked = Date.now();
     let held;
-    const turn = last.then(() =>
-      run((work) => {
+    const turn = last.then(() => {
+      const ms = Date.now() - asked;
+      if (ms >= longWaitMs) log("waited for a turn", { ahead, ms });
+      return run((work) => {
         held = work;
-      }),
-    );
+      });
+    });
     last = turn
       .catch(() => {})
       .then(() => held)
@@ -56,7 +65,7 @@ export function createHost(deps, turns = createTurns()) {
 
   async function inTurn(launchId, run) {
     const count = requests.get(launchId) ?? 0;
-    check(count < maxRequests);
+    check(count < maxRequests, "too many requests of one launch");
     requests.set(launchId, count + 1);
     try {
       return await turns(run);
@@ -73,16 +82,16 @@ export function createHost(deps, turns = createTurns()) {
       older.close();
       await older.result.catch(() => {});
     }
-    check(working < maxScans);
+    check(working < maxScans, "too many scans");
     const opened = Promise.withResolvers();
     const finished = Promise.withResolvers();
     const scan = { id: crypto.randomUUID(), closed: false };
-    const timer = setTimeout(() => scan.close(), scanLimitMs);
-    scan.close = () => {
+    const timer = setTimeout(() => scan.close("scan took too long"), scanLimitMs);
+    scan.close = (reason = "scan closed") => {
       scan.closed = true;
       clearTimeout(timer);
       if (scans.get(launchId) === scan) scans.delete(launchId);
-      const failure = new Error("unavailable");
+      const failure = unavailable(reason);
       opened.reject(failure);
       finished.reject(failure);
     };
@@ -124,7 +133,7 @@ export function createHost(deps, turns = createTurns()) {
   function running(launchId, id) {
     generation(id);
     const scan = scans.get(launchId);
-    check(scan?.id === id && scan.send);
+    check(scan?.id === id && scan.send, "no such scan");
     return scan;
   }
 

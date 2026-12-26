@@ -1,5 +1,7 @@
 import { RpcTarget } from "cloudflare:workers";
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
+import { log } from "./log.mjs";
+import { unavailable } from "./wire.mjs";
 
 // Cloudflare signs a token that names the Worker it was issued to. Only that
 // Worker's binding can ask for one, so the token identifies the calling Worker.
@@ -33,9 +35,12 @@ function signingKeys(issuer) {
 // deployed Workers and for this audience. Otherwise undefined. Throws if the
 // keys cannot be read, which says nothing about the caller.
 export async function calledBy(token, { account, workers, audience }) {
+  const refuse = (error) => {
+    log("caller refused", { audience, error });
+  };
   try {
-    if (![account, ...workers].every((id) => hex.test(id))) return undefined;
-    if (typeof token !== "string" || token.length > 8192) return undefined;
+    if (![account, ...workers].every((id) => hex.test(id))) return refuse(unavailable("no ID"));
+    if (typeof token !== "string" || token.length > 8192) return refuse(unavailable("no token"));
     const issuer = "https://oidc.cloudflare.com/accounts/" + account;
     const { payload } = await jwtVerify(token, signingKeys(issuer), {
       issuer,
@@ -45,11 +50,16 @@ export async function calledBy(token, { account, workers, audience }) {
       // Tokens are valid from the second in which they are issued.
       clockTolerance: 10,
     });
-    if ([payload.aud].flat().length !== 1 || payload.execution !== "deployed") return undefined;
-    return workers.find((id) => payload.sub === "worker:" + id);
+    if ([payload.aud].flat().length !== 1 || payload.execution !== "deployed")
+      return refuse(unavailable("not a deployed Worker"));
+    const worker = workers.find((id) => payload.sub === "worker:" + id);
+    return worker ?? refuse(unavailable("not a listed Worker"));
   } catch (error) {
-    if (error instanceof Unavailable) throw error;
-    return undefined;
+    if (error instanceof Unavailable) {
+      log("signing keys not read", { audience });
+      throw error;
+    }
+    return refuse(error);
   }
 }
 

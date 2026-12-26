@@ -6,7 +6,7 @@ import * as v from "valibot";
 import { tokenClaims, uuid } from "../packages/provider/src/account-response.ts";
 import { bitwardenEmail } from "../packages/provider/src/email.ts";
 import { createBitwardenTransport } from "../packages/provider/src/transport.ts";
-import { check, identifier, serverEnvironment } from "../workers/wire.mjs";
+import { check, concealed, dataOf, identifier, serverEnvironment } from "../workers/wire.mjs";
 import {
   PROVIDER_REQUEST_LIMIT,
   PROVIDER_RESPONSE_LIMIT,
@@ -57,8 +57,8 @@ export function admitRelayRequest(input) {
     const checked = v.safeParse(schema, request);
     check(checked.success);
     return checked.output;
-  } catch {
-    throw new Error("unavailable");
+  } catch (error) {
+    throw concealed(error);
   }
 }
 
@@ -135,10 +135,11 @@ export async function relayProvider(input, options) {
         signal,
       );
     }
-    check(result.ok && !signal?.aborted);
-    checkSize(result.data, limit);
-    return result.data;
-  } catch {
-    throw new Error("unavailable");
+    const data = dataOf(result);
+    check(!signal?.aborted, "aborted");
+    checkSize(data, limit);
+    return data;
+  } catch (error) {
+    throw concealed(error);
   }
 }

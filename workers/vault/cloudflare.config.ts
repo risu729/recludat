@@ -23,6 +23,8 @@ export default defineConfig({
     compatibilityDate: "2026-12-17",
     workersDev: false,
     previewUrls: false,
+    // docs/logs.md says what the logs hold.
+    observability: { enabled: true },
     exports: {
       SyncIngress: exports.worker(),
       Pateat: exports.worker(),

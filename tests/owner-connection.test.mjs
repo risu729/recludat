@@ -17,6 +17,7 @@ import { email as serverEmail, seed, start } from "./vaultwarden.mjs";
 import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
 import { rawFixture } from "./fixtures.mjs";
 import { guest } from "./guest.mjs";
+import { assertClean, recorder, settled, textsOf } from "./logs.mjs";
 import { passkeyRecord } from "./records.mjs";
 import { compare } from "./setup.mjs";
 import { checkAssertion, request as options } from "./webauthn.mjs";
@@ -338,40 +339,45 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
     }
   };
   const runtime = (handler) => ({ outboundService: { type: "fetcher", handler } });
+  const recludat = [
+    output(
+      "mcp",
+      {
+        ...Object.fromEntries(
+          Object.entries({ ...conf, MCP_HOST: new URL(base).host }).map(([key, v]) => [
+            key,
+            text(v),
+          ]),
+        ),
+        ...callers.mcp,
+      },
+      "recludat-mcp",
+      runtime((req) => {
+        assert.ok(req.url === conf.ACCESS_ISSUER + "/cdn-cgi/access/certs");
+        return Response.json({ keys: [jwk] });
+      }),
+    ),
+    output(
+      "vault",
+      { PROTECTION_KEY: protectedKey(), ...callers.vault },
+      "recludat-vault",
+      network(),
+    ),
+    output(
+      "sync",
+      { PROTECTION_KEY: protectedKey(), ...callers.sync },
+      "recludat-sync",
+      runtime(provider),
+    ),
+  ];
+  const logs = recorder(...recludat);
   const mf = new Miniflare({
     log: new Log(LogLevel.ERROR),
     cf: false,
     unsafeInspectDurableObjects: true,
     workers: [
-      output(
-        "mcp",
-        {
-          ...Object.fromEntries(
-            Object.entries({ ...conf, MCP_HOST: new URL(base).host }).map(([key, v]) => [
-              key,
-              text(v),
-            ]),
-          ),
-          ...callers.mcp,
-        },
-        "recludat-mcp",
-        runtime((req) => {
-          assert.ok(req.url === conf.ACCESS_ISSUER + "/cdn-cgi/access/certs");
-          return Response.json({ keys: [jwk] });
-        }),
-      ),
-      output(
-        "vault",
-        { PROTECTION_KEY: protectedKey(), ...callers.vault },
-        "recludat-vault",
-        network(),
-      ),
-      output(
-        "sync",
-        { PROTECTION_KEY: protectedKey(), ...callers.sync },
-        "recludat-sync",
-        runtime(provider),
-      ),
+      ...recludat,
+      logs.worker,
       signer(claims),
       fixture("tester", relay, {
         GUEST: service("recludat-sync", "Enrollment"),
@@ -423,6 +429,7 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
     );
   return {
     mf,
+    logs: logs.events,
     events,
     ops,
     client,
@@ -468,7 +475,7 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
   listener.listen(0, "127.0.0.1");
   await once(listener, "listening");
   const base = origin + ":" + listener.address().port;
-  const { mf, events, ops, client, connect, change } = cloud(base, upstream);
+  const { mf, logs, events, ops, client, connect, change } = cloud(base, upstream);
   const email = vaultwarden ? serverEmail : v1Email;
   const history = [];
   let saved;
@@ -479,6 +486,14 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
       headers: { ...apiHeaders, origin: base },
       body: JSON.stringify(message),
     });
+  // What the tools were given and returned. No log can hold any of it.
+  const told = [];
+  const callTool = client.callTool.bind(client);
+  client.callTool = async (request) => {
+    const answer = await callTool(request);
+    if (!answer.isError) told.push(request.arguments, answer.content[0].text);
+    return answer;
+  };
   const search = (args = {}) => client.callTool({ name: "search_items", arguments: args });
   let browser;
   listener.on("request", async (req, reply) => {
@@ -703,7 +718,7 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     });
     assert.equal(await tester.PATEAT.exchange(catalog), null);
     assert.deepEqual(ops, signIn);
-    await check({ client, ops, search, change, tester, mf });
+    await check({ client, ops, search, change, tester, mf, told });
     await page.click("#revoke");
     await page.click("#confirm");
     await checkUi("#reconnect");
@@ -719,6 +734,11 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     assert.deepEqual(await kept("clear-saved"), { ok: true });
     assert.deepEqual(await kept("saved"), { versions: 0, changes: 0 });
     assert.deepEqual(events, []);
+    await settled(logs);
+    const lines = assertClean(logs, [email, v1Password, "123456", jwt, tools, ...textsOf(told)]);
+    // Each Worker wrote its own lines.
+    for (const message of ["owner request", "enrollment", "provider read"])
+      assert.ok(lines.some((line) => line.message === message && !line.error));
   } finally {
     listener.closeAllConnections();
     listener.close();
@@ -815,7 +835,7 @@ test("Only the binding with the write scope can change the vault", () => {
 
 test("A listed Worker gets the login released to it through the packaged Workers", async () => {
   const [worker, another] = collectors;
-  const [username, password] = ["user", "secret"];
+  const [username, password] = ["Synthetic name", "Synthetic secret"];
   const mark = worker + "+username+password+totp," + another + "+passkey";
   let record;
   await compare("uri-passkey", async ({ enrollment }) => {
@@ -826,7 +846,8 @@ test("A listed Worker gets the login released to it through the packaged Workers
     Object.assign(sync.ciphers[0], record);
     return sync;
   };
-  const check = async ({ search, change, mf, ops }) => {
+  const check = async ({ search, change, mf, ops, told }) => {
+    told.push(username, password);
     const call = await testerOf(mf);
     const ask = async (id, method = "login", ...args) => {
       const token = await caller("recludat-vault/kogane-login-v1", id);
@@ -866,7 +887,7 @@ test("A listed Worker gets the login released to it through the packaged Workers
 
 test("Lustret's Worker reads the catalog and a value through the packaged Workers", () => {
   const records = () => rawFixture("uri-totp").sync;
-  const check = async ({ change, mf, ops }) => {
+  const check = async ({ change, mf, ops, told }) => {
     const call = await testerOf(mf);
     const ask = async (method, ...args) => {
       const token = await caller("recludat-vault/browser-v1", lustret);
@@ -889,6 +910,7 @@ test("Lustret's Worker reads the catalog and a value through the packaged Worker
     const [{ id }] = catalog.items;
     const { value } = await selection(revision).field(catalog, id, "login.password", false);
     assert.ok(value.length > 0);
+    told.push(catalog.items, value);
     assert.deepEqual(await scan(revision), { kind: "unchanged", revision });
     assert.deepEqual(ops.slice(count), ["sync", "sync", "sync"]);
     // A failure gives no reason, and an ended launch loses its scan.

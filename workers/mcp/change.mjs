@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { log } from "../log.mjs";
 import { accountTypes, contents, slotNames } from "../values.mjs";
 import { check } from "../wire.mjs";
 import { visibleField } from "../visible.mjs";
@@ -445,12 +446,16 @@ export async function changeTool(name, input, target) {
   try {
     reply = await target.change({ op, snapshot: expected, args: typed });
     if (reply === null) return unknown;
-  } catch {
+  } catch (error) {
     // The change may have been sent before the connection failed.
+    log("change not answered", { operation: op, error });
     return unknown;
   }
   const parsed = v.safeParse(result, reply);
-  if (!parsed.success) return unknown;
+  if (!parsed.success) {
+    log("answer of the change not valid", { operation: op });
+    return unknown;
+  }
   const { output } = parsed;
   check((output.status === "refused") === (output.reason !== null));
   return output;

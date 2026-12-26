@@ -48,6 +48,9 @@ failure. Before the token was required, a
 [trial](research/README.md#december-25--tokens-that-identify-a-worker) tested it
 on the deployed Workers.
 
+Callers get the same answer to every failure. The reason goes only to the
+[logs](logs.md), which hold no value of the vault.
+
 Two bindings come from outside this repository.
 [Lustret](#managed-pateat) opens `Browser`, for the audience `browser-v1`. The
 Workers of [Kogane](#logins-for-kogane) send the token with their call, for the

@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { log } from "../log.mjs";
 
 // Reuse only public signing keys. Every request still needs a current
 // application claim for this audience and this user.
@@ -42,7 +43,8 @@ export async function authorize(request, env, resolve = signingKeys) {
       return 401;
     if (payload.sub !== owner || payload.common_name) return 403;
     return 200;
-  } catch {
+  } catch (error) {
+    log("sign-in refused", { error });
     return 401;
   }
 }

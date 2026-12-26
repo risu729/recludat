@@ -1,4 +1,13 @@
-import { check, exact, identifier, parse, fingerprint, stampOf, sameStamp } from "../wire.mjs";
+import {
+  check,
+  exact,
+  identifier,
+  parse,
+  fingerprint,
+  stampOf,
+  sameStamp,
+  step,
+} from "../wire.mjs";
 import { openProvider, readField, signSelection } from "../provider.mjs";
 import { cipherFieldEvidence } from "../../packages/provider/src/field-evidence.ts";
 
@@ -21,7 +30,9 @@ export async function openVerified(openSnapshot, record, ciphertext, selection) 
   check((await fingerprint(ciphertext)) === record.digest);
   const data = parse(ciphertext, 16 * 1024 * 1024);
   if (selection?.op === "catalog") data.ciphers = data.ciphers.filter(forPateat);
-  const provider = await openProvider(openSnapshot, data, record.enrollment, selection);
+  const provider = await step("open", () =>
+    openProvider(openSnapshot, data, record.enrollment, selection),
+  );
   return { provider, data };
 }
 

@@ -24,6 +24,7 @@ verifier and one-time codes during sign-in.
 
 - [Registration, disclosure policy and recovery](docs/management.md)
 - [Trust boundaries and current decisions](docs/design.md)
+- [Logs, and what they never hold](docs/logs.md)
 - [Test results, limitations and earlier experiments](docs/research/README.md)
 - [License scopes and source obligations](LICENSING.md)
 

@@ -364,7 +364,7 @@ archiving an item or marking it as a favorite does not advance the date. An item
 can therefore keep the date of another app's edit after Recludat changed it, and
 the reverse.
 
-Recludat does not log arguments. A value given to `set_item_values`,
+Recludat does not [log](logs.md) arguments. A value given to `set_item_values`,
 `create_item` or `add_field` still passes through the MCP client, its model
 provider and the Portal. The
 [Portal's log fields](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/mcp_portal_logs/)

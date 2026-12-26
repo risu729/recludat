@@ -9,6 +9,7 @@ import { secretNames, slots } from "../values.mjs";
 import { shownField } from "../visible.mjs";
 import { check, exact, stampOf } from "../wire.mjs";
 import { freshAccount } from "./account.mjs";
+import { log } from "../log.mjs";
 import { manage, snapshotOf } from "./management.mjs";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
@@ -122,7 +123,7 @@ async function listVersions({ notes, source, openSnapshot }, control, request) {
   const record = control.current(connectionId);
   const stamp = stampOf(record);
   const snapshot = await snapshotOf(stamp);
-  check(request.snapshot === null || request.snapshot === snapshot);
+  check(request.snapshot === null || request.snapshot === snapshot, "stale snapshot");
   const data = JSON.parse(record.ciphertext);
   const named = (entry) => entry.id.toLowerCase() === request.id;
   const folder = data.encryptedMetadata.folders.find(named);
@@ -165,7 +166,10 @@ export async function readItem(deps, input) {
   const { id, snapshot } = input;
   const { control } = await freshAccount(deps.store, deps.source, deps.openSnapshot);
   const request = { id, snapshot, before: null };
-  const kept = await listVersions(deps, control, request).catch(() => null);
+  const kept = await listVersions(deps, control, request).catch((error) => {
+    log("history left out", { error });
+    return null;
+  });
   // Last, so that a current code has not expired meanwhile.
   const reply = await manage(control, deps.openSnapshot, connectionId, input);
   if (!kept) return { ...reply, history: null };

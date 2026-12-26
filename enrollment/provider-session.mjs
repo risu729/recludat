@@ -11,7 +11,7 @@ import {
   normalizeBitwardenProfile,
 } from "../packages/provider/src/environment.ts";
 import { kdfSchema } from "../packages/provider/src/local-crypto-admission.ts";
-import { check, identifier, serverEnvironment } from "../workers/wire.mjs";
+import { check, concealed, dataOf, identifier, serverEnvironment } from "../workers/wire.mjs";
 import { orderPrepared } from "./provider-order.mjs";
 
 const token = v.pipe(v.string(), v.maxLength(16384), v.regex(/^[A-Za-z0-9._~+/-]+=*$/u));
@@ -95,8 +95,8 @@ export function admitProviderSession(input) {
     check(session.email === session.email.toLowerCase());
     check(session.expiresAt <= expiry(session.accessToken, session));
     return session;
-  } catch {
-    throw new Error("unavailable");
+  } catch (error) {
+    throw concealed(error);
   }
 }
 
@@ -110,11 +110,9 @@ export function prepareAccount(binding, authenticated, sync) {
     { newerTypes: true },
   );
   check(mapper.ok);
-  const mapped = mapper.data.map({ connectionId: profile.connectionId, authenticated, sync });
-  check(mapped.ok);
-  const admitted = admitPreparedBitwardenAccount(mapped.data, profile);
-  check(admitted.ok);
-  const prepared = admitted.data;
+  const { connectionId } = profile;
+  const mapped = dataOf(mapper.data.map({ connectionId, authenticated, sync }));
+  const prepared = dataOf(admitPreparedBitwardenAccount(mapped, profile));
   // Retain the mapper's bounded omission markers in the signed-off snapshot.
   // A missing key, a malformed item or unsupported encryption still fails.
   check(

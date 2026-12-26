@@ -1,7 +1,7 @@
 // Private operations behind the browser host (host.mjs). The host
 // supplies the user and enrollment from its own authority on every operation.
 import { connectionId, generation } from "../ticket.mjs";
-import { check, exact, fingerprint, identifier, sameStamp, stampOf } from "../wire.mjs";
+import { check, concealed, exact, fingerprint, identifier, sameStamp, stampOf } from "../wire.mjs";
 import { freshAccount } from "./account.mjs";
 import {
   catalogInput,
@@ -68,9 +68,9 @@ async function deliver(pages, userId, stamp, confirm, consume) {
       next++;
       state = next === pages.length ? "done" : "ready";
       return reply;
-    } catch {
+    } catch (error) {
       state = "closed";
-      throw new Error("unavailable");
+      throw concealed(error);
     }
   }
   try {
@@ -126,8 +126,8 @@ export async function scanManaged(deps, session, previous, consume) {
     if (!pages) return { kind: "unchanged", revision };
     const catalog = await deliver(pages, userId, stamp, confirm, consume);
     return { kind: "catalog", revision, catalog };
-  } catch {
-    throw new Error("unavailable");
+  } catch (error) {
+    throw concealed(error);
   }
 }
 
@@ -138,10 +138,10 @@ export async function exchangeManaged(deps, session, previous, raw, assertion) {
     check(request.connectionId === session.connectionId && request.userId === session.userId);
     sameStamp(request.stamp, previous);
     const { control, unchanged } = await prepare(deps, session, previous, false);
-    check(unchanged);
+    check(unchanged, "vault changed");
     return await exchange(control, deps.openSnapshot, raw, assertion);
-  } catch {
-    throw new Error("unavailable");
+  } catch (error) {
+    throw concealed(error);
   }
 }
 
@@ -178,7 +178,7 @@ export async function usernamesManaged(deps, session, previous, raws) {
         previous,
         false,
       );
-      check(unchanged);
+      check(unchanged, "vault changed");
       check((await control.confirm(connectionId, stamp, record.digest)) === true);
       return { record, stamp, revision };
     };
@@ -206,10 +206,10 @@ export async function usernamesManaged(deps, session, previous, raws) {
       provider.close();
     }
     const end = await fresh();
-    check(end.revision.content === revision.content);
+    check(end.revision.content === revision.content, "vault changed");
     return replies;
-  } catch {
+  } catch (error) {
     replies.length = 0;
-    throw new Error("unavailable");
+    throw concealed(error);
   }
 }
