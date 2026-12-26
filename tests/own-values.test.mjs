@@ -23,11 +23,19 @@ const identity = {
   ssn: "000-00-0000",
 };
 const birthday = { name: "Birthday", value: "2000-02-28", type: 0 };
+// The secret of the examples in RFC 6238.
+const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"; // betterleaks:allow synthetic test vector
+const custom = [
+  birthday,
+  { name: "Seed", value: seed, type: 1 },
+  { name: "Agreed", value: "true", type: 2 },
+  { name: "Linked", value: null, type: 3, linkedId: 303 },
+];
 const identityFields = Object.keys(identity).filter((name) => name !== "phone");
 
 // Items: a card, an identity, a secure note, a card without a code, an
 // archived card, a deleted identity and the fixture's login.
-async function account(name, { prepared, enrollment }, t) {
+async function account(name, { prepared, enrollment }, t, adjust = () => {}) {
   const sdk = await sdkOf(t, prepared, enrollment);
   const [template] = prepared.ciphers;
   const kinds = [
@@ -44,7 +52,7 @@ async function account(name, { prepared, enrollment }, t) {
       id: template.id,
       collectionIds: [],
       name: "Sample",
-      fields: [birthday],
+      fields: custom,
       favorite: false,
       reprompt: 0,
       organizationUseTotp: false,
@@ -71,14 +79,13 @@ async function account(name, { prepared, enrollment }, t) {
     });
   }
   assert.equal(Boolean(ciphers[0].data), name === "v2");
-  const mock = await setupSnapshot(
-    { ...prepared, ciphers: [...ciphers, ...prepared.ciphers] },
-    enrollment,
-  );
+  ciphers.push(...structuredClone(prepared.ciphers));
+  adjust(ciphers);
+  const mock = await setupSnapshot({ ...prepared, ciphers }, enrollment);
   assert.equal(await mock.stage(), true);
   const catalog = await mock.client.catalog();
   const read = async (index, slot, code = false) =>
-    mock.client.field(catalog, catalog.items[index].id, slot, code);
+    mock.client.field(catalog, catalog.items.at(index).id, slot, code);
   return { catalog, read };
 }
 
@@ -108,6 +115,11 @@ for (const name of ["v1", "v2"]) {
       for (const index of [0, 1]) {
         const text = { kind: "text", value: birthday.value };
         assert.deepEqual(await read(index, "custom.0"), text);
+        // A seed leaves only as a code, and the host resolves a linked field.
+        await assert.rejects(read(index, "custom.1"));
+        assert.equal((await read(index, "custom.1", true)).kind, "otp");
+        assert.deepEqual(await read(index, "custom.2"), { kind: "boolean", checked: true });
+        await assert.rejects(read(index, "custom.3"));
       }
       for (const [index, slot, code] of [
         ...identityFields.map((key) => [1, "identity." + key]),
@@ -133,3 +145,25 @@ for (const name of ["v1", "v2"]) {
         await assert.rejects(read(index, slot, code), undefined, `${index} ${slot}`);
     }));
 }
+
+test("An item whose content is not of its own type releases nothing", (t) =>
+  compare("v1", async (fixture) => {
+    const { read } = await account("v1", fixture, t, (ciphers) => {
+      const [first, second, note] = ciphers;
+      first.type = 4;
+      second.type = 3;
+      note.type = 3;
+      ciphers.at(-1).type = 3;
+    });
+    for (const [index, slot] of [
+      [0, "card.number"],
+      [0, "identity.phone"],
+      [0, "custom.0"],
+      [1, "identity.phone"],
+      [1, "custom.0"],
+      [2, "custom.0"],
+      [-1, "login.username"],
+      [-1, "login.password"],
+    ])
+      await assert.rejects(read(index, slot), undefined, `${index} ${slot}`);
+  }));

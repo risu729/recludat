@@ -286,20 +286,31 @@ impl Snapshot {
     }
 }
 
-/// The built-in fields that Pateat fills from an item that is no login. Of an
-/// identity it uses the phone number only, so nothing else is released.
+/// A built-in value that is no code. Only the content of the item's own type
+/// counts. Of an identity Pateat fills the phone number only.
 fn own_value<'a>(item: &'a CipherView, slot: &str) -> Option<&'a Option<String>> {
-    match (slot.split_once('.')?, &item.card, &item.identity) {
-        (("card", name), Some(card), _) => match name {
-            "cardholderName" => Some(&card.cardholder_name),
-            "expMonth" => Some(&card.exp_month),
-            "expYear" => Some(&card.exp_year),
-            "code" => Some(&card.code),
-            "brand" => Some(&card.brand),
-            "number" => Some(&card.number),
-            _ => None,
-        },
-        (("identity", "phone"), _, Some(identity)) => Some(&identity.phone),
+    match (item.r#type, slot.split_once('.')?) {
+        (CipherType::Login, ("login", name)) => {
+            let login = item.login.as_ref()?;
+            match name {
+                "username" => Some(&login.username),
+                "password" => Some(&login.password),
+                _ => None,
+            }
+        }
+        (CipherType::Card, ("card", name)) => {
+            let card = item.card.as_ref()?;
+            match name {
+                "cardholderName" => Some(&card.cardholder_name),
+                "expMonth" => Some(&card.exp_month),
+                "expYear" => Some(&card.exp_year),
+                "code" => Some(&card.code),
+                "brand" => Some(&card.brand),
+                "number" => Some(&card.number),
+                _ => None,
+            }
+        }
+        (CipherType::Identity, ("identity", "phone")) => Some(&item.identity.as_ref()?.phone),
         _ => None,
     }
 }
@@ -366,25 +377,23 @@ impl Snapshot {
         check: &Function,
     ) -> Result<String, JsValue> {
         let item = self.active(id).await?;
-        if !matches!(
-            item.r#type,
-            CipherType::Login | CipherType::Card | CipherType::Identity
-        ) {
+        // Secure notes and newer types release nothing, nor does an item without
+        // the content of its own type.
+        let complete = match item.r#type {
+            CipherType::Login => item.login.is_some(),
+            CipherType::Card => item.card.is_some(),
+            CipherType::Identity => item.identity.is_some(),
+            _ => false,
+        };
+        if !complete {
             return Err(denied());
         }
-        let result = match (slot.split_once('.'), code) {
-            (Some(("login", name)), code) => {
+        let result = match (slot, code) {
+            ("login.totp-code", true) if item.r#type == CipherType::Login => {
                 let login = item.login.as_ref().ok_or_else(denied)?;
-                match (name, code) {
-                    ("username", false) => text_value(&login.username)?,
-                    ("password", false) => text_value(&login.password)?,
-                    ("totp-code", true) => {
-                        code_value(login.totp.as_deref().ok_or_else(denied)?, now_ms)?
-                    }
-                    _ => return Err(denied()),
-                }
+                code_value(login.totp.as_deref().ok_or_else(denied)?, now_ms)?
             }
-            (Some(("card" | "identity", _)), false) => {
+            (_, false) if !slot.starts_with("custom.") => {
                 text_value(own_value(&item, slot).ok_or_else(denied)?)?
             }
             _ => {
