@@ -140,12 +140,12 @@ function ready(bindings, expected) {
   return names.length === expected.length && expected.every((name) => names.includes(name));
 }
 
-async function metadata(account, token, worker, path, resource, request, body) {
+async function metadata(account, token, worker, path, resource, request, body, update = "PUT") {
   const root = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/";
   // Do not leak API bodies, headers, parser errors or binding names into job logs.
   try {
     const response = await request(root + resource + "/recludat-" + worker + path, {
-      method: body ? "PUT" : "GET",
+      method: body ? update : "GET",
       headers: {
         Authorization: "Bearer " + token,
         ...(body && { "Content-Type": "application/json" }),
@@ -191,6 +191,35 @@ export async function removeSchedules(account, token, request = fetch) {
   if ((await schedules()) === 0) return false;
   if ((await schedules([])) !== 0) throw new Error("Unremoved schedules for mcp");
   return true;
+}
+
+// The logs belong to the Worker and not to a version, and `cf` does not send them
+// with a new version. `config` is the `observability` of the build.
+export async function applyLogs(account, token, worker, config, request = fetch) {
+  if (!hex.test(account ?? "") || !token || !Object.hasOwn(contract, worker))
+    throw new Error("Missing or invalid deployment configuration");
+  const { enabled, redactQueryString = false, traces, ...unknown } = config ?? {};
+  // Stop at a setting that would otherwise be left out without a sign.
+  if (enabled !== true || traces?.enabled !== false || Object.keys(unknown).length > 0)
+    throw new Error("Unexpected log settings for " + worker);
+  const call = (body) =>
+    metadata(account, token, worker, "/script-settings", "scripts", request, body, "PATCH");
+  await call({
+    observability: {
+      enabled,
+      redact_query_string: redactQueryString,
+      logs: { enabled: true, invocation_logs: true },
+      traces: { enabled: false },
+    },
+  });
+  const { observability: found } = await call();
+  if (
+    found?.enabled !== true ||
+    found.logs?.enabled !== true ||
+    found.traces?.enabled !== false ||
+    (found.redact_query_string ?? false) !== redactQueryString
+  )
+    throw new Error("Unapplied log settings for " + worker);
 }
 
 export function empty(current) {
