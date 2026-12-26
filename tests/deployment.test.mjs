@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkDeployment, removeSchedules, workerId } from "../scripts/deployment.mjs";
+import { applyLogs, checkDeployment, removeSchedules, workerId } from "../scripts/deployment.mjs";
 import { firstRelease } from "../scripts/first-release.mjs";
 
 const account = "a".repeat(32);
@@ -424,6 +424,72 @@ test("A release removes the schedules of the MCP Worker", async () => {
   });
   await assert.rejects(removeSchedules("wrong", "synthetic", assert.fail), /configuration/u);
   await assert.rejects(removeSchedules(account, "", assert.fail), /configuration/u);
+});
+
+test("A release applies the log settings of the build and reads them back", async () => {
+  const run = async (config, ...answers) => {
+    const sent = [];
+    await applyLogs(account, "synthetic", "mcp", config, async (url, options) => {
+      const path = "/accounts/" + account + "/workers/scripts/recludat-mcp/script-settings";
+      assert.ok(url.endsWith(path));
+      assert.equal(options.redirect, "error");
+      sent.push([options.method, options.body && JSON.parse(options.body)]);
+      return answers.shift();
+    });
+    return sent;
+  };
+  const answer = (observability) =>
+    Response.json({ success: true, errors: [], result: { logpush: false, observability } });
+  const config = { enabled: true, redactQueryString: true, traces: { enabled: false } };
+  const logs = { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true };
+  const applied = {
+    enabled: true,
+    head_sampling_rate: 1,
+    redact_query_string: true,
+    logs,
+    traces: { enabled: false },
+  };
+  assert.deepEqual(await run(config, answer(applied), answer(applied)), [
+    ["PATCH", { observability: applied }],
+    ["GET", undefined],
+  ]);
+  // Vault and Sync do not name the query, and the API adds its own values.
+  const plain = { ...applied, redact_query_string: false };
+  const more = {
+    ...plain,
+    logs: { ...logs, destinations: [] },
+    traces: { enabled: false, persist: true },
+  };
+  const [[, body]] = await run(
+    { enabled: true, traces: { enabled: false } },
+    answer(),
+    answer(more),
+  );
+  assert.deepEqual(body, { observability: plain });
+  for (const found of [
+    null,
+    { ...applied, head_sampling_rate: 0 },
+    { ...applied, logs: { ...logs, persist: false } },
+    { ...applied, logs: { ...logs, invocation_logs: false } },
+    { ...applied, logs: { ...logs, destinations: ["elsewhere"] } },
+    { ...applied, enabled: false },
+    { ...applied, logs: { enabled: false } },
+    { ...applied, traces: { enabled: true } },
+    { ...applied, redact_query_string: false },
+  ])
+    await assert.rejects(run(config, answer(applied), answer(found)), {
+      message: "Unapplied log settings for mcp",
+    });
+  await assert.rejects(run(config, new Response("private details", { status: 403 })), {
+    message: "Unavailable deployment metadata for mcp",
+  });
+  for (const wrong of [
+    undefined,
+    { ...config, enabled: false },
+    { enabled: true },
+    { ...config, headSamplingRate: 0.5 },
+  ])
+    await assert.rejects(run(wrong), { message: "Unexpected log settings for mcp" });
 });
 
 test("Only the check before a release accepts an MCP Worker that was never deployed", async () => {

@@ -444,10 +444,12 @@ password where possible.
    [managed browsers](design.md#managed-pateat) in the same way as the list. The
    checks also stop at any custom domain on Vault or Sync and at any other than
    the protected host on MCP. No Worker has a schedule. `cf` keeps one that a
-   build no longer declares, so the release removes any from the MCP Worker. The
-   checks cannot read routes. Check Access, static asset routing, distinct
-   audiences and the zone's routes separately. Avoid concurrent changes to
-   configuration or versions.
+   build no longer declares, so the release removes any from the MCP Worker.
+   `cf` does not send the [log settings](logs.md) with a new version either, so
+   the release applies those of the build and reads them back. It cannot turn
+   the logs off, and a revert leaves them on. The checks cannot read routes.
+   Check Access, static asset routing, distinct audiences and the zone's routes
+   separately. Avoid concurrent changes to configuration or versions.
 4. Verify unauthenticated denial, owner access and rejection of each audience on
    the other path. Check both cookies together, direct asset requests and
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth

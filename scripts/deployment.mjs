@@ -140,12 +140,12 @@ function ready(bindings, expected) {
   return names.length === expected.length && expected.every((name) => names.includes(name));
 }
 
-async function metadata(account, token, worker, path, resource, request, body) {
+async function metadata(account, token, worker, path, resource, request, body, update = "PUT") {
   const root = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/";
   // Do not leak API bodies, headers, parser errors or binding names into job logs.
   try {
     const response = await request(root + resource + "/recludat-" + worker + path, {
-      method: body ? "PUT" : "GET",
+      method: body ? update : "GET",
       headers: {
         Authorization: "Bearer " + token,
         ...(body && { "Content-Type": "application/json" }),
@@ -191,6 +191,38 @@ export async function removeSchedules(account, token, request = fetch) {
   if ((await schedules()) === 0) return false;
   if ((await schedules([])) !== 0) throw new Error("Unremoved schedules for mcp");
   return true;
+}
+
+// The logs belong to the Worker and not to a version, and `cf` does not send them
+// with a new version. `config` is the `observability` of the build.
+export async function applyLogs(account, token, worker, config, request = fetch) {
+  if (!hex.test(account ?? "") || !token || !Object.hasOwn(contract, worker))
+    throw new Error("Missing or invalid deployment configuration");
+  const { enabled, redactQueryString = false, traces, ...unknown } = config ?? {};
+  // Stop at a setting that would otherwise be left out without a sign.
+  if (enabled !== true || traces?.enabled !== false || Object.keys(unknown).length > 0)
+    throw new Error("Unexpected log settings for " + worker);
+  const call = (body) =>
+    metadata(account, token, worker, "/script-settings", "scripts", request, body, "PATCH");
+  // Every value is explicit, so that a change made elsewhere does not survive.
+  const wanted = {
+    enabled,
+    head_sampling_rate: 1,
+    redact_query_string: redactQueryString,
+    logs: { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true },
+    traces: { enabled: false },
+  };
+  await call({ observability: wanted });
+  const { observability: found } = await call();
+  // A destination would send the logs out of the owner's account.
+  if (!holds(found, wanted) || found.logs.destinations?.length > 0)
+    throw new Error("Unapplied log settings for " + worker);
+}
+// The API can leave out what is off, and it adds settings of its own.
+function holds(found, wanted) {
+  return Object.entries(wanted).every(([key, value]) =>
+    typeof value === "object" ? holds(found?.[key], value) : (found?.[key] ?? false) === value,
+  );
 }
 
 export function empty(current) {
