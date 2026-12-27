@@ -20,6 +20,17 @@
       "automerge": false
     },
     {
+      "description": "wasm-bindgen, its CLI and its crates must equal the exact version the Bitwarden SDK pins (bitwarden-core at 1de9a6a requires =0.2.130), so they cannot move on their own. Move them in the Bitwarden SDK update PR, to the SDK's pin.",
+      "matchDepNames": [
+        "wasm-bindgen",
+        "wasm-bindgen-futures",
+        "js-sys",
+        "github:wasm-bindgen/wasm-bindgen",
+        "wasm-bindgen/wasm-bindgen"
+      ],
+      "enabled": false
+    },
+    {
       "description": "Keep the SDK release the pinned Pateat comparison source was tested with.",
       "matchDepNames": ["@bitwarden/sdk-internal-reference"],
       "enabled": false
