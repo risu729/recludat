@@ -171,6 +171,28 @@ test("Vault runs no pattern and guesses no setting", async () => {
   assert.deepEqual(await ask([own({ uris: Array(1001).fill(regex) })]), unsupported);
 });
 
+test("Accounts on hosts of one domain can be told apart", async () => {
+  const totp = "123456";
+  const at = (site, match, also = "") => ({
+    totp,
+    username: site,
+    uris: [{ uri: `https://${site}.example.test/`, match }],
+    fields: [released(worker + "+username+totp" + also)],
+  });
+  const on = (site, items) => ask(items.map(item), { url: `https://${site}.example.test/` });
+  const code = { value: totp, validUntilMs: 30_000 };
+  const answer = (site, fields = {}) => ({ username: site, totp: code, fields });
+  const named = ["one", "two"].map((site) => at(site, null, "+site=" + site));
+  const both = ok(answer("one", { site: "one" }), answer("two", { site: "two" }));
+  for (const site of ["one", "two"]) assert.deepEqual(await on(site, named), both);
+  // With a host rule, an item without a code stops only its own page.
+  const [one, two] = ["one", "two"].map((site) => at(site, 1));
+  const hosts = [one, { ...two, totp: null }];
+  assert.deepEqual(await on("one", hosts), ok(answer("one")));
+  assert.deepEqual(await on("two", hosts), { status: "missing", field: "totp" });
+  assert.deepEqual(await on("three", hosts), none);
+});
+
 test("The item alone says what comes along, and it must be there", async () => {
   const fields = [
     text("branch", "001"),

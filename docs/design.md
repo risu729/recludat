@@ -299,6 +299,12 @@ Kogane collects the owner's own account data with one Worker for each service.
 The owner decided on 2026-12-25 that these Workers may sign in with saved logins
 and passkeys, and that each item alone says which Worker gets what.
 
+On 2026-12-28 the owner decided that one Worker outside Kogane uses the same
+entrypoint, for a username and a one-time code, and accepted that a mistake in
+an item's field could release more to it. It is a caller like every other. The
+names with `kogane` stay for all of them, because they are in the bindings and
+in the owner's items. They do not tell who calls.
+
 The owner releases an item with a text field called `kogane`:
 
 | Part after the ID | What the Worker gets |
@@ -346,7 +352,10 @@ plain value. It names no other item and no other Worker.
   the code as `value` and its end as `validUntilMs`. It can be over when the
   answer arrives, so the Worker checks that and asks again. The Worker signs in
   to each account. It can tell them apart by `username`, if every item releases
-  it.
+  it. An address without a match rule of its own usually matches by domain. If a
+  service gives each account a host of its own, every page then gets the logins
+  of all these hosts. A text such as `+site=one` names the right one. With the
+  rule "Host" on its addresses, an item matches only its own host.
 - `assertion(token, options)` signs what the site asks for and gives `assertion`
   with `credentialId`, `clientDataJSON`, `authenticatorData`, `signature` and
   `userHandle`. The options are `challenge`, `rpId`, `allowCredentials`,

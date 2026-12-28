@@ -277,7 +277,7 @@ export class Browser extends WorkerEntrypoint {
   }
 }
 
-// For the Workers of Kogane, which sign in to the owner's own accounts. The
+// For Workers that sign in to the owner's own accounts, most of them Kogane's. The
 // binding names the sign-in page. It does not prove who calls. Only the token
 // does.
 export class KoganeLogin extends WorkerEntrypoint {
