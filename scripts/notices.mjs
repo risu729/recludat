@@ -127,6 +127,14 @@ function sourceNotices(pkg, include) {
   if (lines.size) include([...lines].join("\n"));
 }
 
+// Reviewed crates.io archives that ship no license file. Add a version only
+// after checking that its archive still offers MIT or Apache-2.0.
+const unlicensedArchives = new Set([
+  "gloo-timers v0.4.0",
+  "gloo-timers v0.4.1",
+  "uuid-rng-internal v1.30.0",
+]);
+
 export function thirdPartyNotices(crate) {
   const graph = dependencies(crate);
   const texts = new Map();
@@ -144,10 +152,12 @@ export function thirdPartyNotices(crate) {
       links.add(`[${id}](#notice-${id})`);
     }
     let license = choice(pkg);
-    // The gloo-timers archive declares both choices but omits license files.
+    // These reviewed archives declare both choices but omit license files.
     // Use the full Apache terms already present in the same dependency graph.
-    const gloo = label === "gloo-timers v0.4.0" && pkg.license === "MIT OR Apache-2.0";
-    if (gloo) license = "Apache-2.0";
+    const missingFiles =
+      unlicensedArchives.has(label) &&
+      ["MIT OR Apache-2.0", "Apache-2.0 OR MIT"].includes(pkg.license);
+    if (missingFiles) license = "Apache-2.0";
     if (license.startsWith("MIT")) {
       let document = licenseFile(pkg, "LICENSE-MIT", "LICENSE_MIT", "LICENSE", "LICENSE.txt");
       if (pkg.name === "chrono") {
@@ -164,7 +174,7 @@ export function thirdPartyNotices(crate) {
     if (license.endsWith("Unicode-3.0")) include(licenseFile(pkg, "LICENSE-UNICODE", "LICENSE"));
     if (license === "BSD-3-Clause") include(licenseFile(pkg, "LICENSE"));
     if (license === "Apache-2.0") {
-      const terms = gloo ? apacheTerms : licenseFile(pkg, "LICENSE-APACHE", "LICENSE");
+      const terms = missingFiles ? apacheTerms : licenseFile(pkg, "LICENSE-APACHE", "LICENSE");
       // Some archives omit the optional sample appendix after the nine terms.
       if (
         !apacheTerms ||
@@ -173,7 +183,7 @@ export function thirdPartyNotices(crate) {
       )
         throw new Error(`Review Apache terms for ${label}`);
       include(apacheTerms);
-      if (gloo) include(pkg.authors.join("\n"));
+      if (missingFiles) include(pkg.authors.join("\n"));
     }
     if (license === "GPL-3.0-only") {
       const upstream = licenseFile(pkg, "../../LICENSE_GPL.txt");
