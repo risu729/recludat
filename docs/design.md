@@ -48,11 +48,13 @@ failure. Before the token was required, a
 [trial](research/README.md#december-25--tokens-that-identify-a-worker) tested it
 on the deployed Workers.
 
-The first operation is sent right behind the token, without a wait for the
+A read sends its first operation right behind the token, without a wait for the
 answer ([open.mjs](../workers/open.mjs)). The receiver runs it only once it has
 accepted the token. The Durable Objects of Vault and Sync can stand far apart:
-on December 30 a round trip between them took about 160 ms, and each operation
-of a provider read had made two.
+on December 30 a round trip between them took about 160 ms, and each call of a
+managed browser's read had made two. A change of the vault and the owner page
+still wait for the answer first, so that nothing has run if a store does not
+open.
 
 Callers get the same answer to every failure. The reason goes only to the
 [logs](logs.md), which hold no value of the vault.

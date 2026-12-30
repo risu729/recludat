@@ -43,8 +43,11 @@ test("A refused token fails the work and leaves no second report", async () => {
       await operations;
       return "started";
     });
-    const late = opened(remote, binding, () => new Promise((resolve) => setTimeout(resolve, 5)));
+    // Nothing in this work looks at the answer.
+    const unread = entrypoint({});
+    const late = opened(unread, binding, () => new Promise((resolve) => setTimeout(resolve, 5)));
     remote.refuse();
+    unread.refuse();
     await assert.rejects(read, /refused/u);
     await late;
     assert.deepEqual(reported, []);

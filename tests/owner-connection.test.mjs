@@ -73,11 +73,11 @@ const apiHeaders = {
 const endpoint = origin + "/enroll/api";
 // A private entrypoint of the owner page. It counts what the page released.
 const released = [];
-const entrypoint = (operations) => ({
+const entrypoint = (operations, { refused = false } = {}) => ({
   open(value) {
     assert.equal(value, "synthetic");
     // Like a pending remote call, it has the methods of its result.
-    const pending = Promise.resolve();
+    const pending = refused ? Promise.reject(new Error("refused")) : Promise.resolve();
     return Object.assign(pending, operations, {
       [Symbol.dispose]: () => released.push(operations),
     });
@@ -153,6 +153,22 @@ test("An enrollment that starts in one store only is cleared in both", async () 
     assert.equal(response.status, 409);
     const other = broken === "sync" ? "vault" : "sync";
     assert.deepEqual(events, ["begin " + other, "revoke sync", "revoke vault"]);
+  }
+});
+test("Neither store changes if one of them does not open", async () => {
+  for (const refused of ["OWNER_SYNC", "OWNER_VAULT"]) {
+    const ran = [];
+    const store = { clearVersions: () => ran.push("sync"), clearReceipts: () => ran.push("vault") };
+    const bindings = ownerBindings(store, store);
+    bindings[refused] = entrypoint(store, { refused: true });
+    const request = new Request(endpoint, {
+      method: "POST",
+      body: '{"op":"clear-saved"}',
+      headers: apiHeaders,
+    });
+    const response = await owner(request, { ...conf, ...bindings }, () => async () => publicKey);
+    assert.equal(response.status, 409);
+    assert.deepEqual(ran, []);
   }
 });
 test("Owner assets and state changes require a separate owner audience and same-origin requests", async () => {

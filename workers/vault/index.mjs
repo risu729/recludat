@@ -183,6 +183,7 @@ export class VaultState extends DurableObject {
       this.#turns(() => {
         let started = false;
         const run = async (source) => {
+          // Fails here if Sync is not reached.
           await source;
           started = true;
           return await changeAccount({ ...deps, source }, request);
