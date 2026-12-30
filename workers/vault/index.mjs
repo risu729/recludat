@@ -182,9 +182,11 @@ export class VaultState extends DurableObject {
     const send = () =>
       this.#turns(() => {
         let started = false;
-        const run = (source) => {
+        const run = async (source) => {
+          // Fails here if Sync is not reached.
+          await source;
           started = true;
-          return changeAccount({ ...deps, source }, request);
+          return await changeAccount({ ...deps, source }, request);
         };
         // Without Sync nothing is sent. The journal still knows an earlier call.
         return this.#source(run).catch((error) => {

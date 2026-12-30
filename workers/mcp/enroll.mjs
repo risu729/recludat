@@ -104,7 +104,11 @@ async function operation(request, env) {
   const input = await json(request);
   const run = () =>
     opened(env.OWNER_SYNC, env.ENROLL_SYNC_TOKEN, (sync) =>
-      opened(env.OWNER_VAULT, env.ENROLL_VAULT_TOKEN, (vault) => perform(input, sync, vault)),
+      opened(env.OWNER_VAULT, env.ENROLL_VAULT_TOKEN, async (vault) => {
+        // Change neither store unless both answer.
+        await Promise.all([sync, vault]);
+        return await perform(input, sync, vault);
+      }),
     );
   return await timed("owner request", { operation: known(input?.op, operations) }, run);
 }
