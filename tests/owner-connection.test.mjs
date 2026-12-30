@@ -76,7 +76,11 @@ const released = [];
 const entrypoint = (operations) => ({
   open(value) {
     assert.equal(value, "synthetic");
-    return { ...operations, [Symbol.dispose]: () => released.push(operations) };
+    // Like a pending remote call, it has the methods of its result.
+    const pending = Promise.resolve();
+    return Object.assign(pending, operations, {
+      [Symbol.dispose]: () => released.push(operations),
+    });
   },
 });
 const ownToken = { getToken: async () => "synthetic" };
