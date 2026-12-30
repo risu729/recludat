@@ -61,6 +61,10 @@ export function registerAccountInitializationTests({
       await session(input());
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(needsMigration).not.toHaveBeenCalled();
+      // Control: without the call, the same unlock does schedule the test migration.
+      vi.spyOn(sdk.CryptoClient.prototype, "disable_local_unlock_migrations").mockReturnValue();
+      await session(input());
+      await vi.waitFor(() => expect(needsMigration).toHaveBeenCalledOnce());
     } finally {
       sdk.reset_test_encrypted_migrator_scheduler();
     }
