@@ -6,7 +6,7 @@ use wasm_bindgen::prelude::*;
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ITEMS: usize = 10_000;
-const MAX_PAGE: usize = 64;
+const MAX_PAGE: usize = 1_000;
 /// The built-in fields of a card or an identity that can be requested.
 const OWN_SLOTS: [&str; 7] = [
     "card.cardholderName",
