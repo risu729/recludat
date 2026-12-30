@@ -168,7 +168,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 [[package]]
 name = "bitwarden-api-api"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "async-trait",
  "bitwarden-api-base",
@@ -184,7 +184,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-api-base"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "http",
  "reqwest",
@@ -203,7 +203,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-api-identity"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "async-trait",
  "bitwarden-api-base",
@@ -219,7 +219,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-api-key-connector"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "async-trait",
  "bitwarden-api-base",
@@ -234,7 +234,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-collections"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-api-api",
  "bitwarden-core",
@@ -251,7 +251,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-core"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "async-trait",
  "bitwarden-api-api",
@@ -299,7 +299,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-core-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -309,7 +309,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-crypto"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-api-key-connector",
  "bitwarden-crypto-primitives",
@@ -349,7 +349,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-crypto-primitives"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -383,7 +383,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-encoding"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-ffi",
  "data-encoding",
@@ -397,7 +397,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-error"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-error-macro",
  "js-sys",
@@ -408,7 +408,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-error-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "darling 0.24.1",
  "proc-macro2",
@@ -419,7 +419,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-ffi"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-error",
  "bitwarden-ffi-macro",
@@ -433,7 +433,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-ffi-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -443,7 +443,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-logging"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-ffi",
  "bitwarden-logging-macro",
@@ -457,7 +457,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-logging-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -467,7 +467,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-managed-settings-types"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-error",
  "bitwarden-ffi",
@@ -479,7 +479,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-random"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-crypto-primitives",
  "bitwarden-error",
@@ -492,7 +492,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-sensitive-value"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-ffi",
  "serde",
@@ -501,7 +501,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-ssh"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-crypto-primitives",
  "bitwarden-error",
@@ -523,7 +523,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-state"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "async-trait",
  "bitwarden-error",
@@ -543,7 +543,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-state-bridge-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -553,7 +553,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-sync"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "async-trait",
  "bitwarden-api-api",
@@ -569,7 +569,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-threading"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-error",
  "bitwarden-ffi",
@@ -587,7 +587,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-uuid"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "bitwarden-ffi",
  "bitwarden-uuid-macro",
@@ -600,7 +600,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-uuid-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -609,7 +609,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-vault"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal.git?rev=1de9a6a8fa3a2839601cf5b0789cde2611406f2b#1de9a6a8fa3a2839601cf5b0789cde2611406f2b"
+source = "git+https://github.com/bitwarden/sdk-internal.git?rev=2cb99ed11f55a0d9a98c4a93584debd80d338d05#2cb99ed11f55a0d9a98c4a93584debd80d338d05"
 dependencies = [
  "async-trait",
  "bitwarden-api-api",
