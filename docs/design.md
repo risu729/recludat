@@ -252,7 +252,7 @@ nothing. A new enrollment needs a new launch.
 
 - A cold or changed scan requests one provider sync, admits the complete account
   and opens every cipher together. Close the provider before delivering
-  metadata. Pages use the existing wire with up to 64 items, 1 MiB of
+  metadata. Pages use the existing wire with up to 1,000 items, 1 MiB of
   serialized item data and 2 MiB per reply. Confirm both stores before
   each release and after the consumer finishes. A failed, incomplete or
   replayed scan yields no reusable revision. Retire an old selection even

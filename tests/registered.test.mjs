@@ -15,26 +15,26 @@ import { compare } from "./setup.mjs";
 
 const unavailable = { name: "Error", message: "unavailable" };
 
-test("A registered scan verifies once for three pages and rechecks a held revision without reopening it", (t) =>
+test("A registered scan verifies once for two pages and rechecks a held revision without reopening it", (t) =>
   compare("uri-totp", async ({ enrollment, local }) => {
     const { sync, opened, offsets, scan, field } = await register(t, "uri-totp", enrollment);
-    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync).ciphers;
+    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 1001).ciphers;
     const first = await scan();
     assert.equal(first.kind, "catalog");
     assert.deepEqual(
       first.catalog.items.map(({ id }) => id),
       sync.raw.sync.ciphers.map(({ id }) => id),
     );
-    assert.deepEqual(offsets, [0, 64, 128]);
-    assert.deepEqual(opened, [129]);
+    assert.deepEqual(offsets, [0, 1000]);
+    assert.deepEqual(opened, [1001]);
     assert.deepEqual(sync.calls, ["sync"]);
     assert.deepEqual(await scan(first.revision), { kind: "unchanged", revision: first.revision });
-    assert.deepEqual(offsets, [0, 64, 128]);
-    assert.deepEqual(opened, [129]);
+    assert.deepEqual(offsets, [0, 1000]);
+    assert.deepEqual(opened, [1001]);
     assert.deepEqual(sync.calls, ["sync", "sync"]);
     const cold = await scan();
     assert.deepEqual(cold, first);
-    assert.deepEqual(opened, [129, 129]);
+    assert.deepEqual(opened, [1001, 1001]);
     const secret = await field(first);
     assert.ok(secret.value === local.items[0].login.password);
     const before = Date.now();
@@ -42,7 +42,7 @@ test("A registered scan verifies once for three pages and rechecks a held revisi
     const otp = await field(first, "login.totp-code");
     assert.equal(otp.kind, "otp");
     assert.ok(otp.validUntilMs > before);
-    assert.deepEqual(opened, [129, 129, 1, 1]);
+    assert.deepEqual(opened, [1001, 1001, 1, 1]);
     assert.deepEqual(sync.calls, Array(5).fill("sync"));
   }));
 
@@ -311,7 +311,7 @@ test("Changing the last cipher, revoking Sync or stopping mid-scan yields no usa
   compare("uri-totp", async ({ enrollment }) => {
     const { sync, session, offsets, scan, consume } = await register(t, "uri-totp", enrollment);
     const original = sync.raw.sync.ciphers;
-    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 65).ciphers;
+    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 1001).ciphers;
     const first = await scan();
     const last = sync.raw.sync.ciphers.at(-1);
     // Sync orders ciphers by ID. Keep the edited record on the last page.
@@ -333,7 +333,7 @@ test("Changing the last cipher, revoking Sync or stopping mid-scan yields no usa
       scan(null, (send) => send(ask(0))),
       unavailable,
     );
-    for (const offset of [0, 63]) {
+    for (const offset of [0, 999]) {
       await assert.rejects(
         scan(null, async (send) => {
           const { stamp } = JSON.parse(await send(ask(0)));
@@ -419,7 +419,7 @@ test("An inconsistent Vault row reusing an old generation cannot validate a diff
 test("A scan must withhold the last page if Sync is revoked between pages", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
     const { sync, session, scan } = await register(t, "uri-totp", enrollment);
-    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 65).ciphers;
+    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 1001).ciphers;
     let received = 0;
     await assert.rejects(
       scan(null, (send) =>
