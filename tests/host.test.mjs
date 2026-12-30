@@ -180,21 +180,165 @@ test("At most 32 reads wait or run, and each gives its place back", async () => 
   const gate = Promise.withResolvers();
   const reads = Array.from({ length: 33 }, () => turns(() => gate.promise));
   await assert.rejects(reads.pop());
+  // The rest of a group whose first scan failed was admitted before.
+  const rest = turns(() => "rest", { next: true });
   gate.resolve("read");
+  assert.equal(await rest, "rest");
   assert.deepEqual(await Promise.all(reads), Array(32).fill("read"));
   for (let read = 0; read < 40; read++) {
-    // Alternate failed reads and reads that hold their turn.
+    // Alternate failed and successful reads, some of them side by side.
     const failed = read % 2 === 0;
-    const turn = turns(async (hold) => {
-      hold(failed ? Promise.reject(new Error("held")) : setImmediate());
-      check(!failed);
-    });
+    const turn = turns(async () => check(!failed), { together: read % 3 === 0 });
     if (failed) await assert.rejects(turn);
     else await turn;
   }
 });
 
-test("An open scan keeps neither the enrollment nor its user key", (t) =>
+test("Confirmations run side by side, before the waiting reads and never beside one", async () => {
+  const turns = createTurns();
+  const running = new Set();
+  const seen = [];
+  const gates = {};
+  const ask = (name, options) => {
+    gates[name] = Promise.withResolvers();
+    return turns(async () => {
+      running.add(name);
+      seen.push([...running].join(" "));
+      await gates[name].promise;
+      running.delete(name);
+    }, options);
+  };
+  const together = { together: true };
+  const all = [ask("read 1"), ask("read 2"), ask("page 1", together), ask("page 2", together)];
+  await setImmediate();
+  gates["read 1"].resolve();
+  await setImmediate();
+  all.push(ask("page 3", together));
+  await setImmediate();
+  for (const name of ["page 1", "page 2"]) gates[name].resolve();
+  await setImmediate();
+  assert.deepEqual([...running], ["page 3"]);
+  gates["page 3"].resolve();
+  gates["read 2"].resolve();
+  await Promise.all(all);
+  assert.deepEqual(seen, ["read 1", "page 1", "page 1 page 2", "page 1 page 2 page 3", "read 2"]);
+});
+
+// In production a provider read takes about 1.4 seconds and a page 0.4. With a turn
+// for each, no scan of five browsers ended within its 15 seconds.
+test("Browsers that wait for the vault share the next read and get their pages side by side", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const { host, session, deps } = await launched(t, enrollment, 380);
+    const { pull, confirm } = deps.source;
+    let reads = 0;
+    let confirming = 0;
+    let most = 0;
+    deps.source.pull = async (...args) => {
+      reads++;
+      assert.equal(confirming, 0);
+      return await pull(...args);
+    };
+    deps.source.confirm = async (...args) => {
+      most = Math.max(most, ++confirming);
+      await setImmediate();
+      try {
+        return await confirm(...args);
+      } finally {
+        confirming--;
+      }
+    };
+    const scans = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        guest(host, { ...session, launchId: crypto.randomUUID() }).scan(),
+      ),
+    );
+    assert.deepEqual(
+      scans.map(({ catalog }) => catalog.items.length),
+      Array(5).fill(380),
+    );
+    assert.equal(reads, 1);
+    assert.equal(most, 5);
+    // One that asks while a read runs does not get its answer.
+    const gate = Promise.withResolvers();
+    deps.source.pull = async (...args) => {
+      reads++;
+      await gate.promise;
+      return await pull(...args);
+    };
+    const { revision } = scans[0];
+    const ask = () => guest(host, { ...session, launchId: crypto.randomUUID() }).scan(revision);
+    const early = ask();
+    await setImmediate();
+    const late = [ask(), ask(), ask()];
+    gate.resolve();
+    for (const { kind } of await Promise.all([early, ...late])) assert.equal(kind, "unchanged");
+    assert.equal(reads, 3);
+  }));
+
+for (const [name, spoil] of [
+  [
+    "whose read fails",
+    ({ deps }) => {
+      const { pull } = deps.source;
+      let reads = 0;
+      deps.source.pull = async (...args) => {
+        check(++reads !== 2);
+        return await pull(...args);
+      };
+    },
+  ],
+  [
+    // Sync then retires the state that all of them would have found.
+    "whose answer is malformed",
+    ({ sync }) => {
+      const { fetch } = sync.store;
+      let reads = 0;
+      sync.store.fetch = async (url, init) =>
+        init.method === "GET" && ++reads === 2 ? Response.json({}) : await fetch(url, init);
+    },
+  ],
+  ["of another user", () => {}],
+])
+  test(`A scan ${name} does not fail the ones that wait with it`, (t) =>
+    compare("uri-totp", async ({ enrollment }) => {
+      const backend = await launched(t, enrollment, 2);
+      const { host, session, deps } = backend;
+      spoil(backend);
+      const gate = Promise.withResolvers();
+      const { pull } = deps.source;
+      deps.source.pull = async (...args) => {
+        await gate.promise;
+        return await pull(...args);
+      };
+      const launch = () => ({ ...session, launchId: crypto.randomUUID() });
+      const start = { op: "scan", previous: null };
+      const running = host.request(session, start);
+      await setImmediate();
+      const bad = name === "of another user" ? { userId: crypto.randomUUID() } : {};
+      const waiting = [{ ...launch(), ...bad }, launch(), launch(), launch()];
+      const answers = Promise.allSettled([
+        ...waiting.map((each) => host.request(each, start)),
+        // A second scan of one launch waits for the first and replaces it.
+        host.request(waiting[3], start),
+      ]);
+      // The account changes before the waiting ones read it.
+      const change = () => backend.sync.raw.sync.ciphers.pop();
+      gate.resolve();
+      assert.equal((await running).kind, "scan");
+      change();
+      const settled = await answers;
+      assert.deepEqual(
+        settled.map(({ status }) => status),
+        ["rejected", ...Array(4).fill("fulfilled")],
+      );
+      const [, second, , older, newer] = settled.map(({ value }) => value);
+      assert.equal((await guest(host, waiting[1]).page(second.scan)).items.length, 1);
+      await assert.rejects(guest(host, waiting[3]).page(older.scan));
+      assert.equal((await guest(host, waiting[3]).page(newer.scan)).items.length, 1);
+      for (const { launchId } of [session, ...waiting]) host.end(launchId);
+    }));
+
+test("An open scan keeps neither the enrollment with its user key nor the ciphertext", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
     const { host, session, deps } = await launched(t, enrollment, 2);
     const { load } = deps.store;
@@ -204,11 +348,17 @@ test("An open scan keeps neither the enrollment nor its user key", (t) =>
       loaded.push(new WeakRef(value.value.enrollment));
       return value;
     };
+    const { pull } = deps.source;
+    deps.source.pull = async (...args) => {
+      const answer = await pull(...args);
+      loaded.push(new WeakRef(answer));
+      return answer;
+    };
     const { scan } = await host.request(session, { op: "scan", previous: null });
-    assert.ok(loaded.length > 0);
+    assert.ok(loaded.length > 1);
     await setImmediate();
     collectGarbage();
-    assert.ok(loaded.every((enrollment) => enrollment.deref() === undefined));
+    assert.ok(loaded.every((value) => value.deref() === undefined));
     assert.equal((await guest(host, session).page(scan)).items.length, 2);
     host.end(session.launchId);
   }));
