@@ -39,7 +39,7 @@ const policyOf = (min) =>
   );
 const policyGuide =
   "The default is 20 characters of all four classes. Turn off a class only if the site forbids it, and keep at least one.";
-const secretGuide = `${policyGuide} For a PIN turn off all but digits.`;
+const secretGuide = `${policyGuide} For a PIN set its length and turn off all but digits.`;
 const policy = about(policyOf(8), `Rules for the generated password. ${policyGuide}`);
 // A hidden custom field can also hold a short PIN.
 const secretPolicy = policyOf(4);

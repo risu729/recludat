@@ -693,7 +693,9 @@ Portal, and asked for the others on the same day.
   creates the value of a hidden custom field, with the same rules as for a
   password, so that an agent need not invent a passcode and send it through the
   MCP client. Such a value may have only 4 characters, because sites ask for
-  PINs. A visible field is refused, since the item read would show the value.
+  PINs. A visible field is refused, since the item read would show the value. A
+  value that by chance looks like an authenticator key is made again, because
+  Vault would take the field for one and never release it to a Worker.
 
 ### Change records
 

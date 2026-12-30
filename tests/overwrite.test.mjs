@@ -206,6 +206,11 @@ test("A generated value never looks like an authenticator key", (t) =>
         assert.ok(!isTotpSeed(reveal(value)));
       }
     }
+    for (let index = 0; index < 30; index += 1) {
+      const added = { name: "New " + index, hidden: true, generate };
+      assert.deepEqual(outcome(await call("add_field", added)), ["done", null]);
+      assert.ok(!isTotpSeed(reveal(item().fields.at(-1).value)));
+    }
   }));
 
 test("Writing the same secret again does not reveal that it was the same", (t) =>
