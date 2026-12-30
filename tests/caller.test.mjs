@@ -44,6 +44,23 @@ const legs = [
   ],
   ["BROWSER", "recludat-vault/browser-v1", lustret, ["session", "request", "end"]],
 ];
+// An operation of each leg that needs no connected account. The object checks the
+// token before it, also where the entrypoint has already given its operations.
+const id = "90000000-0000-4000-8000-000000000001";
+const harmless = {
+  READ: { method: "read" },
+  WRITE: { method: "change", args: [{}] },
+  ENROLL_VAULT: { method: "status" },
+  ENROLL_SYNC: { method: "status" },
+  SOURCE: { method: "lost", args: [id] },
+  BROWSER: { method: "session" },
+};
+// Whether a call got an answer. A caller cannot tell why it got none.
+function accepted(reply) {
+  const [state] = Object.keys(reply);
+  assert.ok(["answer", "refused", "failed"].includes(state));
+  return state === "answer";
+}
 const every = legs.flatMap(([, , , methods]) => methods);
 // Lists the methods of each class that a private Worker exports.
 function inspector(worker) {
@@ -129,7 +146,8 @@ const opened = { answer: null };
 test("Each private entrypoint opens only for the Worker that may call it", () =>
   running({}, async ({ call }) => {
     for (const [target, audience, worker] of legs) {
-      assert.deepEqual(await call({ target, token: await issue(audience, worker) }), opened);
+      const ask = async (token) => accepted(await call({ target, token, ...harmless[target] }));
+      assert.ok(await ask(await issue(audience, worker)));
       const wrong = [
         undefined,
         null,
@@ -156,12 +174,12 @@ test("Each private entrypoint opens only for the Worker that may call it", () =>
       ];
       for (const [, elsewhere] of legs)
         if (elsewhere !== audience) wrong.push(await issue(elsewhere, worker));
-      for (const token of wrong) assert.deepEqual(await call({ target, token }), refused);
+      for (const token of wrong) assert.ok(!(await ask(token)));
       const token = await issue(audience, worker);
       assert.deepEqual(await call({ target: target + "_NO_PROPS", token }), refused);
       // A clock that runs slightly behind Cloudflare's must not refuse a new token.
       const early = await issue(audience, worker, { skew: 3 });
-      assert.deepEqual(await call({ target, token: early }), opened);
+      assert.ok(await ask(early));
     }
     // The object itself checks the token.
     for (const [target, scope, audience, worker] of [
@@ -221,7 +239,7 @@ test("The exported classes have no other remote method", async () => {
 test("An accepted caller gets the operations of its scope only", () =>
   running({}, async ({ call }) => {
     // The data of the local harness never replaces the token of a real account.
-    assert.deepEqual(await call({ target: "READ_BOTH" }), { refused: true });
+    assert.ok(!accepted(await call({ target: "READ_BOTH", ...harmless.READ })));
     const status = await call({
       target: "ENROLL_VAULT",
       token: await issue("recludat-vault/enroll-v1", mcp),
@@ -284,7 +302,8 @@ test("Only a listed Worker can ask for a login, and it always gets an answer", (
     assert.deepEqual(await ask(token, "VAULT_STATE", direct), { status: "disconnected" });
     assert.deepEqual(await ask(unlisted, "VAULT_STATE", direct), { status: "refused" });
     // The token opens nothing else.
-    for (const [target] of legs) assert.deepEqual(await call({ target, token }), refused);
+    for (const [target] of legs)
+      assert.ok(!accepted(await call({ target, token, ...harmless[target] })));
   }));
 
 test("Without the signing keys nothing opens, and a login is unavailable, not refused", () =>
@@ -292,14 +311,16 @@ test("Without the signing keys nothing opens, and a login is unavailable, not re
     const token = await issue(audience, collectors[0]);
     const { answer } = await call({ target: "LOGIN", token, method: "login" });
     assert.deepEqual(answer, { status: "unavailable" });
-    for (const [target, scope, worker] of legs)
-      assert.deepEqual(await call({ target, token: await issue(scope, worker) }), refused);
+    for (const [target, scope, worker] of legs) {
+      const request = { target, token: await issue(scope, worker), ...harmless[target] };
+      assert.ok(!accepted(await call(request)));
+    }
   }));
 
 test("A change is refused if Sync does not recognize Vault", async () => {
   const claims = { "recludat-sync/source-v1": () => ({ sub: "worker:" + account }) };
   await running({ claims }, async ({ call }) => {
-    const args = { id: "90000000-0000-4000-8000-000000000001" };
+    const args = { id };
     const { answer } = await call({
       target: "WRITE",
       token: await issue("recludat-vault/write-v1", mcp),

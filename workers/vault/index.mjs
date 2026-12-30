@@ -1,5 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { calledBy, grant } from "../caller.mjs";
+import { calledBy, forward, grant } from "../caller.mjs";
 import { opened } from "../open.mjs";
 import { authorized, ownerEntry } from "../owner.mjs";
 import { expireKept } from "../retention.mjs";
@@ -22,6 +22,9 @@ import { readReceipts, Receipts } from "./receipts.mjs";
 
 initSync({ module });
 const readOperations = ["changes", "folders", "history", "item", "search"];
+// Passes the token of a caller on to the object, which checks it.
+const primary = ({ exports }, scope, token, names) =>
+  forward(exports.VaultState.getByName("primary").open(scope, token), names);
 
 export class VaultState extends DurableObject {
   #store;
@@ -179,22 +182,15 @@ export class VaultState extends DurableObject {
       prepareChange,
       scheduleExpiry: () => expireKept(this.#receipts, this.ctx.storage),
     };
+    const run = (source) => changeAccount({ ...deps, source }, request);
     const send = () =>
-      this.#turns(() => {
-        let started = false;
-        const run = async (source) => {
-          // Fails here if Sync is not reached.
-          await source;
-          started = true;
-          return await changeAccount({ ...deps, source }, request);
-        };
-        // Without Sync nothing is sent. The journal still knows an earlier call.
-        return this.#source(run).catch((error) => {
-          if (started) throw error;
+      this.#turns(() =>
+        this.#source(run).catch((error) => {
+          // Without Sync nothing is sent. The journal still knows an earlier call.
           log("Sync not reached", { error });
           return run({});
-        });
-      });
+        }),
+      );
     try {
       const operation = known(request?.op, changeOperations);
       return await timed("change", { operation }, send, outcomeOf);
@@ -245,7 +241,7 @@ export class Management extends WorkerEntrypoint {
     // request ever switches to another data set.
     if (this.env.CONTROL && !this.env.PROTECTION_KEY)
       return grant({ read: (request) => this.#harness(request) });
-    return await this.ctx.exports.VaultState.getByName("primary").open("read-v1", token);
+    return primary(this.ctx, "read-v1", token, ["read"]);
   }
   async #harness(request) {
     try {
@@ -266,7 +262,7 @@ export class Management extends WorkerEntrypoint {
 export class Changes extends WorkerEntrypoint {
   async open(token) {
     authorized(this.ctx.props, "recludat-mcp", "write-v1");
-    return await this.ctx.exports.VaultState.getByName("primary").open("write-v1", token);
+    return primary(this.ctx, "write-v1", token, ["change"]);
   }
 }
 
@@ -275,7 +271,7 @@ export class Changes extends WorkerEntrypoint {
 export class Browser extends WorkerEntrypoint {
   async open(token) {
     authorized(this.ctx.props, "lustret-runtime", "browser-v1");
-    return await this.ctx.exports.VaultState.getByName("primary").open("browser-v1", token);
+    return primary(this.ctx, "browser-v1", token, ["session", "request", "end"]);
   }
 }
 

@@ -573,8 +573,11 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
   try {
     const tester = await mf.getBindings("tester");
     const call = await testerOf(mf);
-    for (const target of ["GUEST", "SNOOP", "SOURCE", "OWNER", "WRITER"])
+    for (const target of ["GUEST", "SNOOP", "SOURCE", "OWNER"])
       assert.deepEqual(await call({ target }), { refused: true });
+    // This one forwards the call, and the object refuses it.
+    const unsigned = { target: "WRITER", method: "change", args: [{}] };
+    assert.deepEqual(await call(unsigned), { failed: true });
     const asOwner = async (method, ...args) => {
       const token = await caller("recludat-sync/enroll-v1", mcpWorker);
       return await call({ target: "OWNER", token, method, args });
