@@ -27,7 +27,7 @@ function item(index) {
     revisionDate: null,
   };
 }
-function pages(total, adjust = () => {}) {
+function pages(total, adjust = () => {}, size = 64) {
   const calls = [];
   const client = createClient({
     ...account,
@@ -35,7 +35,7 @@ function pages(total, adjust = () => {}) {
       const { v, id, connectionId, userId, action, stamp: requested } = JSON.parse(raw);
       const { offset } = action;
       calls.push({ offset, requested });
-      const items = Array.from({ length: Math.min(64, total - offset) }, (_, index) =>
+      const items = Array.from({ length: Math.min(size, total - offset) }, (_, index) =>
         item(index + offset),
       );
       const reply = {
@@ -71,6 +71,17 @@ test("The client accepts an empty catalog and assembles all pages from one gener
     { offset: 64, requested: stamp },
     { offset: 128, requested: stamp },
   ]);
+});
+test("The client accepts up to 1,000 items in one page", async () => {
+  const full = pages(1001, undefined, 1000);
+  assert.equal((await full.client.catalog()).items.length, 1001);
+  assert.deepEqual(full.calls, [
+    { offset: 0, requested: null },
+    { offset: 1000, requested: stamp },
+  ]);
+  const over = pages(1001, undefined, 1001);
+  await assert.rejects(over.client.catalog(), /^Error: unavailable$/u);
+  assert.equal(over.calls.length, 1);
 });
 test("Invalid envelope, duplicate, partial or changed pages never yield a partial selection", async () => {
   for (const change of [
@@ -127,7 +138,7 @@ test("Invalid envelope, duplicate, partial or changed pages never yield a partia
   }
   for (const [total, adjust] of [
     [10001, () => {}],
-    [65, (reply) => reply.result.items.push(item(64))],
+    [64, (reply) => reply.result.items.push(item(64))],
   ]) {
     const { client, calls } = pages(total, adjust);
     await assert.rejects(client.catalog());
