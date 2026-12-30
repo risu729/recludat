@@ -11,11 +11,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 base64 = "=0.23.1"
-bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "2cb99ed11f55a0d9a98c4a93584debd80d338d05", features = ["internal", "wasm"] }
-bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "2cb99ed11f55a0d9a98c4a93584debd80d338d05" }
-bitwarden-random = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "2cb99ed11f55a0d9a98c4a93584debd80d338d05" }
-bitwarden-ssh = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "2cb99ed11f55a0d9a98c4a93584debd80d338d05" }
-bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "2cb99ed11f55a0d9a98c4a93584debd80d338d05" }
+bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe", features = ["internal", "wasm"] }
+bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
+bitwarden-random = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
+bitwarden-ssh = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
+bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
 chrono = { version = "=0.4.46", default-features = false }
 ciborium = { version = "=0.2.2", default-features = false }
 js-sys = "=0.3.107"
