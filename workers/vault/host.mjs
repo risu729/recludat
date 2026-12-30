@@ -23,7 +23,8 @@ export const hostOperations = ["scan", "page", "finish", "exchange", "usernames"
 // Sync answers one provider read at a time and refuses the rest. Give the
 // account's readers turns, so that two browsers do not fail each other. Requests
 // with `together` only confirm what was read, so they run side by side. They go
-// first: each scan has few of them, and its time runs meanwhile.
+// first: each scan has few of them, and its time runs meanwhile. A read with `next`
+// goes before the other waiting ones.
 export function createTurns() {
   const waiting = [];
   let count = 0;
@@ -42,11 +43,14 @@ export function createTurns() {
   }
   return async (run, options = {}) => {
     check(count < maxTurns, "too many readers wait");
-    const ahead = count;
+    // A confirmation waits for the running read only.
+    const ahead = options.together ? Number(alone) : count;
     count++;
     const asked = Date.now();
     const { promise, resolve } = Promise.withResolvers();
-    waiting.push({ together: options.together === true, start: resolve });
+    const turn = { together: options.together === true, start: resolve };
+    if (options.next) waiting.unshift(turn);
+    else waiting.push(turn);
     next();
     await promise;
     const ms = Date.now() - asked;
@@ -63,23 +67,17 @@ export function createTurns() {
 }
 
 // The source of scans that share one provider read. All of them asked before it
-// started, so each gets a state as fresh as from a read of its own. A failed read
-// is not shared: the next scan asks again.
+// started, so each gets a state as fresh as from a read of its own.
 function shared(source) {
   let read = null;
   return {
     source: {
       ...source,
       async pull(id, format) {
-        if (read?.id !== id || read.format !== format)
-          read = { id, format, answer: source.pull(id, format) };
-        const { answer } = read;
-        try {
-          return await answer;
-        } catch (error) {
-          if (read?.answer === answer) read = null;
-          throw error;
-        }
+        read ??= { id, answer: source.pull(id, format) };
+        // The owner may have connected another account since.
+        check(read.id === id, "connection changed");
+        return await read.answer;
       },
     },
     /** Drops the account's ciphertext. The open scans keep the source to confirm. */
@@ -156,8 +154,8 @@ export function createHost(deps, turns = createTurns()) {
     return scan;
   }
 
-  // Opens one waiting scan. Its caller gets the answer at once. This returns when
-  // nothing of the opening runs any more.
+  // Opens one waiting scan. Its caller gets the answer at once. This returns whether
+  // it opened, but only when nothing of the opening runs any more.
   async function open(source, { asked: { launchId, account, previous }, resolve, reject }) {
     let scan;
     try {
@@ -166,12 +164,36 @@ export function createHost(deps, turns = createTurns()) {
       check(!scan.closed);
       if (unchanged) scan.close();
       resolve(unchanged ?? { kind: "scan", scan: scan.id });
+      return true;
     } catch (error) {
       reject(error);
       scan?.close();
       // Its provider read may still run. Nobody else can read until it ends.
       await scan?.result.catch(() => {});
+      return false;
     }
+  }
+
+  // Opens the scans of a group in one turn. The first one stores a changed account,
+  // and the others then find it. If it fails, they read again in the next turn, still
+  // before a newer scan of the same launch.
+  function take(group, options) {
+    const turn = turns(async () => {
+      if (joint === group) joint = null;
+      const { source, release } = shared(deps.source);
+      const [first, ...others] = group;
+      try {
+        if (await open(source, first))
+          await Promise.all(others.map((other) => open(source, other)));
+        else if (others.length > 0) take(others, { next: true });
+      } finally {
+        release();
+      }
+    }, options);
+    turn.catch((error) => {
+      if (joint === group) joint = null;
+      for (const { reject } of group) reject(error);
+    });
   }
 
   // One provider read takes over a second, so browsers that each wait for their
@@ -182,24 +204,8 @@ export function createHost(deps, turns = createTurns()) {
     const { promise, resolve, reject } = Promise.withResolvers();
     const full = joint?.length === maxScans;
     if (!joint || full || joint.some(({ asked }) => asked.launchId === launchId)) {
-      const group = [];
-      joint = group;
-      const turn = turns(async () => {
-        if (joint === group) joint = null;
-        const { source, release } = shared(deps.source);
-        const [first, ...others] = group;
-        try {
-          // The first one stores a changed account. The others then find it.
-          await open(source, first);
-          await Promise.all(others.map((other) => open(source, other)));
-        } finally {
-          release();
-        }
-      });
-      turn.catch((error) => {
-        if (joint === group) joint = null;
-        for (const { reject: refuse } of group) refuse(error);
-      });
+      joint = [];
+      take(joint);
     }
     joint.push({ asked: { launchId, account, previous }, resolve, reject });
     return promise;

@@ -272,45 +272,70 @@ test("Browsers that wait for the vault share the next read and get their pages s
     assert.equal(reads, 3);
   }));
 
-test("Scans that share a read answer for themselves, and a failed read is asked for again", (t) =>
-  compare("uri-totp", async ({ enrollment }) => {
-    const { host, session, deps } = await launched(t, enrollment, 2);
-    const { pull } = deps.source;
-    const gate = Promise.withResolvers();
-    let reads = 0;
-    deps.source.pull = async (...args) => {
-      const read = ++reads;
-      if (read === 1) await gate.promise;
-      check(read !== 2);
-      return await pull(...args);
-    };
-    const launch = () => ({ ...session, launchId: crypto.randomUUID() });
-    const start = { op: "scan", previous: null };
-    const running = host.request(session, start);
-    await setImmediate();
-    const waiting = [launch(), launch(), launch()];
-    const stranger = { ...launch(), userId: crypto.randomUUID() };
-    const answers = Promise.allSettled([
-      ...waiting.map((each) => host.request(each, start)),
-      host.request(stranger, start),
-      // A second scan of one launch waits for the first and replaces it.
-      host.request(waiting[2], start),
-    ]);
-    gate.resolve();
-    assert.equal((await running).kind, "scan");
-    // The first of the group gets the failed read. The others share the next one.
-    assert.deepEqual(
-      (await answers).map(({ status }) => status),
-      ["rejected", "fulfilled", "fulfilled", "rejected", "fulfilled"],
-    );
-    assert.equal(reads, 4);
-    const [, second, third] = (await answers).map(({ value }) => value);
-    assert.equal((await guest(host, waiting[1]).page(second.scan)).items.length, 2);
-    await assert.rejects(guest(host, waiting[2]).page(third.scan));
-    for (const { launchId } of [session, ...waiting]) host.end(launchId);
-  }));
+for (const [name, spoil] of [
+  [
+    "whose read fails",
+    ({ deps }) => {
+      const { pull } = deps.source;
+      let reads = 0;
+      deps.source.pull = async (...args) => {
+        check(++reads !== 2);
+        return await pull(...args);
+      };
+    },
+  ],
+  [
+    // Sync then retires the state that all of them would have found.
+    "whose answer is malformed",
+    ({ sync }) => {
+      const { fetch } = sync.store;
+      let reads = 0;
+      sync.store.fetch = async (url, init) =>
+        init.method === "GET" && ++reads === 2 ? Response.json({}) : await fetch(url, init);
+    },
+  ],
+  ["of another user", () => {}],
+])
+  test(`A scan ${name} does not fail the ones that wait with it`, (t) =>
+    compare("uri-totp", async ({ enrollment }) => {
+      const backend = await launched(t, enrollment, 2);
+      const { host, session, deps } = backend;
+      spoil(backend);
+      const gate = Promise.withResolvers();
+      const { pull } = deps.source;
+      deps.source.pull = async (...args) => {
+        await gate.promise;
+        return await pull(...args);
+      };
+      const launch = () => ({ ...session, launchId: crypto.randomUUID() });
+      const start = { op: "scan", previous: null };
+      const running = host.request(session, start);
+      await setImmediate();
+      const bad = name === "of another user" ? { userId: crypto.randomUUID() } : {};
+      const waiting = [{ ...launch(), ...bad }, launch(), launch(), launch()];
+      const answers = Promise.allSettled([
+        ...waiting.map((each) => host.request(each, start)),
+        // A second scan of one launch waits for the first and replaces it.
+        host.request(waiting[3], start),
+      ]);
+      // The account changes before the waiting ones read it.
+      const change = () => backend.sync.raw.sync.ciphers.pop();
+      gate.resolve();
+      assert.equal((await running).kind, "scan");
+      change();
+      const settled = await answers;
+      assert.deepEqual(
+        settled.map(({ status }) => status),
+        ["rejected", ...Array(4).fill("fulfilled")],
+      );
+      const [, second, , older, newer] = settled.map(({ value }) => value);
+      assert.equal((await guest(host, waiting[1]).page(second.scan)).items.length, 1);
+      await assert.rejects(guest(host, waiting[3]).page(older.scan));
+      assert.equal((await guest(host, waiting[3]).page(newer.scan)).items.length, 1);
+      for (const { launchId } of [session, ...waiting]) host.end(launchId);
+    }));
 
-test("An open scan keeps neither the enrollment nor its user key", (t) =>
+test("An open scan keeps neither the enrollment with its user key nor the ciphertext", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
     const { host, session, deps } = await launched(t, enrollment, 2);
     const { load } = deps.store;
@@ -320,11 +345,17 @@ test("An open scan keeps neither the enrollment nor its user key", (t) =>
       loaded.push(new WeakRef(value.value.enrollment));
       return value;
     };
+    const { pull } = deps.source;
+    deps.source.pull = async (...args) => {
+      const answer = await pull(...args);
+      loaded.push(new WeakRef(answer));
+      return answer;
+    };
     const { scan } = await host.request(session, { op: "scan", previous: null });
-    assert.ok(loaded.length > 0);
+    assert.ok(loaded.length > 1);
     await setImmediate();
     collectGarbage();
-    assert.ok(loaded.every((enrollment) => enrollment.deref() === undefined));
+    assert.ok(loaded.every((value) => value.deref() === undefined));
     assert.equal((await guest(host, session).page(scan)).items.length, 2);
     host.end(session.launchId);
   }));
