@@ -30,7 +30,7 @@ async function launched(t, enrollment, count, name = "uri-totp") {
 
 test("A launch reads the catalog, usernames, a value and a held revision over single messages", (t) =>
   compare("uri-totp", async ({ enrollment, local }) => {
-    const { host, session, sync } = await launched(t, enrollment);
+    const { host, session, sync } = await launched(t, enrollment, 1001);
     const seen = [];
     const { scan, selection } = guest(host, session, seen);
     const first = await scan();
@@ -38,7 +38,7 @@ test("A launch reads the catalog, usernames, a value and a held revision over si
       first.catalog.items.map(({ id }) => id),
       sync.raw.sync.ciphers.map(({ id }) => id),
     );
-    assert.deepEqual(seen, ["scan", "page", "page", "page", "finish"]);
+    assert.deepEqual(seen, ["scan", "page", "page", "finish"]);
     const { login } = local.items[0];
     const { catalog, revision } = first;
     const [{ id }, other] = catalog.items;

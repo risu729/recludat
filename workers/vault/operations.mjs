@@ -117,12 +117,20 @@ export function catalogInput({ items, uriContext }, { ciphers }) {
   return { items: own, uriContext, ciphers: kept };
 }
 
+// The most items that the client accepts in one page.
+const pageItems = 1000;
+
 export async function catalogPages(data) {
   const { items, uriContext } = data;
   const pages = [];
   let offset = 0;
   do {
-    const page = await catalogPage(items.slice(offset, offset + 64), uriContext, data, offset);
+    const page = await catalogPage(
+      items.slice(offset, offset + pageItems),
+      uriContext,
+      data,
+      offset,
+    );
     pages.push(page);
     offset += page.items.length;
   } while (offset < items.length);
