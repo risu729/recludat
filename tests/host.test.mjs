@@ -180,7 +180,10 @@ test("At most 32 reads wait or run, and each gives its place back", async () => 
   const gate = Promise.withResolvers();
   const reads = Array.from({ length: 33 }, () => turns(() => gate.promise));
   await assert.rejects(reads.pop());
+  // The rest of a group whose first scan failed was admitted before.
+  const rest = turns(() => "rest", { next: true });
   gate.resolve("read");
+  assert.equal(await rest, "rest");
   assert.deepEqual(await Promise.all(reads), Array(32).fill("read"));
   for (let read = 0; read < 40; read++) {
     // Alternate failed and successful reads, some of them side by side.

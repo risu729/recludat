@@ -42,9 +42,10 @@ export function createTurns() {
     waiting.shift().start();
   }
   return async (run, options = {}) => {
-    check(count < maxTurns, "too many readers wait");
-    // A confirmation waits for the running read only.
-    const ahead = options.together ? Number(alone) : count;
+    // With next, the turn that is about to end hands on its own place.
+    check(options.next || count < maxTurns, "too many readers wait");
+    // Both kinds of options leave only the running read ahead.
+    const ahead = options.together || options.next ? Number(alone) : count;
     count++;
     const asked = Date.now();
     const { promise, resolve } = Promise.withResolvers();
