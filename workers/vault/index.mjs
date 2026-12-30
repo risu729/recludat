@@ -186,8 +186,8 @@ export class VaultState extends DurableObject {
     const send = () =>
       this.#turns(() =>
         this.#source(run).catch((error) => {
-          // Without Sync nothing is sent. The journal still knows an earlier call.
-          log("Sync not reached", { error });
+          // Without a token nothing is sent. The journal still knows an earlier call.
+          log("change not started", { error });
           return run({});
         }),
       );

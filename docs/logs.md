@@ -28,7 +28,7 @@ the operation took, including its wait for others.
 | `read` | Vault | `operation`, `ms`, `error` | A read for a tool |
 | `change` | Vault | `operation`, `ms`, `status`, `reason`, `error` | A change for a tool |
 | `change stopped`, `answer of the change lost` | Vault | `operation`, `sent`, `error` | Why a change has a `status` such as `unknown`. `sent`, only on the first, tells whether Sync may have sent it |
-| `Sync not reached` | Vault | `error` | A change could not read the account |
+| `change not started` | Vault | `error` | A change got no token for Sync, or its journal could not be read. A refusal by Sync is in `change stopped` |
 | `history left out` | Vault | `error` | An item was read without its history |
 | `browser` | Vault | `operation`, `ms`, `error` | A request of [managed Pateat](design.md#managed-pateat) |
 | `login` | Vault | `operation`, `worker`, `status`, `ms`, `error` | A [login for Kogane](design.md#logins-for-kogane) and the ID of the Worker that got the answer |

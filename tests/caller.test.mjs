@@ -248,9 +248,10 @@ test("An accepted caller gets the operations of its scope only", () =>
     assert.equal(status.answer.phase, "empty");
     for (const [target, audience, worker, methods] of legs) {
       const token = await issue(audience, worker);
-      for (const method of every)
-        if (!methods.includes(method))
-          assert.deepEqual(await call({ target, token, method }), { failed: true });
+      for (const method of every) {
+        const { missing = false } = await call({ target, token, method });
+        assert.equal(missing, !methods.includes(method), `${target} ${method}`);
+      }
     }
     for (const [target, audience, worker, method] of [
       ["READ", "recludat-vault/read-v1", mcp, "read"],
