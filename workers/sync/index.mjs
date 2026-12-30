@@ -1,5 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { calledBy, grant } from "../caller.mjs";
+import { calledBy, forward, grant } from "../caller.mjs";
 import { known, log, reported, timed } from "../log.mjs";
 import { authorized, ownerEntry } from "../owner.mjs";
 import { expireKept } from "../retention.mjs";
@@ -8,6 +8,17 @@ import { account, relay, stage, pull, confirm, lost, submit, replace, owner } fr
 import { VersionStore } from "./versions.mjs";
 import { operations as changeOperations } from "../values.mjs";
 import { check, envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
+
+const sourceOperations = [
+  "pull",
+  "confirm",
+  "lost",
+  "submit",
+  "replace",
+  "versions",
+  "version",
+  "discard",
+];
 
 export class SyncState extends DurableObject {
   #store;
@@ -100,7 +111,8 @@ export class Enrollment extends ownerEntry("SyncState") {}
 export class Refresh extends WorkerEntrypoint {
   async open(token) {
     authorized(this.ctx.props, "recludat-vault", "source-v1");
-    return await this.ctx.exports.SyncState.getByName("primary").open("source-v1", token);
+    const state = this.ctx.exports.SyncState.getByName("primary");
+    return forward(state.open("source-v1", token), sourceOperations);
   }
   async refresh(connectionId) {
     try {

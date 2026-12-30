@@ -69,3 +69,17 @@ export function grant(operations) {
   Object.assign(Grant.prototype, operations);
   return new Grant();
 }
+
+// For an entrypoint that passes the token on to its Durable Object. It does not wait
+// for the object's answer, but calls these operations on it right away. The object
+// can stand far away, and this saves a round trip to it on each first call. The
+// object still runs an operation only once it has accepted the token.
+export function forward(pending, names) {
+  // A refusal fails the calls. Do not report it once more as unhandled.
+  pending.catch(() => {});
+  const operations = names.map((name) => [name, (...args) => pending[name](...args)]);
+  return grant({
+    ...Object.fromEntries(operations),
+    [Symbol.dispose]: () => pending[Symbol.dispose](),
+  });
+}

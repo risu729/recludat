@@ -107,8 +107,9 @@ export const relay = `export default {
     }
     try {
       return Response.json({ answer: method ? await operations[method](...args) : null });
-    } catch {
-      return Response.json({ failed: true });
+    } catch ({ message }) {
+      const missing = message.includes("does not implement");
+      return Response.json({ failed: true, ...(missing && { missing }) });
     }
   },
 };`;
