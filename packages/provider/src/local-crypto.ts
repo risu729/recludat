@@ -323,6 +323,9 @@ export async function createLocalCryptoSession(
     bridge.register_bridge_impl(memory.bridge);
     const crypto = client.crypto();
     handles.push(crypto);
+    // Recludat needs none of the SDK's migrations of account data. A scheduled one would keep this
+    // client and its keys in memory for seconds after disposal.
+    crypto.disable_local_unlock_migrations();
     try {
       await crypto.initialize_user_crypto({
         userId: options.userId as unknown as Sdk.UserId,

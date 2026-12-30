@@ -48,6 +48,24 @@ export function registerAccountInitializationTests({
     },
   );
 
+  it.each([
+    ["password", v1Input],
+    ["decrypted key", v2Input],
+  ] as const)("schedules no SDK migration after a %s unlock", async (_, input) => {
+    const needsMigration = vi.fn(async () => "NotNeeded" as const);
+    sdk.set_test_encrypted_migrator_scheduler(
+      { needs_migration: needsMigration, run: async () => {} },
+      0,
+    );
+    try {
+      await session(input());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(needsMigration).not.toHaveBeenCalled();
+    } finally {
+      sdk.reset_test_encrypted_migrator_scheduler();
+    }
+  });
+
   it("rejects a wrong master password", async () => {
     const input = v1Input();
     input.unlock.password = "synthetic-wrong-password"; // betterleaks:allow synthetic test vector

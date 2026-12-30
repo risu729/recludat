@@ -82,6 +82,7 @@ type LocalClient = Handle & {
   platform(): Handle & { load_flags(flags: Map<string, boolean>): Promise<void> };
   km_state_bridge(): Handle & { register_bridge_impl(bridge: WasmStateBridge): void };
   crypto(): Handle & {
+    disable_local_unlock_migrations(): void;
     initialize_user_crypto(request: InitializeUser): Promise<void>;
     initialize_org_crypto(request: InitOrgCryptoRequest): Promise<void>;
   };
