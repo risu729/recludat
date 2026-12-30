@@ -1,5 +1,5 @@
 //! Encrypt one typed change. The caller receives ciphertext for a fixed
-//! provider request. A generated password never leaves this module in clear.
+//! provider request. A generated value never leaves this module in clear.
 
 use bitwarden_core::{
     Client,
@@ -173,6 +173,18 @@ pub(super) fn generate(policy: &Policy) -> Result<String, JsValue> {
         .collect();
     password.shuffle(&mut rng);
     String::from_utf8(password).map_err(|_| denied())
+}
+
+/// A value for a hidden custom field. One that happens to look like an
+/// authenticator key would later be taken for one and never be released to a
+/// Worker.
+pub(super) fn generate_secret(policy: &Policy, check: &Function) -> Result<String, JsValue> {
+    loop {
+        let value = generate(policy)?;
+        if !seed(check, &value)? {
+            return Ok(value);
+        }
+    }
 }
 
 /// The content of a sealed item as it was written. The SDK's own types would
@@ -504,7 +516,7 @@ impl Change {
                 let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| denied())?;
                 let value = match (value, policy, r#type) {
                     (Some(value), None, _) => value,
-                    (None, Some(policy), NewField::Hidden) => generate(&policy)?,
+                    (None, Some(policy), NewField::Hidden) => generate_secret(&policy, check)?,
                     _ => return Err(denied()),
                 };
                 let field = FieldView {

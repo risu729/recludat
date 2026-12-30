@@ -24,15 +24,22 @@ const one = v.strictObject({ id: item, snapshot });
 const reversible = { destructiveHint: false, idempotentHint: true };
 
 const policyOf = (min) =>
-  v.strictObject({
-    length: v.optional(v.pipe(v.number(), v.integer(), v.minValue(min), v.maxValue(128))),
-    uppercase: enabled,
-    lowercase: enabled,
-    digits: enabled,
-    symbols: enabled,
-  });
+  v.pipe(
+    v.strictObject({
+      length: v.optional(v.pipe(v.number(), v.integer(), v.minValue(min), v.maxValue(128))),
+      uppercase: enabled,
+      lowercase: enabled,
+      digits: enabled,
+      symbols: enabled,
+    }),
+    v.check((policy) => {
+      const { length: _length, ...used } = classes(policy);
+      return Object.values(used).includes(true);
+    }),
+  );
 const policyGuide =
   "The default is 20 characters of all four classes. Turn off a class only if the site forbids it, and keep at least one.";
+const secretGuide = `${policyGuide} For a PIN turn off all but digits.`;
 const policy = about(policyOf(8), `Rules for the generated password. ${policyGuide}`);
 // A hidden custom field can also hold a short PIN.
 const secretPolicy = policyOf(4);
@@ -201,7 +208,7 @@ export const changes = {
         generate: v.optional(
           about(
             secretPolicy,
-            `Creates a new random value, such as a passcode or PIN, only with hidden: true. It is never returned. ${policyGuide}`,
+            `Creates a new random value, such as a passcode or PIN, only with hidden: true. It is never returned. ${secretGuide}`,
           ),
         ),
         hidden: v.optional(
@@ -331,7 +338,7 @@ export const changes = {
           ...target,
           value: v.optional(v.nullable(text(5000))),
           generate: v.optional(
-            about(secretPolicy, `Rules for the generated value. ${policyGuide}`),
+            about(secretPolicy, `Rules for the generated value. ${secretGuide}`),
           ),
         }),
         v.check((list) =>

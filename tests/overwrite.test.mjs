@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { openSnapshot } from "../.build/bw_client.js";
+import { isTotpSeed } from "../packages/provider/src/totp";
 import { contentOf, digestOf } from "../workers/cipher.mjs";
 import { changeTool } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
@@ -186,6 +187,26 @@ for (const name of ["uri-totp", "v2"])
       const done = { status: "done", reason: null, id };
       for (const { snapshot: _snapshot, ...result } of results) assert.deepEqual(result, done);
     }));
+
+// Such a value would be taken for an authenticator key and never be released.
+// About one of nine values of this policy looks like one.
+test("A generated value never looks like an authenticator key", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const names = Array.from({ length: 20 }, (_, index) => "Code " + index);
+    const { call, item, reveal } = await edit(t, "uri-totp", enrollment, (found, encrypt) => {
+      const field = { type: types.hidden, value: null, linkedId: null };
+      found.fields = names.map((name) => ({ ...field, name: encrypt(name) }));
+    });
+    const generate = { length: 16, lowercase: false, symbols: false };
+    const values = names.map((name) => ({ field: "custom", name, generate }));
+    for (const _round of [1, 2, 3]) {
+      assert.deepEqual(outcome(await call(...set(values, true))), ["done", null]);
+      for (const { value } of item().fields) {
+        assert.match(reveal(value), /^[A-Z0-9]{16}$/u);
+        assert.ok(!isTotpSeed(reveal(value)));
+      }
+    }
+  }));
 
 test("Writing the same secret again does not reveal that it was the same", (t) =>
   compare("uri-totp", async ({ enrollment }) => {

@@ -735,6 +735,10 @@ test("Each change tool sends one closed, typed request without a password", asyn
     { generate: {}, hidden: false },
     { generate: {}, hidden: true, value: "B" },
     { generate: { length: 3 }, hidden: true },
+    {
+      generate: { uppercase: false, lowercase: false, digits: false, symbols: false },
+      hidden: true,
+    },
   ])
     await assert.rejects(changeTool("add_field", { id, name: "A", ...field, snapshot }, target));
   const unseen = { id, name: "A", value: "https://user:@example.test/", snapshot };

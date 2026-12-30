@@ -22,7 +22,8 @@ use wasm_bindgen::JsValue;
 
 use super::{
     change::{
-        Policy, edit_sealed, generate, item_key, key_id, list, property, refused, sealed_content,
+        Policy, edit_sealed, generate, generate_secret, item_key, key_id, list, property, refused,
+        sealed_content,
     },
     current_code, denied,
     management::otp_uri,
@@ -622,13 +623,11 @@ pub(super) async fn set_values(
         {
             let generated = policy.is_some();
             let value = match policy {
-                Some(policy)
-                    if matches!(field, Slot::Password | Slot::Custom) && value.is_none() =>
-                {
-                    Some(generate(&policy)?)
-                }
-                Some(_) => return Err(Stop::Failed(denied())),
                 None => value,
+                Some(_) if value.is_some() => return Err(Stop::Failed(denied())),
+                Some(policy) if field == Slot::Password => Some(generate(&policy)?),
+                Some(policy) if field == Slot::Custom => Some(generate_secret(&policy, check)?),
+                Some(_) => return Err(Stop::Failed(denied())),
             };
             if field == Slot::PrivateKey && name.is_none() {
                 let key = value.and_then(ssh_key);
