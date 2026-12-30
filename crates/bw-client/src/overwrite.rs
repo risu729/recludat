@@ -22,7 +22,8 @@ use wasm_bindgen::JsValue;
 
 use super::{
     change::{
-        Policy, edit_sealed, generate, item_key, key_id, list, property, refused, sealed_content,
+        Policy, edit_sealed, generate, generate_secret, item_key, key_id, list, property, refused,
+        sealed_content,
     },
     current_code, denied,
     management::otp_uri,
@@ -602,7 +603,7 @@ pub(super) fn ssh_key(text: String) -> Option<SshKeyView> {
     import_key(text, None).ok().map(SshKeyView::from)
 }
 
-/// Replace values with ones from the caller, or with a new password.
+/// Replace values with ones from the caller, or with generated ones.
 pub(super) async fn set_values(
     client: &Client,
     ciphers: Vec<Cipher>,
@@ -620,12 +621,13 @@ pub(super) async fn set_values(
             generate: policy,
         } in values
         {
+            let generated = policy.is_some();
             let value = match policy {
-                Some(policy) if field == Slot::Password && value.is_none() => {
-                    Some(generate(&policy)?)
-                }
-                Some(_) => return Err(Stop::Failed(denied())),
                 None => value,
+                Some(_) if value.is_some() => return Err(Stop::Failed(denied())),
+                Some(policy) if field == Slot::Password => Some(generate(&policy)?),
+                Some(policy) if field == Slot::Custom => Some(generate_secret(&policy, check)?),
+                Some(_) => return Err(Stop::Failed(denied())),
             };
             if field == Slot::PrivateKey && name.is_none() {
                 let key = value.and_then(ssh_key);
@@ -633,6 +635,10 @@ pub(super) async fn set_values(
                 continue;
             }
             edit.write(&Target { field, name }, |kind, exists| {
+                // An item read shows every other custom field.
+                if generated && !matches!(kind, None | Some(FieldType::Hidden)) {
+                    return Err(Stop::Refused("unsupported-field"));
+                }
                 if exists && !overwrite {
                     return Err(Stop::Refused("not-empty"));
                 }

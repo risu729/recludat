@@ -196,7 +196,7 @@ test("Moving, archiving and the trash change one property of one item", (t) =>
 test("Items that the owner does not own alone or has moved to the trash are refused", (t) =>
   compare("org", async ({ enrollment }) => {
     const { change, upstream, id } = await open(t, "org", enrollment);
-    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    const field = { id, name: "Region", type: "text", value: "Tokyo", generate: null };
     for (const [op, args] of [
       ["trash", { id }],
       ["add-field", field],
@@ -224,7 +224,13 @@ test("An item in the trash can only be restored, and a folder must exist", (t) =
     const note = { name: "Note", notes: "Text", folderId: absent };
     assert.equal(await reason("create-note", note), "folder-not-found");
     assert.equal(
-      await reason("add-field", { id, name: "Region", type: "text", value: "Tokyo" }),
+      await reason("add-field", {
+        id,
+        name: "Region",
+        type: "text",
+        value: "Tokyo",
+        generate: null,
+      }),
       "in-trash",
     );
     assert.deepEqual(upstream.requests, []);
@@ -664,7 +670,7 @@ for (const name of ["uri-totp", "v2"])
       const { raw, change, detail, read, upstream, id } = await open(t, name, enrollment);
       const before = (await detail(id)).fields;
       const value = "otpauth://totp/demo?secret=JBSWY3DPEHPK3PXP";
-      const field = { id, name: "Recovery", type: "hidden", value };
+      const field = { id, name: "Recovery", type: "hidden", value, generate: null };
       const result = await change("add-field", field);
       assert.equal(result.status, "done");
       if (name !== "v2") {
@@ -718,7 +724,7 @@ for (const name of ["uri-totp", "uri-passkey"])
     compare(name, async ({ enrollment }) => {
       const { raw, change, detail, upstream, id } = await open(t, name, enrollment);
       const before = structuredClone(raw.ciphers[0]);
-      const field = { id, name: "Region", type: "text", value: "Tokyo" };
+      const field = { id, name: "Region", type: "text", value: "Tokyo", generate: null };
       assert.equal((await change("add-field", field)).status, "done");
       const after = raw.ciphers[0];
       for (const key of ["name", "notes", "key", "login", "favorite", "reprompt", "folderId"])
@@ -728,7 +734,7 @@ for (const name of ["uri-totp", "uri-passkey"])
       assert.deepEqual(fields.at(-1), { type: "text", name: "Region", value: "Tokyo" });
       const used = await change("add-field", { ...field, value: "Osaka" });
       assert.deepEqual([used.status, used.reason], ["refused", "name-in-use"]);
-      const flag = { id, name: "Verified", type: "boolean", value: "true" };
+      const flag = { id, name: "Verified", type: "boolean", value: "true", generate: null };
       assert.equal((await change("add-field", flag)).status, "done");
       assert.equal((await detail(id)).fields.at(-1).value, true);
       for (const value of [
@@ -745,7 +751,7 @@ for (const name of ["uri-totp", "uri-passkey"])
 test("Sync refuses an update that would drop a property it does not know", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { raw, change, upstream, id, sync } = await open(t, "v1", enrollment);
-    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    const field = { id, name: "Region", type: "text", value: "Tokyo", generate: null };
     raw.ciphers[0].login.httpAuthenticationEnabled = true;
     raw.ciphers[0].data = null;
     assert.equal((await change("add-field", field)).status, "done");
@@ -776,7 +782,7 @@ test("Sync compares the item again right before it sends a change", (t) =>
       if (url === api + "/ciphers/" + id && init.method === "GET") raw.ciphers[0].folderId = folder;
       return fetch(url, init);
     };
-    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    const field = { id, name: "Region", type: "text", value: "Tokyo", generate: null };
     const result = await change("add-field", field);
     assert.deepEqual([result.status, result.reason], ["refused", "changed"]);
     assert.equal(raw.ciphers[0].folderId, folder);
@@ -813,7 +819,7 @@ test("A lost creation is never denied after another client edited its result", (
     };
     // Any text of the same key stands for a fresh encryption.
     const other = raw.ciphers[0].notes ?? raw.ciphers[0].name;
-    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    const field = { id, name: "Region", type: "text", value: "Tokyo", generate: null };
     let waited = 0;
     for (const [op, args, edit] of [
       ["create-login", login, () => (raw.ciphers.at(-1).name = raw.ciphers.at(-1).login.username)],
@@ -908,8 +914,22 @@ test("Vault rejects requests outside the typed operations", (t) =>
         { sshKey: { publicKey: "1" } },
         { bankAccount: {} },
       ].map((content) => ["create-item", { name: "A", notes: null, folderId: null, content }]),
-      ["add-field", { id, name: "Region", type: "linked", value: "Tokyo" }],
-      ["add-field", { id, name: "Region", type: "boolean", value: "yes" }],
+      ["add-field", { id, name: "Region", type: "linked", value: "Tokyo", generate: null }],
+      ["add-field", { id, name: "Region", type: "boolean", value: "yes", generate: null }],
+      ...[
+        { type: "hidden", value: null, generate: null },
+        { type: "hidden", value: "Tokyo", generate: login.password },
+        { type: "hidden", value: null, generate: { ...login.password, length: 3 } },
+        { type: "text", value: null, generate: login.password },
+      ].map((field) => ["add-field", { id, name: "Region", ...field }]),
+      ...[
+        ["username", null, login.password],
+        ["password", null, { ...login.password, length: 7 }],
+        ["custom", "Pin", { ...login.password, length: 3 }],
+      ].map(([field, name, generate]) => [
+        "set-values",
+        { id, values: [{ field, name, value: null, generate }], overwrite: true },
+      ]),
     ])
       assert.equal((await change(op, args)).reason, "invalid-request", op);
     const expected = await snapshot();
@@ -977,7 +997,7 @@ test("An account with sealed items keeps their format", (t) =>
     const [sealed] = structuredClone(raw.ciphers);
     assert.ok(sealed.data && !sealed.name);
     const before = await detail(id);
-    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    const field = { id, name: "Region", type: "text", value: "Tokyo", generate: null };
     const result = await change("add-field", field);
     assert.equal(result.status, "done");
     const [after] = raw.ciphers;
@@ -1028,7 +1048,7 @@ test("Unknown content of a sealed item survives a new field", (t) =>
     raw.ciphers[0].data = data;
     const before = unseal(enrollment, raw.ciphers[0]);
     assert.ok(before.includes("futureProperty") && before.includes("x".repeat(2048)));
-    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    const field = { id, name: "Region", type: "text", value: "Tokyo", generate: null };
     assert.equal((await change("add-field", field)).status, "done");
     assert.notEqual(raw.ciphers[0].data, data);
     // Nothing but one entry and the length of the list may differ.
@@ -1122,7 +1142,13 @@ test("Text that the hosted provider would reject is refused before sending", (t)
   compare("v1", async ({ enrollment }) => {
     const { change, upstream, id } = await open(t, "v1", enrollment);
     const long = "\u6771".repeat(2000);
-    const field = await change("add-field", { id, name: "Region", type: "text", value: long });
+    const field = await change("add-field", {
+      id,
+      name: "Region",
+      type: "text",
+      value: long,
+      generate: null,
+    });
     assert.deepEqual([field.status, field.reason], ["refused", "too-long"]);
     const notes = long.repeat(2);
     assert.equal((await change("create-login", { ...login, notes })).reason, "too-long");
@@ -1150,7 +1176,7 @@ test("A new field names each file with its own key and leaves older files alone"
       { ...file, id: "with-key", key },
       { ...file, id: "without-key", key: null },
     ];
-    const field = { id, name: "Region", type: "text", value: "Tokyo" };
+    const field = { id, name: "Region", type: "text", value: "Tokyo", generate: null };
     const result = await change("add-field", field);
     assert.equal(result.status, "done", result.reason);
     assert.deepEqual(upstream.requests[0].body.attachments2, {
