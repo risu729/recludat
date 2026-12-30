@@ -155,6 +155,38 @@ test("A replaced password and hidden value enter Bitwarden's own history", (t) =
     );
   }));
 
+for (const name of ["uri-totp", "v2"])
+  test(`A generated custom field is hidden and never returned: ${name}`, (t) =>
+    compare(name, async ({ enrollment }) => {
+      const account = await edit(t, name, enrollment, null);
+      const { call, get, id, item, reveal, upstream } = account;
+      const generate = { length: 4, uppercase: false, lowercase: false, symbols: false };
+      const pin = { name: "New pin", hidden: true, generate };
+      const results = [await call("add_field", pin)];
+      const last = async () => (await get()).item.fields.at(-1);
+      const shown = (length, ...characters) => ({
+        type: "hidden",
+        name: pin.name,
+        hidden: { length, characters },
+      });
+      assert.deepEqual(await last(), shown(4, "digits"));
+      const stored = () => reveal(item().fields.at(-1).value);
+      const values = name === "v2" ? [] : [stored()];
+      const next = [{ field: "custom", name: pin.name, generate: { length: 30, symbols: false } }];
+      assert.deepEqual(outcome(await call(...set(next))), ["refused", "not-empty"]);
+      results.push(await call(...set(next, true)));
+      assert.deepEqual(await last(), shown(30, "lowercase", "uppercase", "digits"));
+      if (name !== "v2") {
+        values.push(stored());
+        assert.match(values[0], /^\d{4}$/u);
+        assert.match(values[1], /^[A-Za-z0-9]{30}$/u);
+        assert.equal(reveal(item().passwordHistory[0].password), `${pin.name}: ${values[0]}`);
+        assert.ok(!JSON.stringify([results, upstream.requests]).includes(values[1]));
+      }
+      const done = { status: "done", reason: null, id };
+      for (const { snapshot: _snapshot, ...result } of results) assert.deepEqual(result, done);
+    }));
+
 test("Writing the same secret again does not reveal that it was the same", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
     const { call, item, history, get } = await edit(t, "uri-totp", enrollment);
@@ -206,6 +238,9 @@ test("Values of the wrong form or place are refused before anything is stored", 
       [{ field: "custom", name: "Missing", value: "x" }, "field-not-found"],
       [{ field: "custom", name: "Pin", value: "x" }, "ambiguous-field"],
       [{ field: "custom", name: linked, value: "x" }, "unsupported-field"],
+      // get_item would show a value that is generated into these.
+      [{ field: "custom", name: "Region", generate: {} }, "unsupported-field"],
+      [{ field: "custom", name: "Verified", generate: {} }, "unsupported-field"],
       [{ field: "number", value: "4111111111111111" }, "unsupported-field"],
     ])
       assert.deepEqual(outcome(await call(...set([entry], true))), ["refused", reason]);
@@ -214,6 +249,8 @@ test("Values of the wrong form or place are refused before anything is stored", 
       [{ field: "password" }],
       [{ field: "password", value: "a", generate: {} }],
       [{ field: "username", generate: {} }],
+      [{ field: "password", generate: { length: 7 } }],
+      [{ field: "custom", name: "Pin", generate: { length: 3 } }],
       [{ field: "custom", value: "a" }],
       [{ field: "notes", name: "Pin", value: "a" }],
       [{ field: "uris", value: "https://example.test" }],

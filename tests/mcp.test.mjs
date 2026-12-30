@@ -640,13 +640,13 @@ test("Each change tool sends one closed, typed request without a password", asyn
       "add_field",
       { id, name: "A", value: "B" },
       "add-field",
-      { id, name: "A", type: "text", value: "B" },
+      { id, name: "A", type: "text", value: "B", generate: null },
     ],
     [
       "add_field",
       { id, name: "A", value: false },
       "add-field",
-      { id, name: "A", type: "boolean", value: "false" },
+      { id, name: "A", type: "boolean", value: "false", generate: null },
     ],
     ["create_folder", { name: "A" }, "create-folder", { name: "A" }],
     [
@@ -659,7 +659,19 @@ test("Each change tool sends one closed, typed request without a password", asyn
       "add_field",
       { id, name: "A", value: "B", hidden: true },
       "add-field",
-      { id, name: "A", type: "hidden", value: "B" },
+      { id, name: "A", type: "hidden", value: "B", generate: null },
+    ],
+    [
+      "add_field",
+      { id, name: "A", generate: { length: 4, symbols: false }, hidden: true },
+      "add-field",
+      {
+        id,
+        name: "A",
+        type: "hidden",
+        value: null,
+        generate: { length: 4, ...all, symbols: false },
+      },
     ],
     [
       "create_item",
@@ -716,8 +728,15 @@ test("Each change tool sends one closed, typed request without a password", asyn
     { sshKey: { publicKey: "A" } },
   ])
     await assert.rejects(changeTool("create_item", { name: "A", ...content, snapshot }, target));
-  const flag = { id, name: "A", value: true, hidden: true, snapshot };
-  await assert.rejects(changeTool("add_field", flag, target));
+  for (const field of [
+    { value: true, hidden: true },
+    { hidden: true },
+    { generate: {} },
+    { generate: {}, hidden: false },
+    { generate: {}, hidden: true, value: "B" },
+    { generate: { length: 3 }, hidden: true },
+  ])
+    await assert.rejects(changeTool("add_field", { id, name: "A", ...field, snapshot }, target));
   const unseen = { id, name: "A", value: "https://user:@example.test/", snapshot };
   assert.equal((await changeTool("add_field", unseen, target)).reason, "unsupported-value");
   await assert.rejects(changeTool("delete_item", { id, snapshot }, target));

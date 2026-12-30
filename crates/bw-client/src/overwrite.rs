@@ -602,7 +602,7 @@ pub(super) fn ssh_key(text: String) -> Option<SshKeyView> {
     import_key(text, None).ok().map(SshKeyView::from)
 }
 
-/// Replace values with ones from the caller, or with a new password.
+/// Replace values with ones from the caller, or with generated ones.
 pub(super) async fn set_values(
     client: &Client,
     ciphers: Vec<Cipher>,
@@ -620,8 +620,11 @@ pub(super) async fn set_values(
             generate: policy,
         } in values
         {
+            let generated = policy.is_some();
             let value = match policy {
-                Some(policy) if field == Slot::Password && value.is_none() => {
+                Some(policy)
+                    if matches!(field, Slot::Password | Slot::Custom) && value.is_none() =>
+                {
                     Some(generate(&policy)?)
                 }
                 Some(_) => return Err(Stop::Failed(denied())),
@@ -633,6 +636,10 @@ pub(super) async fn set_values(
                 continue;
             }
             edit.write(&Target { field, name }, |kind, exists| {
+                // An item read shows every other custom field.
+                if generated && !matches!(kind, None | Some(FieldType::Hidden)) {
+                    return Err(Stop::Refused("unsupported-field"));
+                }
                 if exists && !overwrite {
                     return Err(Stop::Refused("not-empty"));
                 }

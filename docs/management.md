@@ -311,7 +311,7 @@ These tools each make one change to the personal vault. Every call needs the
 | --- | --- |
 | `create_login` | Name and optional username, up to ten HTTP(S) URIs, notes and folder. Optional password length from 8 to 128, 20 by default, and character classes, all on by default. The result never contains the password. |
 | `create_item` | Name, exactly one of `card`, `identity`, `sshKey`, `bankAccount`, `driversLicense` and `passport`, and optional notes and folder. The properties have the names and forms that `set_item_values` uses. At least one is needed, except that an empty `sshKey` generates a new Ed25519 key. The last three are refused as `type-not-offered` until the server has [turned these types on](design.md#favorites-folders-and-new-items). |
-| `add_field` | Item ID, an unused field name and a text or Boolean value. `hidden: true` makes a text value a hidden field, which no tool returns. |
+| `add_field` | Item ID, an unused field name and a text or Boolean value. `hidden: true` makes a text value a hidden field, which no tool returns. For a hidden field `generate` can create the value instead, as in `set_item_values`. |
 | `create_note` | Name, text of up to 5000 characters and optional folder. The provider limits the encrypted text, so an account in the older format can take only about 2500 Chinese or Japanese characters. Every client can read the text, so never put a secret in it. |
 | `create_folder` | An unused name. `Work/Mail` nests below `Work` in Bitwarden's apps. |
 | `rename_folder` | Folder ID and a name that no other folder has. Folders named below it keep their names. |
@@ -320,7 +320,7 @@ These tools each make one change to the personal vault. Every call needs the
 | `move_item` | Item ID and folder ID, or null for no folder |
 | `archive_item`, `unarchive_item` | Item ID |
 | `trash_item`, `restore_item` | Item ID. Bitwarden empties the trash after 30 days. |
-| `set_item_values` | Item ID and up to 20 values for name, notes, existing custom fields and the [values of its type](../workers/values.mjs). Dates have the form `YYYY-MM-DD`, a bank account's `pin` has only digits, and its `accountType` is one of the [values of the official form](../workers/values.mjs). For an SSH key only the private key can be set. `generate` creates a password. Null clears a value. `overwrite: true` allows replacing existing values. |
+| `set_item_values` | Item ID and up to 20 values for name, notes, existing custom fields and the [values of its type](../workers/values.mjs). Dates have the form `YYYY-MM-DD`, a bank account's `pin` has only digits, and its `accountType` is one of the [values of the official form](../workers/values.mjs). For an SSH key only the private key can be set. `generate` creates a password, or a value of 4 to 128 characters for a hidden custom field, such as a passcode or a PIN of digits only. A password has at least 8. Null clears a value. `overwrite: true` allows replacing existing values. |
 | `edit_item_uris` | Item ID, HTTP(S) URIs to add, and URIs to remove as `get_item` shows them |
 | `restore_item_values`, `restore_item_uris` | Item ID and a version from `list_item_history`, with the fields to restore |
 
@@ -378,7 +378,7 @@ from every Gateway policy with
 [payload logging, prompt logging or forensic copies](https://developers.cloudflare.com/cloudflare-one/data-loss-prevention/dlp-policies/logging-options/),
 which would store more. Check the retention of the client before using the tool
 for passwords, card numbers or other secrets, and use `generate` for a new
-password where possible.
+password or hidden field where possible.
 
 ## Deployment and recovery
 

@@ -57,7 +57,10 @@ test("Every kind of change leaves one record without names or values", (t) =>
       ],
       ["rename-folder", () => ({ id: folder, name: "private-name" })],
       ["favorite", () => ({ id, favorite: true })],
-      ["add-field", () => ({ id, name: "private-field", type: "text", value: "private-value" })],
+      [
+        "add-field",
+        () => ({ id, name: "private-field", type: "text", value: "private-value", generate: null }),
+      ],
       ["move", () => ({ id, folderId: folder })],
       ["archive", () => ({ id })],
       ["unarchive", () => ({ id })],

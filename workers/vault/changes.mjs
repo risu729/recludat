@@ -37,13 +37,13 @@ function isWebUri(value) {
   );
 }
 
-function isPolicy(value) {
+function isPolicy(value, min = 8) {
   exact(value, ["length", "uppercase", "lowercase", "digits", "symbols"]);
   const { length, ...classes } = value;
   const chosen = Object.values(classes);
   return (
     Number.isInteger(length) &&
-    length >= 8 &&
+    length >= min &&
     length <= 128 &&
     chosen.every((used) => typeof used === "boolean") &&
     chosen.includes(true)
@@ -71,10 +71,15 @@ function isVersion(value) {
   return true;
 }
 
+// A hidden custom field can also hold a short PIN.
+const isGenerated = (field, policy) =>
+  field === "password" ? isPolicy(policy) : field === "custom" && isPolicy(policy, 4);
+
 function isAssignment(entry) {
   exact(entry, ["field", "name", "value", "generate"]);
+  // The WASM module sees whether a custom field is hidden, and refuses otherwise.
   if (entry.generate !== null)
-    return entry.field === "password" && entry.value === null && isPolicy(entry.generate);
+    return entry.value === null && isGenerated(entry.field, entry.generate);
   return entry.value === null || isText(entry.value, 5000, 1);
 }
 
@@ -125,7 +130,8 @@ const fields = {
     ...item,
     name: (value) => isText(value, 200, 1),
     type: (value) => ["text", "boolean", "hidden"].includes(value),
-    value: (value) => isText(value, 2000),
+    value: (value) => value === null || isText(value, 2000),
+    generate: (value) => value === null || isGenerated("custom", value),
   },
   move: { ...item, folderId: (value) => value === null || isId(value) },
   favorite: { ...item, favorite: (value) => typeof value === "boolean" },
@@ -185,6 +191,10 @@ function validate(request) {
   exact(args, Object.keys(rules));
   check(Object.entries(rules).every(([name, valid]) => valid(args[name]) === true));
   if (args.type === "boolean") check(args.value === "true" || args.value === "false");
+  if (op === "add-field") {
+    check((args.value === null) !== (args.generate === null));
+    check(args.generate === null || args.type === "hidden");
+  }
 }
 
 // How each operation shows in the encrypted account. `rest` leaves out what
@@ -413,8 +423,8 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
       },
     };
   }
-  const { name, type, value } = args;
-  const result = await encrypt({ op, name, type, value }, found);
+  const { name, type, value, generate } = args;
+  const result = await encrypt({ op, name, type, value, generate }, found);
   if (result.refused) return result;
   if (tooLong(result.field ?? { data: result.sealed })) return refuse("too-long");
   const next = result.field

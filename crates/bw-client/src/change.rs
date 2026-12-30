@@ -116,7 +116,8 @@ pub(super) enum Change {
     AddField {
         name: String,
         r#type: NewField,
-        value: String,
+        value: Option<String>,
+        generate: Option<Policy>,
     },
     SetValues {
         values: Vec<Assignment>,
@@ -157,7 +158,8 @@ pub(super) fn generate(policy: &Policy) -> Result<String, JsValue> {
     .filter_map(|(enabled, class)| enabled.then_some(class))
     .collect();
     let length = usize::from(policy.length);
-    if !(8..=128).contains(&length) || classes.is_empty() {
+    // The private host asks for at least 8 characters in a login's password.
+    if !(4..=128).contains(&length) || classes.is_empty() {
         return Err(denied());
     }
     let all = classes.concat();
@@ -497,8 +499,14 @@ impl Change {
                 name,
                 r#type,
                 value,
+                generate: policy,
             } => {
                 let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| denied())?;
+                let value = match (value, policy, r#type) {
+                    (Some(value), None, _) => value,
+                    (None, Some(policy), NewField::Hidden) => generate(&policy)?,
+                    _ => return Err(denied()),
+                };
                 let field = FieldView {
                     name: Some(name),
                     value: Some(value),

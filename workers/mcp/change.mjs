@@ -23,16 +23,19 @@ const enabled = v.optional(v.boolean());
 const one = v.strictObject({ id: item, snapshot });
 const reversible = { destructiveHint: false, idempotentHint: true };
 
-const policy = about(
+const policyOf = (min) =>
   v.strictObject({
-    length: v.optional(v.pipe(v.number(), v.integer(), v.minValue(8), v.maxValue(128))),
+    length: v.optional(v.pipe(v.number(), v.integer(), v.minValue(min), v.maxValue(128))),
     uppercase: enabled,
     lowercase: enabled,
     digits: enabled,
     symbols: enabled,
-  }),
-  "Rules for the generated password. The default is 20 characters of all four classes. Turn off a class only if the site forbids it, and keep at least one.",
-);
+  });
+const policyGuide =
+  "The default is 20 characters of all four classes. Turn off a class only if the site forbids it, and keep at least one.";
+const policy = about(policyOf(8), `Rules for the generated password. ${policyGuide}`);
+// A hidden custom field can also hold a short PIN.
+const secretPolicy = policyOf(4);
 
 function classes({
   length = 20,
@@ -102,7 +105,7 @@ const contentGuide = {
 };
 
 const valuesGuide = [
-  "The fields to set, each once. Give each either value, with null to clear it, or for password generate, which creates a new password that is never returned. get_item shows name, notes and visible custom fields, so put no secret there.",
+  "The fields to set, each once. Give each either value, with null to clear it, or generate, which creates a new value that is never returned. generate is only for password, with a length of at least 8, and for a hidden custom field. For a visible one it is refused as unsupported-field. get_item shows name, notes and visible custom fields, so put no secret there.",
   "Every item has name, notes and custom, which is an existing custom field, visible or hidden. A login has username, password and totp, the authenticator key as an otpauth URI or Base32. An SSH key has privateKey without a passphrase. Its public key and fingerprint follow from it, and it cannot be cleared. The other fields are the properties of a card, identity, bank account, driver's license or passport.",
   `${dates} For a card, ${cardForms} For a bank account, ${bankForms}`,
 ].join("\n\n");
@@ -184,14 +187,22 @@ export const changes = {
   add_field: {
     op: "add-field",
     description:
-      "Add one new custom field to a personal item: text, a checkbox, or a hidden value such as a password or a recovery code. No tool returns the value of a hidden field. Refused if the item already has a field with this name, including a hidden one. Use set_item_values to change an existing field.",
+      "Add one new custom field to a personal item: text, a checkbox, or a hidden value such as a password or a recovery code. For a new secret, let generate create it. No tool returns the value of a hidden field. Refused if the item already has a field with this name, including a hidden one. Use set_item_values to change an existing field.",
     schema: v.pipe(
       v.strictObject({
         id: item,
         name: text(200),
-        value: about(
-          v.union([v.boolean(), v.pipe(v.string(), v.maxLength(2000))]),
-          "Text, or true or false for a checkbox. A hidden field takes only text.",
+        value: v.optional(
+          about(
+            v.union([v.boolean(), v.pipe(v.string(), v.maxLength(2000))]),
+            "Text, or true or false for a checkbox. A hidden field takes only text. Pass either value or generate.",
+          ),
+        ),
+        generate: v.optional(
+          about(
+            secretPolicy,
+            `Creates a new random value, such as a passcode or PIN, only with hidden: true. It is never returned. ${policyGuide}`,
+          ),
         ),
         hidden: v.optional(
           about(
@@ -201,14 +212,19 @@ export const changes = {
         ),
         snapshot,
       }),
-      v.check(({ value, hidden }) => !hidden || typeof value === "string"),
+      v.check(({ value, hidden, generate }) =>
+        generate === undefined
+          ? value !== undefined && !(hidden && typeof value === "boolean")
+          : value === undefined && hidden === true,
+      ),
     ),
     hints: { destructiveHint: false, idempotentHint: false },
-    args: ({ id, name, value, hidden = false }) => ({
+    args: ({ id, name, value, hidden = false, generate }) => ({
       id,
       name,
       type: hidden ? "hidden" : typeof value === "boolean" ? "boolean" : "text",
-      value: String(value),
+      value: value === undefined ? null : String(value),
+      generate: generate ? classes(generate) : null,
     }),
   },
   create_folder: {
@@ -307,20 +323,24 @@ export const changes = {
   set_item_values: {
     op: "set-values",
     description:
-      "Set, replace or clear values of one personal item, or generate a new password for a login. Use add_field for a new custom field and edit_item_uris for URIs. Field types and custom field names cannot change.\n\nFilling an empty field needs nothing else. If any field already has a value, the call is refused as not-empty and nothing changes, unless overwrite is true. The whole earlier item is kept for one year and can be restored with restore_item_values. Bitwarden's own history keeps the last five replaced passwords or hidden values, and writing the same value again counts as well.",
+      "Set, replace or clear values of one personal item, or generate a new password for a login or a new secret for a hidden custom field. Use add_field for a new custom field and edit_item_uris for URIs. Field types and custom field names cannot change.\n\nFilling an empty field needs nothing else. If any field already has a value, the call is refused as not-empty and nothing changes, unless overwrite is true. The whole earlier item is kept for one year and can be restored with restore_item_values. Bitwarden's own history keeps the last five replaced passwords or hidden values, and writing the same value again counts as well.",
     schema: v.strictObject({
       id: item,
       values: v.pipe(
         targets({
           ...target,
           value: v.optional(v.nullable(text(5000))),
-          generate: v.optional(policy),
+          generate: v.optional(
+            about(secretPolicy, `Rules for the generated value. ${policyGuide}`),
+          ),
         }),
         v.check((list) =>
           list.every(
             ({ field, value, generate }) =>
               (value === undefined) !== (generate === undefined) &&
-              (generate === undefined || field === "password"),
+              (generate === undefined ||
+                field === "custom" ||
+                (field === "password" && (generate.length ?? 8) >= 8)),
           ),
         ),
         v.description(valuesGuide),

@@ -689,6 +689,11 @@ Portal, and asked for the others on the same day.
   official clients use the same flag to offer the types.
 - **Hidden field.** The same decision lets `add_field` append a hidden field. No
   tool returns its value. As with every new field, its name must be unused.
+- **Generated secrets.** `generate` of `add_field` and `set_item_values` also
+  creates the value of a hidden custom field, with the same rules as for a
+  password, so that an agent need not invent a passcode and send it through the
+  MCP client. Such a value may have only 4 characters, because sites ask for
+  PINs. A visible field is refused, since the item read would show the value.
 
 ### Change records
 
