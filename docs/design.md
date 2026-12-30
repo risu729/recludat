@@ -218,11 +218,21 @@ The host authenticates the launch before it calls Vault:
 
 Sync refuses a provider read while another runs. Vault therefore gives all reads
 of the account their turn, including management. A read whose caller has left
-keeps its turn until the provider read ends. Up to eight scans can be open at
-once, each launch can have four unanswered requests and the account 32. A scan's
-15 seconds include the time its pages wait for a turn. `end` neither cancels a
-request nor blocks one that waits or comes later. The host must check the launch
-before it calls Vault and again before it releases the reply.
+keeps its turn until the provider read ends. Two rules let all five browsers of
+Lustret read the vault at once. Scans that wait for their turn share one
+provider read, which starts after each of them asked, so none gets an older
+state than from a read of its own. Each scan still checks its own session and
+revision. `page` and `finish` only confirm the state with Sync. They run side
+by side and before the waiting reads, but never while a provider read runs. With
+a turn for each request, five browsers needed more than the 15 seconds for the
+eight requests of a scan, and every scan that failed started again
+([pateat#2552](https://github.com/risu729/pateat/issues/2552)).
+
+Up to eight scans can be open at once, each launch can have four unanswered
+requests and the account 32. A scan's 15 seconds include the time its pages wait
+for a turn. `end` neither cancels a request nor blocks one that waits or comes
+later. The host must check the launch before it calls Vault and again before it
+releases the reply.
 
 A refused or failed call answers `null` without a reason. `end` answers
 nothing. A new enrollment needs a new launch.

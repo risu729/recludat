@@ -12,7 +12,8 @@ const scanLimitMs = 15_000;
 const maxScans = 8;
 // Unanswered requests of one launch. A login needs few at once.
 const maxRequests = 4;
-// Reads of all launches and of management that wait or run.
+// Reads of all launches and of management that wait or run. Scans that share a read
+// count as one.
 const maxTurns = 32;
 // A shorter wait for a turn is not worth a line in the log.
 const longWaitMs = 1000;
@@ -20,32 +21,71 @@ const longWaitMs = 1000;
 export const hostOperations = ["scan", "page", "finish", "exchange", "usernames"];
 
 // Sync answers one provider read at a time and refuses the rest. Give the
-// account's readers turns, so that two browsers do not fail each other. A read
-// can answer its caller early and hold its turn until the work has ended.
+// account's readers turns, so that two browsers do not fail each other. Requests
+// with `together` only confirm what was read, so they run side by side. They go
+// first: each scan has few of them, and its time runs meanwhile.
 export function createTurns() {
-  let last = Promise.resolve();
+  const waiting = [];
   let count = 0;
-  return async (run) => {
+  let together = 0;
+  let alone = false;
+  function next() {
+    if (alone) return;
+    for (const turn of waiting.filter((turn) => turn.together)) {
+      waiting.splice(waiting.indexOf(turn), 1);
+      together++;
+      turn.start();
+    }
+    if (together > 0 || waiting.length === 0) return;
+    alone = true;
+    waiting.shift().start();
+  }
+  return async (run, options = {}) => {
     check(count < maxTurns, "too many readers wait");
     const ahead = count;
     count++;
     const asked = Date.now();
-    let held;
-    const turn = last.then(() => {
-      const ms = Date.now() - asked;
-      if (ms >= longWaitMs) log("waited for a turn", { ahead, ms });
-      return run((work) => {
-        held = work;
-      });
-    });
-    last = turn
-      .catch(() => {})
-      .then(() => held)
-      .catch(() => {})
-      .then(() => {
-        count--;
-      });
-    return await turn;
+    const { promise, resolve } = Promise.withResolvers();
+    waiting.push({ together: options.together === true, start: resolve });
+    next();
+    await promise;
+    const ms = Date.now() - asked;
+    if (ms >= longWaitMs) log("waited for a turn", { ahead, ms });
+    try {
+      return await run();
+    } finally {
+      count--;
+      if (options.together) together--;
+      else alone = false;
+      next();
+    }
+  };
+}
+
+// The source of scans that share one provider read. All of them asked before it
+// started, so each gets a state as fresh as from a read of its own. A failed read
+// is not shared: the next scan asks again.
+function shared(source) {
+  let read = null;
+  return {
+    source: {
+      ...source,
+      async pull(id, format) {
+        if (read?.id !== id || read.format !== format)
+          read = { id, format, answer: source.pull(id, format) };
+        const { answer } = read;
+        try {
+          return await answer;
+        } catch (error) {
+          if (read?.answer === answer) read = null;
+          throw error;
+        }
+      },
+    },
+    /** Drops the account's ciphertext. The open scans keep the source to confirm. */
+    release() {
+      read = null;
+    },
   };
 }
 
@@ -62,13 +102,15 @@ export function createHost(deps, turns = createTurns()) {
   /** Scans whose work has not ended, also after they were closed. */
   let working = 0;
   const requests = new Map();
+  /** The scans that wait for the same turn, or null. */
+  let joint = null;
 
-  async function inTurn(launchId, run) {
+  async function counted(launchId, run) {
     const count = requests.get(launchId) ?? 0;
     check(count < maxRequests, "too many requests of one launch");
     requests.set(launchId, count + 1);
     try {
-      return await turns(run);
+      return await run();
     } finally {
       const left = requests.get(launchId) - 1;
       if (left) requests.set(launchId, left);
@@ -76,7 +118,7 @@ export function createHost(deps, turns = createTurns()) {
     }
   }
 
-  async function start(launchId, account, previous) {
+  async function start(source, launchId, account, previous) {
     const older = scans.get(launchId);
     if (older) {
       older.close();
@@ -96,7 +138,7 @@ export function createHost(deps, turns = createTurns()) {
       finished.reject(failure);
     };
     scan.finish = finished.resolve;
-    scan.result = scanManaged(deps, account, previous, (send) => {
+    scan.result = scanManaged({ ...deps, source }, account, previous, (send) => {
       check(!scan.closed);
       scan.send = send;
       opened.resolve();
@@ -114,20 +156,53 @@ export function createHost(deps, turns = createTurns()) {
     return scan;
   }
 
-  async function open(launchId, account, previous, hold) {
-    const scan = await start(launchId, account, previous);
+  // Opens one waiting scan. Its caller gets the answer at once. This returns when
+  // nothing of the opening runs any more.
+  async function open(source, { asked: { launchId, account, previous }, resolve, reject }) {
+    let scan;
     try {
+      scan = await start(source, launchId, account, previous);
       const unchanged = await Promise.race([scan.result, scan.opened]);
       check(!scan.closed);
-      if (!unchanged) return { kind: "scan", scan: scan.id };
-      scan.close();
-      return unchanged;
+      if (unchanged) scan.close();
+      resolve(unchanged ?? { kind: "scan", scan: scan.id });
     } catch (error) {
+      reject(error);
+      scan?.close();
       // Its provider read may still run. Nobody else can read until it ends.
-      hold(scan.result);
-      scan.close();
-      throw error;
+      await scan?.result.catch(() => {});
     }
+  }
+
+  // One provider read takes over a second, so browsers that each wait for their
+  // own could not finish a scan in its time. A scan that still waits for its turn
+  // therefore takes along the later ones. A launch has one scan at most, so its
+  // next one never joins.
+  function scan(launchId, account, previous) {
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const full = joint?.length === maxScans;
+    if (!joint || full || joint.some(({ asked }) => asked.launchId === launchId)) {
+      const group = [];
+      joint = group;
+      const turn = turns(async () => {
+        if (joint === group) joint = null;
+        const { source, release } = shared(deps.source);
+        const [first, ...others] = group;
+        try {
+          // The first one stores a changed account. The others then find it.
+          await open(source, first);
+          await Promise.all(others.map((other) => open(source, other)));
+        } finally {
+          release();
+        }
+      });
+      turn.catch((error) => {
+        if (joint === group) joint = null;
+        for (const { reject: refuse } of group) refuse(error);
+      });
+    }
+    joint.push({ asked: { launchId, account, previous }, resolve, reject });
+    return promise;
   }
 
   function running(launchId, id) {
@@ -159,21 +234,28 @@ export function createHost(deps, turns = createTurns()) {
     }
   }
 
+  const confirming = { together: true };
   const operations = {
-    scan: [["previous"], (id, account, { previous }, hold) => open(id, account, previous, hold)],
-    page: [["scan", "raw"], (id, _, { scan, raw }) => page(running(id, scan), raw)],
-    finish: [["scan"], (id, _, { scan }) => finish(running(id, scan))],
+    scan: [["previous"], (id, account, { previous }) => scan(id, account, previous)],
+    page: [
+      ["scan", "raw"],
+      (id, _, { scan: name, raw }) => turns(() => page(running(id, name), raw), confirming),
+    ],
+    finish: [
+      ["scan"],
+      (id, _, { scan: name }) => turns(() => finish(running(id, name)), confirming),
+    ],
     exchange: [
       ["previous", "raw", "assertion"],
-      async (_, account, { previous, raw, assertion }) => ({
-        reply: await exchangeManaged(deps, account, previous, raw, assertion ?? undefined),
-      }),
+      (_, account, { previous, raw, assertion }) =>
+        turns(async () => ({
+          reply: await exchangeManaged(deps, account, previous, raw, assertion ?? undefined),
+        })),
     ],
     usernames: [
       ["previous", "raws"],
-      async (_, account, { previous, raws }) => ({
-        replies: await usernamesManaged(deps, account, previous, raws),
-      }),
+      (_, account, { previous, raws }) =>
+        turns(async () => ({ replies: await usernamesManaged(deps, account, previous, raws) })),
     ],
   };
 
@@ -196,7 +278,7 @@ export function createHost(deps, turns = createTurns()) {
       check(Object.hasOwn(operations, body.op));
       const [keys, run] = operations[body.op];
       exact(body, ["op", ...keys]);
-      return await inTurn(launchId, (hold) => run(launchId, account, body, hold));
+      return await counted(launchId, () => run(launchId, account, body));
     },
     /** Closes the scan of a launch that ended. The host accepts no more of its requests. */
     end(launchId) {

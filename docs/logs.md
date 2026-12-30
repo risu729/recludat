@@ -33,7 +33,7 @@ the operation took, including its wait for others.
 | `browser` | Vault | `operation`, `ms`, `error` | A request of [managed Pateat](design.md#managed-pateat) |
 | `login` | Vault | `operation`, `worker`, `status`, `ms`, `error` | A [login for Kogane](design.md#logins-for-kogane) and the ID of the Worker that got the answer |
 | `login request not valid`, `login not answered` | Vault | `operation`, `error` | The Worker got `refused` or `unavailable` |
-| `waited for a turn` | Vault | `ahead`, `ms` | An operation on the account waited a second or longer, because they take turns |
+| `waited for a turn` | Vault | `ahead`, `ms` | An operation on the account waited a second or longer, because they take turns. A scan that joined the read of a waiting one writes no line |
 | `connection not activated` | Vault | `error` | The last step of the enrollment failed |
 | `kept version not discarded` | Vault | `error` | A version that no change needs stays until it expires |
 | `refresh not started`, `refresh not stored`, `refresh failed` | Vault, Sync | `error` | Only in the [comparison harness](research/managed-comparison.md) |
