@@ -28,6 +28,21 @@ async function launched(t, enrollment, count, name = "uri-totp") {
   return { ...account, host, session };
 }
 
+// Each provider read takes 5 seconds on the clock, so none is used again.
+function slowReads(t, source) {
+  const { pull } = source;
+  const { now } = Date;
+  let ms = 0;
+  t.mock.method(Date, "now", () => now() + ms);
+  source.pull = async (...args) => {
+    try {
+      return await pull(...args);
+    } finally {
+      ms += 5000;
+    }
+  };
+}
+
 test("A launch reads the catalog, usernames, a value and a held revision over single messages", (t) =>
   compare("uri-totp", async ({ enrollment, local }) => {
     const { host, session, sync } = await launched(t, enrollment, 1001);
@@ -108,7 +123,8 @@ test("A scan belongs to its launch and ends with it, with a newer scan or with a
 
 test("Overlapping reads of two launches take turns, up to four waiting for each launch", (t) =>
   compare("uri-totp", async ({ enrollment, local }) => {
-    const { host, session, sync } = await launched(t, enrollment, 2);
+    const { host, session, sync, deps } = await launched(t, enrollment, 2);
+    slowReads(t, deps.source);
     const other = { ...session, launchId: crypto.randomUUID() };
     // Sync refuses a second read while one runs.
     const { fetch } = sync.store;
@@ -141,6 +157,7 @@ for (const [name, stop] of [
   test(`A provider read that outlives ${name} keeps its turn`, (t) =>
     compare("uri-totp", async ({ enrollment }) => {
       const { host, session, deps } = await launched(t, enrollment, 2);
+      slowReads(t, deps.source);
       const other = { ...session, launchId: crypto.randomUUID() };
       const healthy = await host.request(other, { op: "scan", previous: null });
       t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -229,6 +246,7 @@ test("Confirmations run side by side, before the waiting reads and never beside 
 test("Browsers that wait for the vault share the next read and get their pages side by side", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
     const { host, session, deps } = await launched(t, enrollment, 380);
+    slowReads(t, deps.source);
     const { pull, confirm } = deps.source;
     let reads = 0;
     let confirming = 0;
@@ -275,6 +293,86 @@ test("Browsers that wait for the vault share the next read and get their pages s
     assert.equal(reads, 3);
   }));
 
+// A clock that stands still until the test moves it.
+function clock(t) {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  return (ms) => {
+    now += ms;
+  };
+}
+
+test("All browsers use a provider read again for 5 seconds from its start", (t) =>
+  compare("uri-totp", async ({ enrollment, local }) => {
+    const { host, session, sync, deps } = await launched(t, enrollment, 2);
+    const pass = clock(t);
+    const { pull } = deps.source;
+    deps.source.pull = async (...args) => {
+      pass(1000);
+      return await pull(...args);
+    };
+    sync.calls.length = 0;
+    const { scan, selection } = guest(host, session);
+    const first = await scan();
+    const { catalog, revision } = first;
+    const [{ id }, other] = catalog.items;
+    assert.deepEqual(await scan(revision), { kind: "unchanged", revision });
+    const { value } = await selection(revision).field(catalog, id, "login.password", false);
+    assert.ok(value === local.items[0].login.password);
+    assert.equal((await selection(revision).usernames(catalog, [id, other.id])).length, 2);
+    // Another client of the owner removes an item.
+    sync.raw.sync.ciphers.pop();
+    pass(3999);
+    const launch = guest(host, { ...session, launchId: crypto.randomUUID() });
+    assert.deepEqual(await launch.scan(), first);
+    assert.deepEqual(sync.calls, ["sync"]);
+    pass(1);
+    await assert.rejects(
+      selection(revision).field(catalog, id, "login.password", false),
+      unavailable,
+    );
+    assert.deepEqual(sync.calls, ["sync", "sync"]);
+    assert.equal((await launch.scan(revision)).catalog.items.length, 1);
+    assert.deepEqual(sync.calls, ["sync", "sync"]);
+  }));
+
+for (const [name, end, outcome] of [
+  [
+    "a newer read by another caller",
+    async ({ sync, deps, session }) => {
+      sync.raw.sync.ciphers.pop();
+      await deps.source.pull(session.keyGeneration, "snapshot-v1");
+    },
+    1,
+  ],
+  [
+    "a call to Sync that fails",
+    ({ sync, deps }) => {
+      sync.raw.sync.ciphers.pop();
+      const { confirm } = deps.source;
+      let calls = 0;
+      deps.source.confirm = async (...args) => {
+        check(++calls > 1);
+        return await confirm(...args);
+      };
+    },
+    1,
+  ],
+  ["a revocation at Sync", ({ sync, session }) => sync.store.revoke(session.keyGeneration)],
+  ["a revocation at Vault", ({ deps, session }) => deps.store.revoke(session.keyGeneration)],
+])
+  test(`No browser uses a provider read again after ${name}`, (t) =>
+    compare("uri-totp", async ({ enrollment }) => {
+      const backend = await launched(t, enrollment, 2);
+      clock(t);
+      const { scan } = guest(backend.host, backend.session);
+      const { revision } = await scan();
+      await end(backend);
+      const next = scan(revision);
+      if (outcome === undefined) await assert.rejects(next, unavailable);
+      else assert.equal((await next).catalog.items.length, outcome);
+    }));
+
 for (const [name, spoil] of [
   [
     "whose read fails",
@@ -303,6 +401,7 @@ for (const [name, spoil] of [
     compare("uri-totp", async ({ enrollment }) => {
       const backend = await launched(t, enrollment, 2);
       const { host, session, deps } = backend;
+      slowReads(t, deps.source);
       spoil(backend);
       const gate = Promise.withResolvers();
       const { pull } = deps.source;
@@ -354,8 +453,11 @@ test("An open scan keeps neither the enrollment with its user key nor the cipher
       loaded.push(new WeakRef(answer));
       return answer;
     };
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const { scan } = await host.request(session, { op: "scan", previous: null });
     assert.ok(loaded.length > 1);
+    // Until then the next reads can use the ciphertext again.
+    t.mock.timers.tick(5000);
     await setImmediate();
     collectGarbage();
     assert.ok(loaded.every((value) => value.deref() === undefined));

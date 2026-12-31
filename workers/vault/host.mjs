@@ -3,7 +3,7 @@
 // only the body, which never selects an account, an enrollment or a launch.
 import { connectionId, generation } from "../ticket.mjs";
 import { log } from "../log.mjs";
-import { check, exact, unavailable } from "../wire.mjs";
+import { check, exact, fingerprint, unavailable } from "../wire.mjs";
 import { exchangeManaged, scanManaged, usernamesManaged } from "./managed.mjs";
 
 // Pateat cancels a read after this time as well.
@@ -15,6 +15,8 @@ const maxRequests = 4;
 // Reads of all launches and of management that wait or run. Scans that share a read
 // count as one.
 const maxTurns = 32;
+// How long the browsers use a provider read again, from its start.
+const reuseMs = 5000;
 // A shorter wait for a turn is not worth a line in the log.
 const longWaitMs = 1000;
 // What the body of a request can name.
@@ -67,8 +69,48 @@ export function createTurns() {
   };
 }
 
-// The source of scans that share one provider read. All of them asked before it
-// started, so each gets a state as fresh as from a read of its own.
+// The source of all browsers. A login asks for the account ten times or more, and
+// each provider read took over a second. The owner therefore accepted that a
+// browser may see the state of up to 5 seconds ago. Sync first confirms that its
+// own state is still the one of that read, so a change made through Recludat, a
+// newer read or a revocation ends the reuse at once. Only the ciphertext stays.
+function reusing(source) {
+  let kept = null;
+  const drop = () => {
+    clearTimeout(kept?.timer);
+    kept = null;
+  };
+  async function current(id) {
+    const read = kept;
+    if (read?.id !== id) return undefined;
+    const { answer, digest, until } = read;
+    const { sourceId } = answer;
+    const confirmed = await source.confirm(id, digest, sourceId).catch(() => null);
+    // The time may have run out meanwhile.
+    return confirmed === sourceId && Date.now() < until ? answer : undefined;
+  }
+  return {
+    confirm: (...args) => source.confirm(...args),
+    async pull(id, format) {
+      const held = await current(id);
+      if (held) return held;
+      drop();
+      // The provider may have fixed its answer as soon as it was asked.
+      const until = Date.now() + reuseMs;
+      const answer = await source.pull(id, format);
+      // An old Sync names no state that it could confirm later.
+      if (answer.sourceId !== undefined) {
+        const digest = await fingerprint(answer.ciphertext);
+        const timer = setTimeout(drop, Math.max(0, until - Date.now()));
+        kept = { id, answer, digest, until, timer };
+      }
+      return answer;
+    },
+  };
+}
+
+// The source of scans that share one provider read. None of them gets an older
+// state than from a read of its own, which could be a reused one as well.
 function shared(source) {
   let read = null;
   return {
@@ -95,7 +137,8 @@ function pinned(session) {
   return { launchId, account: { connectionId, ...account } };
 }
 
-export function createHost(deps, turns = createTurns()) {
+export function createHost({ source: provider, ...rest }, turns = createTurns()) {
+  const deps = { ...rest, source: reusing(provider) };
   /** The unfinished scan of each launch. Its pages stay in memory only. */
   const scans = new Map();
   /** Scans whose work has not ended, also after they were closed. */
