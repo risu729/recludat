@@ -109,8 +109,8 @@ function reusing(source) {
   };
 }
 
-// The source of scans that share one provider read. All of them asked before it
-// started, so each gets a state as fresh as from a read of its own.
+// The source of scans that share one provider read. None of them gets an older
+// state than from a read of its own, which could be a reused one as well.
 function shared(source) {
   let read = null;
   return {

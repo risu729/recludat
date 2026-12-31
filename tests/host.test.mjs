@@ -123,7 +123,8 @@ test("A scan belongs to its launch and ends with it, with a newer scan or with a
 
 test("Overlapping reads of two launches take turns, up to four waiting for each launch", (t) =>
   compare("uri-totp", async ({ enrollment, local }) => {
-    const { host, session, sync } = await launched(t, enrollment, 2);
+    const { host, session, sync, deps } = await launched(t, enrollment, 2);
+    slowReads(t, deps.source);
     const other = { ...session, launchId: crypto.randomUUID() };
     // Sync refuses a second read while one runs.
     const { fetch } = sync.store;

@@ -135,7 +135,8 @@ builds, browser and encrypted durable state with a simulated provider.
    response leaves Sync. Token rotation alone keeps the ID. This distinguishes A
    → B → A even if Vault loses the reply for B, cannot open it or has another
    read in flight. A malformed response or expired read claim also retires old
-   selections. A temporary outage blocks release until a successful fresh check.
+   selections. A temporary outage
+   blocks release until a successful fresh check, except during those 5 seconds.
 5. Vault checks the original identity, account key material, KDF, security
    version and organization keys. A differing account or key state stops
    use. For an ordinary change Vault verifies every supported cipher and
