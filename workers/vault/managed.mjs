@@ -163,9 +163,10 @@ function usernameRequests(raws, session, previous) {
   return requests;
 }
 
-// Pateat compares the usernames of the candidates for one page. Two provider
-// reads bracket the whole group. The second must find the same generation and
-// content, or no username is released.
+// Pateat compares the usernames of the candidates for one page. Two reads of the
+// account bracket the whole group. The second must find the same generation and
+// content, or no username is released. The host may answer both from one provider
+// read, which Sync then confirms.
 export async function usernamesManaged(deps, session, previous, raws) {
   const replies = [];
   try {

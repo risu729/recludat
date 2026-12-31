@@ -123,19 +123,19 @@ builds, browser and encrypted durable state with a simulated provider.
    or needs explicit revocation. Unused pending material expires. Neither
    database keeps a full snapshot. Sync does keep the encrypted
    [earlier states](#replacing-values) of items that Recludat changed.
-4. Ordinary edits flow into reads automatically. The bound Sync service
-   is trusted for freshness. It obtains a complete account directly from
-   the pinned provider over HTTPS on each read, commits replacement tokens
-   before proceeding and denies ambiguous token reuse. It accepts no
-   caller-provided ciphertext or digest. A lost refresh can require new
-   enrollment. Canonicalize unordered sets before hashing and paging.
-   Retain display order in fields, URIs and other ordered data. Commit a
-   fresh random source ID in the protected Sync row with every changed
-   digest, before the response leaves Sync. Token rotation alone keeps
-   the ID. This distinguishes A → B → A even if Vault loses the reply
-   for B, cannot open it or has another read in flight. A malformed
-   response or expired read claim also retires old selections. A temporary
-   outage blocks release until a successful fresh check.
+4. Ordinary edits flow into reads automatically. The bound Sync service is
+   trusted for freshness. It obtains a complete account directly from the pinned
+   provider over HTTPS on each read, which only managed browsers
+   [use again for 5 seconds](#one-provider-read-for-5-seconds), commits
+   replacement tokens before proceeding and denies ambiguous token reuse. It
+   accepts no caller-provided ciphertext or digest. A lost refresh can require
+   new enrollment. Canonicalize unordered sets before hashing and paging. Retain
+   display order in fields, URIs and other ordered data. Commit a fresh random
+   source ID in the protected Sync row with every changed digest, before the
+   response leaves Sync. Token rotation alone keeps the ID. This distinguishes A
+   → B → A even if Vault loses the reply for B, cannot open it or has another
+   read in flight. A malformed response or expired read claim also retires old
+   selections. A temporary outage blocks release until a successful fresh check.
 5. Vault checks the original identity, account key material, KDF, security
    version and organization keys. A differing account or key state stops
    use. For an ordinary change Vault verifies every supported cipher and
@@ -149,12 +149,12 @@ builds, browser and encrypted durable state with a simulated provider.
    The managed Pateat path requires complete admission. Its catalog leaves
    these four types out, because Pateat fills nothing from them.
 6. For management, open at most 2,000 supported items for one search, or a
-   selected record. A [managed scan](#managed-pateat) can prepare
-   all metadata pages together. Recheck both generations, the exact digest
-   and revocation before returning. Never serve a cached previous snapshot
-   on failure. Vault retains no decrypted items across reads. Automatic
-   propagation trusts the deployed Sync code to report the current response.
-   The provider supplies no independent signed proof of freshness.
+   selected record. A [managed scan](#managed-pateat) can prepare all metadata
+   pages together. Recheck both generations, the exact digest and revocation
+   before returning. Never serve a cached previous snapshot when a provider read
+   fails. Vault retains no decrypted items across reads. Automatic propagation
+   trusts the deployed Sync code to report the current response. The provider
+   supplies no independent signed proof of freshness.
 
 ### Revocation and exposure
 
@@ -226,17 +226,44 @@ The host authenticates the launch before it calls Vault:
    after 15 seconds, on any failure, when its launch starts another and on
    `end(launchId)`.
 
+### One provider read for 5 seconds
+
+A login asks for the account ten times or more, one after another, and each
+provider read took 0.7 to 1.9 seconds on December 30
+([pateat#2593](https://github.com/risu729/pateat/issues/2593)). On 2026-12-31
+the owner accepted that a managed browser notices a change up to 5 seconds late.
+Vault therefore uses a provider read again for all requests of managed browsers,
+for 5 seconds from its start. It keeps the ciphertext in memory for that time
+and nothing decrypted.
+
+Before each reuse Sync confirms that the read is still its current state, and
+once more before anything is released, as after a provider read. So only what
+happens outside Recludat can go unnoticed for that time: an edit in a
+Bitwarden client, a session that was ended at the provider, or an outage of the
+provider. These end the reuse at once:
+
+- a change made through Recludat
+- a later read, such as one of a tool, that found another state
+- a revocation of the enrollment at Vault or Sync
+- a confirmation that fails
+
+Vault then reads from the provider, and the request fails if that read does.
+The tools, changes and [logins for Kogane](#logins-for-kogane) always read from
+the provider.
+
+### Turns
+
 Sync refuses a provider read while another runs. Vault therefore gives all reads
 of the account their turn, including management. A read whose caller has left
 keeps its turn until the provider read ends. Two rules let all five browsers of
 Lustret read the vault at once. Scans that wait for their turn share one
-provider read, which starts after each of them asked, so none gets an older
-state than from a read of its own. Each scan still checks its own session and
-revision. If the first of them fails, the others read again. `page` and `finish`
-only confirm the state with Sync. They run side by side and before the waiting
-reads, but never while a provider read runs. With a turn for each request, five
-browsers needed more than the 15 seconds for the eight requests of a scan, and
-every scan that failed started again
+provider read, so none gets an older state than from a read of its own. Each
+scan still checks its own session and revision. If the first of them fails, the
+others read again. `page` and `finish` only confirm the state with Sync. They
+run side by side and before the waiting reads, but never while a provider read
+runs. With a turn for each request, five browsers needed more than the 15
+seconds for the eight requests of a scan, and every scan that failed started
+again
 ([pateat#2552](https://github.com/risu729/pateat/issues/2552)).
 
 Up to eight scans can be open at once, each launch can have four unanswered
@@ -250,25 +277,25 @@ releases the reply.
 A refused or failed call answers `null` without a reason. `end` answers
 nothing. A new enrollment needs a new launch.
 
-- A cold or changed scan requests one provider sync, admits the complete account
+- A cold or changed scan needs one provider read, admits the complete account
   and opens every cipher together. Close the provider before delivering
   metadata. Pages use the existing wire with up to 1,000 items, 1 MiB of
   serialized item data and 2 MiB per reply. Confirm both stores before
   each release and after the consumer finishes. A failed, incomplete or
   replayed scan yields no reusable revision. Retire an old selection even
   when the new catalog cannot fit the transfer limits.
-- Only the trusted extension may reuse a complete admitted catalog, in
-  memory for the current session. Check all active connections before the
-  next choice, including a default, a sole candidate or no match. A fresh
-  provider read must confirm the same enrollment, snapshot and complete
-  input digest before Vault can avoid reopening and resending a catalog.
-  The comparison value grants no authority. Keep the extension's own
-  metadata check. Any disagreement under the same generation is an error.
-  Change the comparison version or invalidate held catalogs when the
-  projection changes without a corresponding change to provider data.
+- Only the trusted extension may reuse a complete admitted catalog, in memory
+  for the current session. Check all active connections before the next choice,
+  including a default, a sole candidate or no match. A provider read, at most 5
+  seconds old, must confirm the same enrollment, snapshot and complete input
+  digest before Vault can avoid reopening and resending a catalog. The
+  comparison value grants no authority. Keep the extension's own metadata check.
+  Any disagreement under the same generation is an error. Change the comparison
+  version or invalidate held catalogs when the projection changes without a
+  corresponding change to provider data.
 - Request fields, current codes and assertions separately, except for the
-  grouped usernames below. Pull again,
-  refuse a changed selection and confirm before releasing a result.
+  grouped usernames below. Read the account
+  again, refuse a changed selection and confirm before releasing a result.
   Discard a code that has left its time window. Re-select after a change.
 - The owner decided on 2026-12-26 that a managed browser also gets cards and
   identities. A field request can name the six fields of a card, the phone
@@ -279,11 +306,13 @@ nothing. A new enrollment needs a new launch.
   `filled`, but never a value itself.
 - Pateat compares the usernames of up to 32 candidates for a page. The owner
   asked on 2026-12-23 to make this faster while keeping every check. A group of
-  username requests shares two provider reads, one before and one after. Both
-  must find the same enrollment, snapshot and complete input digest, or no
-  username is released. Vault opens only the selected ciphers together. Each
-  request keeps its own ID and is validated as before. The group accepts no
-  other field, code or assertion.
+  username requests reads the account twice, once before and once after. The
+  second time usually
+  [confirms the first read](#one-provider-read-for-5-seconds). Both must find
+  the same enrollment, snapshot and complete input digest, or no username is
+  released. Vault opens only the selected ciphers together. Each request keeps
+  its own ID and is validated as before. The group accepts no other field, code
+  or assertion.
 - A failed refresh never permits fallback to
   held data. The implementation currently covers one registered connection.
   Multi-account choice and the authenticated transport still need integration
