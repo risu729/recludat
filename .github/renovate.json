@@ -14,7 +14,7 @@
       "groupName": "typescript"
     },
     {
-      "description": "Update the Bitwarden crates and the npm SDK in one reviewed PR: both must come from the same revision. The crates follow the newest revision at once, while the npm SDK must be a day old, so on a workday the two differ. Bitwarden rarely releases on weekends. Propose the update only on Sundays (UTC), when both have usually reached the same revision, and leave the PR alone until the next one. For an update in between, tick its box on the Dependency Dashboard.",
+      "description": "Update the Bitwarden crates and the npm SDK in one reviewed PR: both must come from the same revision. The crates follow the newest revision at once, while the npm SDK must be a day old, so on a workday the two differ. Bitwarden rarely releases on weekends. Propose the update only on Sundays (UTC), when both have usually reached the same revision, and leave the PR alone until the next one. A tick on the Dependency Dashboard or in the PR starts an update on any day, but then the two usually have to be aligned by hand.",
       "matchDepNames": ["bitwarden-*", "@bitwarden/sdk-internal"],
       "groupName": "bitwarden sdk",
       "automerge": false,

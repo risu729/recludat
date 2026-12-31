@@ -12,14 +12,12 @@ const installed = ["node_modules/", "packages/provider/node_modules/"].map(
 // The npm package names the revision it was built from.
 const revision = (dir) => readFileSync(dir + "/VERSION", "utf8").trim();
 const sdk = revision(installed[0]);
-const crates = [
-  ...readFileSync("Cargo.lock", "utf8").matchAll(/sdk-internal\.git\?rev=(\w+)#/g),
-].map(([, rev]) => rev);
+const crates = [...readFileSync("Cargo.lock", "utf8").matchAll(/sdk-internal\.git([^"]*)"/g)];
 if (
   version !== manifest(".").devDependencies[dependency] ||
   installed.some((dir) => manifest(dir).version !== version || revision(dir) !== sdk) ||
   crates.length === 0 ||
-  crates.some((rev) => rev !== sdk)
+  crates.some(([, pin]) => pin !== `?rev=${sdk}#${sdk}`)
 ) {
   throw new Error("The two provider SDK revisions must agree");
 }
