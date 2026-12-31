@@ -716,11 +716,11 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     // Read only structure/booleans from the synthetic SQLite rows. Evict
     // both isolates so the next read must reopen independent protected state.
     async function restart(empty = false) {
-      for (const [serviceName, objectName] of [
-        ["recludat-sync", "SyncState"],
-        ["recludat-vault", "VaultState"],
+      for (const [serviceName, objectName, name] of [
+        ["recludat-sync", "SyncState", "primary"],
+        ["recludat-vault", "VaultState", "apac-ne"],
       ]) {
-        const account = { name: "primary" };
+        const account = { name };
         const storage = await mf.unsafeGetDurableObjectStorage(serviceName, objectName, account);
         const rows = await storage.exec(
           "SELECT phase, length(protected) AS size, instr(protected, '{') AS plain FROM account",
