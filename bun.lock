@@ -5,7 +5,7 @@
     "": {
       "name": "recludat",
       "devDependencies": {
-        "@bitwarden/sdk-internal": "0.2.0-main.1395",
+        "@bitwarden/sdk-internal": "0.2.0-main.1396",
         "@bitwarden/sdk-internal-reference": "npm:@bitwarden/sdk-internal@0.2.0-main.1293",
         "@cloudflare/vite-plugin": "2.2.3",
         "@modelcontextprotocol/client": "2.6.0",
@@ -39,7 +39,7 @@
       "name": "@risu729/recludat-provider",
       "version": "0.0.0-development",
       "dependencies": {
-        "@bitwarden/sdk-internal": "0.2.0-main.1395",
+        "@bitwarden/sdk-internal": "0.2.0-main.1396",
         "cbor2": "2.4.2",
         "otpauth": "9.6.0",
         "tldts": "7.6.10",
@@ -49,7 +49,7 @@
     },
   },
   "packages": {
-    "@bitwarden/sdk-internal": ["@bitwarden/sdk-internal@0.2.0-main.1395", "", { "dependencies": { "type-fest": "^6.0.0" } }, "sha512-GH1Xza4LAp/kAdnnIHXe9+TNOmtVG4/hem066hxNpOXpBoiZcWURsbkv6Jvq+3D1vLEg8G18RjwSqifTXnq/pg=="],
+    "@bitwarden/sdk-internal": ["@bitwarden/sdk-internal@0.2.0-main.1396", "", { "dependencies": { "type-fest": "^6.0.0" } }, "sha512-k1vcEn7cTCWWsC7qmhq9Hr3axGce2c5j8l+L1+/0mWaT+3lUQJrm9nlJJRDUcM1JOzq6D/CGNtRcFT1cX8A2TA=="],
 
     "@bitwarden/sdk-internal-reference": ["@bitwarden/sdk-internal@0.2.0-main.1293", "", { "dependencies": { "type-fest": "^5.0.0" } }, "sha512-iPBvPCjqEEKwabeOEB+8IsLYKRD/Swl5/u9kn3yDDNb+XcmgcQ2LtnvpFZibLwo9kpIhadLC61Q9TPmyxdtKFQ=="],
 
