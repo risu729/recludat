@@ -66,6 +66,7 @@ used. A move takes an object with a new name, which begins empty. The owner
 first revokes the connection, because the old object would otherwise keep its
 key, and enrolls again after the release. The saved versions of items are in
 Sync and stay. The [change records](#change-records) are copied once by hand.
+The old ones expire where they are, out of reach of the owner page.
 
 Callers get the same answer to every failure. The reason goes only to the
 [logs](logs.md), which hold no value of the vault.
