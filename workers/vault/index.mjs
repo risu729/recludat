@@ -22,9 +22,13 @@ import { readReceipts, Receipts } from "./receipts.mjs";
 
 initSync({ module });
 const readOperations = ["changes", "folders", "history", "item", "search"];
+// Near Lustret's browsers and Sync. The hint counts only when an object is first
+// used, so a move takes a new name, and the owner has to enroll again.
+const place = "apac-ne";
+const stateOf = (exports) => exports.VaultState.getByName(place, { locationHint: place });
 // Passes the token of a caller on to the object, which checks it.
 const primary = ({ exports }, scope, token, names) =>
-  forward(exports.VaultState.getByName("primary").open(scope, token), names);
+  forward(stateOf(exports).open(scope, token), names);
 
 export class VaultState extends DurableObject {
   #store;
@@ -199,7 +203,7 @@ export class VaultState extends DurableObject {
     }
   }
 }
-export class Enrollment extends ownerEntry("VaultState") {}
+export class Enrollment extends ownerEntry(stateOf) {}
 
 export class SyncIngress extends WorkerEntrypoint {
   async begin(connectionId) {
@@ -292,8 +296,7 @@ export class KoganeLogin extends WorkerEntrypoint {
         log("login request not valid", { operation: method });
         return { status: "refused" };
       }
-      const state = this.ctx.exports.VaultState.getByName("primary");
-      return await state[method](token, input, ...options);
+      return await stateOf(this.ctx.exports)[method](token, input, ...options);
     } catch (error) {
       log("login not answered", { operation: method, error });
       return { status: "unavailable" };

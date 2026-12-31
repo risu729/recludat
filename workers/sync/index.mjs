@@ -20,6 +20,8 @@ const sourceOperations = [
   "discard",
 ];
 
+const stateOf = (exports) => exports.SyncState.getByName("primary");
+
 export class SyncState extends DurableObject {
   #store;
   #versions;
@@ -105,14 +107,13 @@ export class SyncState extends DurableObject {
     };
   }
 }
-export class Enrollment extends ownerEntry("SyncState") {}
+export class Enrollment extends ownerEntry(stateOf) {}
 
 // The bound source for a live read is selected at deployment.
 export class Refresh extends WorkerEntrypoint {
   async open(token) {
     authorized(this.ctx.props, "recludat-vault", "source-v1");
-    const state = this.ctx.exports.SyncState.getByName("primary");
-    return forward(state.open("source-v1", token), sourceOperations);
+    return forward(stateOf(this.ctx.exports).open("source-v1", token), sourceOperations);
   }
   async refresh(connectionId) {
     try {

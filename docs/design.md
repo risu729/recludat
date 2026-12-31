@@ -58,6 +58,16 @@ stand far apart: on December 30 a round trip between them took about 160 ms, and
 each call of a managed browser's read had made two. Only the owner page waits
 for both stores first, so that neither changes if the other does not open.
 
+That day Vault's object was in Newark, and Sync's object and Lustret's browsers
+were near Japan. Vault's object therefore has the
+[location hint](https://developers.cloudflare.com/durable-objects/reference/data-location/#provide-a-location-hint)
+`apac-ne`, which is no guarantee. The hint counts only when an object is first
+used. A move takes an object with a new name, which begins empty. The owner
+first revokes the connection, because the old object would otherwise keep its
+key, and enrolls again after the release. The saved versions of items are in
+Sync and stay. The [change records](#change-records) are copied once by hand.
+The old ones expire where they are, out of reach of the owner page.
+
 Callers get the same answer to every failure. The reason goes only to the
 [logs](logs.md), which hold no value of the vault.
 

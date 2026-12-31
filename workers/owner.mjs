@@ -7,11 +7,11 @@ import { check } from "./wire.mjs";
 export function authorized(props, consumer, scope) {
   check(props?.consumer === consumer && props.scope === scope);
 }
-export function ownerEntry(state) {
+export function ownerEntry(stateOf) {
   return class Owner extends WorkerEntrypoint {
     async open(token) {
       authorized(this.ctx.props, "recludat-owner", "enroll-v1");
-      return await this.ctx.exports[state].getByName("primary").open("enroll-v1", token);
+      return await stateOf(this.ctx.exports).open("enroll-v1", token);
     }
   };
 }
