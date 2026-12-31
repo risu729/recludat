@@ -3,20 +3,21 @@ import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
-const sdk = "2cb99ed11f55a0d9a98c4a93584debd80d338d05";
 const dependency = "@bitwarden/sdk-internal";
 const manifest = (path) => JSON.parse(readFileSync(path + "/package.json", "utf8"));
 const version = manifest("packages/provider").dependencies[dependency];
 const installed = ["node_modules/", "packages/provider/node_modules/"].map(
   (dir) => dir + dependency,
 );
+// The npm package names the revision it was built from.
+const revision = (dir) => readFileSync(dir + "/VERSION", "utf8").trim();
+const sdk = revision(installed[0]);
+const crates = [...readFileSync("Cargo.lock", "utf8").matchAll(/sdk-internal\.git([^"]*)"/g)];
 if (
   version !== manifest(".").devDependencies[dependency] ||
-  installed.some(
-    (dir) =>
-      manifest(dir).version !== version || readFileSync(dir + "/VERSION", "utf8").trim() !== sdk,
-  ) ||
-  !readFileSync("Cargo.lock", "utf8").includes(`rev=${sdk}#${sdk}`)
+  installed.some((dir) => manifest(dir).version !== version || revision(dir) !== sdk) ||
+  crates.length === 0 ||
+  crates.some(([, pin]) => pin !== `?rev=${sdk}#${sdk}`)
 ) {
   throw new Error("The two provider SDK revisions must agree");
 }

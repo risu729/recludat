@@ -14,13 +14,15 @@
       "groupName": "typescript"
     },
     {
-      "description": "Update the Bitwarden crates and the npm SDK in one reviewed PR: both must come from the same revision, which LICENSING.md and scripts/packages.mjs also name.",
+      "description": "Update the Bitwarden crates and the npm SDK in one reviewed PR: both must come from the same revision. The crates follow the newest revision at once, while the npm SDK must be a day old, so on a workday the two differ. Bitwarden rarely releases on weekends. Propose the update only on Sundays (UTC), when both have usually reached the same revision, and leave the PR alone until the next one. A tick on the Dependency Dashboard or in the PR starts an update on any day, but then the two usually have to be aligned by hand.",
       "matchDepNames": ["bitwarden-*", "@bitwarden/sdk-internal"],
       "groupName": "bitwarden sdk",
-      "automerge": false
+      "automerge": false,
+      "schedule": ["* * * * 0"],
+      "updateNotScheduled": false
     },
     {
-      "description": "wasm-bindgen, its CLI, js-sys and wasm-bindgen-futures must stay on the releases that match the wasm-bindgen version the Bitwarden SDK pins exactly (bitwarden-core at 2cb99ed requires =0.2.130), so they cannot move on their own. Move them by hand in the Bitwarden SDK update PR.",
+      "description": "wasm-bindgen, its CLI, js-sys and wasm-bindgen-futures must stay on the releases that match the wasm-bindgen version the Bitwarden SDK pins exactly, so they cannot move on their own. Move them by hand in the Bitwarden SDK update PR.",
       "matchDepNames": [
         "wasm-bindgen",
         "wasm-bindgen-futures",
