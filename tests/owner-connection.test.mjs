@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:https";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright";
 import { Miniflare, Log, LogLevel } from "miniflare";
@@ -950,7 +951,8 @@ test("Lustret's Worker reads the catalog and a value through the packaged Worker
     assert.ok(value.length > 0);
     told.push(catalog.items, value);
     assert.deepEqual(await scan(revision), { kind: "unchanged", revision });
-    assert.deepEqual(ops.slice(count), ["sync", "sync", "sync"]);
+    // For 5 seconds one provider read is enough.
+    assert.deepEqual(ops.slice(count), ["sync"]);
     // A failure gives no reason, and an ended launch loses its scan.
     const other = { ...session, userId: crypto.randomUUID() };
     assert.equal(await ask("request", other, { op: "scan", previous: null }), null);
@@ -958,6 +960,7 @@ test("Lustret's Worker reads the catalog and a value through the packaged Worker
     await ask("end", session.launchId);
     assert.equal(await ask("request", session, { op: "finish", scan: opened.scan }), null);
     change("offline");
+    await sleep(5000);
     await assert.rejects(scan(), { message: "unavailable" });
   };
   return withOwner(check, { records });
