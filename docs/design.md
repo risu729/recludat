@@ -488,6 +488,11 @@ separate Vault WASM module reopens prepared snapshots with existing keys.
 Public declarations expose only the operations and data the caller needs.
 Tests verify those types against the installed upstream SDK.
 
+Of the provider's dependencies, the Worker uses `valibot` and `tldts`. `otpauth`
+and `cbor2` belong to the local vault in the browser, and the build fails if the
+Worker contains one of them. `type-fest` has only types. The published
+declarations need it, because they use the same tagged types as the SDK.
+
 Managed consumers import only the metadata, WebAuthn and field-evidence
 helpers they need. The extension owns destination authorization, settings,
 account choice and browser interaction. Vault still checks each request and

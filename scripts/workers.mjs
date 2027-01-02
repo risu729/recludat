@@ -97,7 +97,9 @@ if (
       // The browser's SDK and the code that handles the master password.
       path.includes("sdk-internal") ||
       path.includes("local-crypto.ts") ||
-      path.includes("/auth-crypto.ts"),
+      path.includes("/auth-crypto.ts") ||
+      // Dependencies of the provider for the local vault in the browser.
+      /node_modules\/(?:otpauth|cbor2)\//u.test(path),
   )
 )
   throw new Error("Disallowed provider or fixture import");
