@@ -502,7 +502,8 @@ open these rows, because each one is protected with a key that nobody can read.
    also ends the copy.
 7. Move the callers one after the other, first one that can be tested without a
    person. The former Workers keep answering until the last one has moved.
-8. Only after a complete copy without an unreadable row, release without the
-   bindings `FORMER` and `FORMER_TOKEN` and the code that uses them. Then end
-   the former session in the device list of the account, delete the three
-   Workers with their data, and remove the fields `kogane`.
+8. Only after a complete copy, and once the owner has accepted the loss of any
+   row that stays unreadable, release without the bindings `FORMER` and
+   `FORMER_TOKEN` and the code that uses them. Then end the former session in
+   the device list of the account, delete the three Workers with their data, and
+   remove the fields `kogane`.
