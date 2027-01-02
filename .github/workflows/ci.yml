@@ -58,7 +58,7 @@ jobs:
           # Test the declarations that only the production build uses.
           CLOUDFLARE_ACCOUNT_ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           LUSTRET_WORKER_ID: ffffffffffffffffffffffffffffffff
-          KOGANE_WORKER_IDS: dddddddddddddddddddddddddddddddd
+          LOGIN_WORKERS: one=dddddddddddddddddddddddddddddddd
       - name: Validate the Worker
         uses: risu729/wrangler-deploy-action@v4.2.0
         with:

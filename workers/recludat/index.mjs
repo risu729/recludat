@@ -1,7 +1,8 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authorize } from "../access.mjs";
-import { authorized, calledBy, grant } from "../caller.mjs";
+import { calledBy, grant } from "../caller.mjs";
 import { createApp } from "../http.mjs";
+import { loginWorkers } from "../login-workers.mjs";
 import { expireKept } from "../retention.mjs";
 import { migrate } from "../schema.mjs";
 import { AccountStore } from "../state.mjs";
@@ -143,11 +144,13 @@ export class Vault extends DurableObject {
       return { status: "refused" };
     }
     try {
-      const workers = this.env.KOGANE_WORKER_IDS.split(",");
-      const worker = await this.#caller(token, "kogane-login-v1", workers);
-      if (!worker) return { status: "refused" };
-      const run = () => this.#login(answer, request, worker);
-      return await timed("login", { operation, worker }, run, outcomeOf);
+      const workers = loginWorkers(this.env.LOGIN_WORKERS);
+      const id = await this.#caller(token, "worker-login-v1", [...workers.values()]);
+      if (!id) return { status: "refused" };
+      const listed = [...workers.keys()];
+      const alias = listed.find((name) => workers.get(name) === id);
+      const run = () => this.#login(answer, request, { alias, listed });
+      return await timed("login", { operation, worker: alias }, run, outcomeOf);
     } catch {
       return { status: "unavailable" };
     }
@@ -177,7 +180,6 @@ export class Vault extends DurableObject {
 // host.mjs and authenticates each launch itself.
 export class Browser extends WorkerEntrypoint {
   open(token) {
-    authorized(this.ctx.props, "lustret-runtime", "browser-v1");
     const call =
       (operation) =>
       (...args) =>
@@ -186,24 +188,18 @@ export class Browser extends WorkerEntrypoint {
   }
 }
 
-// For Workers that sign in to the owner's own accounts, most of them Kogane's. The
-// binding names the sign-in page. It does not prove who calls. Only the token
-// does.
-export class KoganeLogin extends WorkerEntrypoint {
-  login(token) {
-    return this.#ask("login", token);
+// For Workers that sign in to the owner's own accounts. Each call names the sign-in
+// page. Who calls is known from the token alone.
+export class WorkerLogin extends WorkerEntrypoint {
+  login(token, input) {
+    return this.#ask("login", token, input);
   }
-  assertion(token, options) {
-    return this.#ask("assertion", token, options);
+  assertion(token, input, options) {
+    return this.#ask("assertion", token, input, options);
   }
-  async #ask(method, token, ...options) {
+  async #ask(method, ...args) {
     try {
-      const { consumer, ...input } = this.ctx.props;
-      if (consumer !== "kogane") {
-        log("login request not valid", { operation: method });
-        return { status: "refused" };
-      }
-      return await vaultOf(this.ctx)[method](token, input, ...options);
+      return await vaultOf(this.ctx)[method](...args);
     } catch (error) {
       log("login not answered", { operation: method, error });
       return { status: "unavailable" };

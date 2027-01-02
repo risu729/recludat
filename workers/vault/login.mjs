@@ -8,18 +8,16 @@ import {
 import { mapLocalPasskeyCredentials } from "../../packages/provider/src/passkeys.ts";
 import { createBitwardenUriMatcher } from "../../packages/provider/src/uri.ts";
 import { openProvider, readField, signSelection } from "../provider.mjs";
+import { mark, parts } from "../login-workers.mjs";
 import { connectionId } from "../ticket.mjs";
 import { check, exact } from "../wire.mjs";
 
 const fieldType = { text: 0, hidden: 1 };
 
-// The owner releases an item with a text field of this name, for example
-// "<Worker ID>+username+password+PIN+card=main". The Worker gets only what
-// follows its ID: one of the parts below, the field with that name, or the text
-// after "=" under that name. A comma separates several Workers.
-export const mark = "kogane";
-const parts = ["username", "password", "totp", "passkey"];
-const workerId = /^[0-9a-f]{32}$/u;
+// The owner releases an item with a text field named `mark`, for example
+// "<alias>+username+password+PIN+card=main". The Worker with that alias gets only
+// what follows it: one of the parts, the field with that name, or the text after
+// "=" under that name. A comma separates several Workers.
 
 /** What the caller asks for, or undefined if it is not a valid request. */
 export function loginRequest(input) {
@@ -107,23 +105,30 @@ function namesOf(entry) {
   return names;
 }
 
+// Whether the text has the alias as a word of its own, in any letter case.
+const mentions = (text, alias) =>
+  text
+    .toLowerCase()
+    .split(/[^a-z0-9-]+/u)
+    .includes(alias);
+
 // What a mark says to one Worker. `names` is what it releases to it. `wrong`
 // tells of a mistake that concerns this Worker, and `unclear` of one that may
 // concern any. A mistake in the entry of another Worker is not its business,
-// unless this one's ID is in there, as after a forgotten comma. Text without an
-// ID belongs to the entry before it, because its comma may be part of a release.
-function read(value, worker) {
+// unless this one's alias is in there, as after a forgotten comma. Text without a
+// listed alias belongs to the entry before it, because its comma may be part of a
+// release.
+function read(value, { alias, listed }) {
   let names;
   let unclear = false;
   let owner;
   for (const entry of value.split(",")) {
-    const [id, ...rest] = entry.split("+").map((part) => part.trim());
-    const known = workerId.test(id);
-    if (known) owner = id;
+    const [name, ...rest] = entry.split("+").map((part) => part.trim());
+    const known = listed.includes(name);
+    if (known) owner = name;
     const released = known ? namesOf(rest) : undefined;
-    if (!released && (owner === worker || entry.toLowerCase().includes(worker)))
-      return { wrong: true };
-    if (id === worker) {
+    if (!released && (owner === alias || mentions(entry, alias))) return { wrong: true };
+    if (name === alias) {
       if (names) return { wrong: true };
       names = released;
     }
@@ -141,7 +146,7 @@ async function readMarks(provider, item, worker) {
   // A cleared field takes back what it released.
   if (marks.length === 0 || (proper && values.every((value) => value === ""))) return {};
   if (proper && marks.length === 1) return read(values[0], worker);
-  return values.some((value) => value.toLowerCase().includes(worker))
+  return values.some((value) => mentions(value, worker.alias))
     ? { wrong: true }
     : { unclear: true };
 }
@@ -246,6 +251,7 @@ export const sign = answering(async (provider, { asked, scope }, chosen, binding
 
 // Everything comes from one provider read, which must still hold before any
 // answer leaves, also one without a login.
+// `worker` has the alias of the caller and all that are `listed`.
 export async function readLogin({ account, openSnapshot }, answer, request, worker) {
   return await account.use(async (state) => {
     const { data, enrollment, userId, snapshotId } = state;

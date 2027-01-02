@@ -1,11 +1,12 @@
-//! The text of a `kogane` field, with which the owner releases an item to a
-//! Worker, for example `<Worker ID>+username+password+PIN+card=main`.
+//! The text of a `recludat` field, with which the owner releases an item to a
+//! Worker, for example `<alias>+username+password+PIN+card=main`. The setting
+//! `LOGIN_WORKERS` has the ID of the Worker for each alias.
 use std::collections::BTreeMap;
 
 use crate::text::trim;
 
 /// The name of the field.
-pub const MARK: &str = "kogane";
+pub const MARK: &str = "recludat";
 
 /// The names that stand for a value of the login itself.
 pub const PARTS: [&str; 4] = ["username", "password", "totp", "passkey"];
@@ -14,8 +15,18 @@ pub const PARTS: [&str; 4] = ["username", "password", "totp", "passkey"];
 /// it, or none if the item's own value counts. The order of the text is lost.
 pub type Released<'a> = BTreeMap<&'a str, Option<&'a str>>;
 
-fn is_worker_id(text: &str) -> bool {
-    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+/// The same rule as in `workers/login-workers.mjs`. The alias need not be listed
+/// yet. An ID or the name of a part instead of an alias is a mistake.
+fn is_alias(text: &str) -> bool {
+    let hex = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    text.len() <= 32
+        && text.starts_with(|c: char| c.is_ascii_lowercase())
+        && text
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        && !(text.len() == 32 && text.bytes().all(hex))
+        && text != MARK
+        && !PARTS.contains(&text)
 }
 
 fn part(text: &str) -> Option<(&str, Option<&str>)> {
@@ -34,8 +45,8 @@ fn part(text: &str) -> Option<(&str, Option<&str>)> {
 pub fn parse(value: &str) -> Option<BTreeMap<&str, Released<'_>>> {
     let mut released = BTreeMap::new();
     for entry in value.split(',') {
-        let (id, rest) = entry.split_once('+')?;
-        let id = trim(id);
+        let (alias, rest) = entry.split_once('+')?;
+        let alias = trim(alias);
         let mut names = Released::new();
         for text in rest.split('+') {
             let (name, fixed) = part(text)?;
@@ -43,7 +54,7 @@ pub fn parse(value: &str) -> Option<BTreeMap<&str, Released<'_>>> {
                 return None;
             }
         }
-        if !is_worker_id(id) || released.insert(id, names).is_some() {
+        if !is_alias(alias) || released.insert(alias, names).is_some() {
             return None;
         }
     }
@@ -54,8 +65,8 @@ pub fn parse(value: &str) -> Option<BTreeMap<&str, Released<'_>>> {
 mod tests {
     use super::*;
 
-    const A: &str = "0123456789abcdef0123456789abcdef";
-    const B: &str = "ffffffffffffffffffffffffffffffff";
+    const A: &str = "one";
+    const B: &str = "two-2";
 
     #[test]
     fn each_worker_gets_its_own_names() {
@@ -81,13 +92,18 @@ mod tests {
             format!("{A}+username+username"),
             format!("{A}+card=a+card"),
             format!("{A}+username,{A}+password"),
-            format!("{A}+kogane"),
-            format!("{A}+kogane=a"),
+            format!("{A}+recludat"),
+            format!("{A}+recludat=a"),
             format!("{A}+card="),
             format!("{A}+card= "),
             format!("{A}+=a"),
             format!("{A}+password=a"),
-            format!("{A}0+username"),
+            "a".repeat(33) + "+username",
+            "abcdef01".repeat(4) + "+username",
+            "1a+username".to_owned(),
+            "-a+username".to_owned(),
+            "a_b+username".to_owned(),
+            "recludat+username".to_owned(),
             format!("{}+username", A.to_uppercase()),
             "username+password".to_owned(),
         ] {

@@ -42,7 +42,7 @@ function output(bindings, name = "recludat", runtime = dev) {
   assert.equal(config.routes, undefined);
   assert.equal(config.domains, undefined);
   const none = "0".repeat(32);
-  const { CLOUDFLARE_ACCOUNT_ID = none, LUSTRET_WORKER_ID, KOGANE_WORKER_IDS } = process.env;
+  const { CLOUDFLARE_ACCOUNT_ID = none, LUSTRET_WORKER_ID, LOGIN_WORKERS = "" } = process.env;
   // Check the release contract before substituting synthetic local bindings.
   // The private protocol fixtures run without any connected owner account.
   const env = { ...config.env };
@@ -54,7 +54,7 @@ function output(bindings, name = "recludat", runtime = dev) {
     ASSETS: { type: "assets" },
     ACCOUNT_ID: text(CLOUDFLARE_ACCOUNT_ID),
     LUSTRET_WORKER_ID: text(LUSTRET_WORKER_ID || none),
-    KOGANE_WORKER_IDS: text(KOGANE_WORKER_IDS || none),
+    LOGIN_WORKERS: text(LOGIN_WORKERS),
   });
   assert.equal(config.triggers, undefined);
   assert.deepEqual(config.assets, { htmlHandling: "none", runWorkerFirst: true });
@@ -69,7 +69,7 @@ function output(bindings, name = "recludat", runtime = dev) {
   // Exact, so that an entrypoint for a test cannot slip in.
   assert.deepEqual(config.exports, {
     Browser: { type: "worker" },
-    KoganeLogin: { type: "worker" },
+    WorkerLogin: { type: "worker" },
     Vault: { type: "durable-object", storage: "sqlite" },
   });
   const modulesRoot = path + "/bundle";

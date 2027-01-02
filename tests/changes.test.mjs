@@ -736,10 +736,11 @@ for (const name of ["uri-totp", "uri-passkey"])
         assert.equal((await change("add-field", seed)).reason, "unsupported-value");
       }
       // A mistake in a release to a Worker would show only once it signs in.
-      const worker = "0123456789abcdef0123456789abcdef";
-      const mark = { ...field, name: "kogane", value: worker + "+username" };
+      const worker = "vpass";
+      const mark = { ...field, name: "recludat", value: worker + "+username" };
       for (const wrong of [
         { value: worker },
+        { value: "0123456789abcdef0123456789abcdef+username" },
         { value: "" },
         { type: "hidden" },
         { type: "boolean", value: "true" },
@@ -751,7 +752,7 @@ for (const name of ["uri-totp", "uri-passkey"])
       assert.equal((await change("add-field", mark)).status, "done");
       assert.equal((await detail(id)).fields.at(-1).value, mark.value);
       // Other names are ordinary fields.
-      const other = { ...field, name: "Kogane", value: worker };
+      const other = { ...field, name: "Recludat", value: worker };
       assert.equal((await change("add-field", other)).status, "done");
     }));
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { collect, loginRequest, readLogin, sign, signRequest } from "../workers/vault/login.mjs";
 import { openSnapshot } from "../.build/bw_client.js";
+import { loginWorkers, mark as field } from "../workers/login-workers.mjs";
 import { openProvider } from "../workers/provider.mjs";
 import { open } from "./changes.mjs";
 import { origin, page, repeatCipher, rp, snapshot } from "./fixtures.mjs";
@@ -12,9 +13,10 @@ import { checkAssertion, encode, request as options } from "./webauthn.mjs";
 const url = "https://bank.example.test/login";
 const text = (name, value) => ({ name, value, type: 0 });
 const hidden = (name, value) => ({ name, value, type: 1 });
-// The IDs differ in the last character only.
-const [worker, other] = ["1", "2"].map((digit) => "0".repeat(31) + digit);
-const released = (...ids) => text("kogane", ids.join(","));
+// The aliases differ in the last character only.
+const [worker, other] = ["bank-1", "bank-2"];
+const as = (alias) => ({ alias, listed: [worker, other] });
+const released = (...entries) => text(field, entries.join(","));
 const regex = { uri: "bank", match: 4 };
 
 const withPassword = (id) => id + "+username+password";
@@ -61,7 +63,7 @@ function provider(items, uriContext = { equivalentDomains: [], defaultMatch: 0 }
   };
 }
 const ask = (items, input = {}, context = undefined) =>
-  collect(provider(items, context), loginRequest({ url, ...input }), worker);
+  collect(provider(items, context), loginRequest({ url, ...input }), as(worker));
 // An item with a password that the owner released to the asking Worker.
 const own = ({ fields = [], also = "", ...patch } = {}) =>
   item({ fields: [released(withPassword(worker) + also), ...fields], ...patch });
@@ -75,7 +77,7 @@ test("A Worker gets every login for its page that is released to it, and no othe
   const others = [
     item(),
     item({ fields: [released(withPassword(other))] }),
-    item({ fields: [text("Kogane", withPassword(worker))] }),
+    item({ fields: [text("Recludat", withPassword(worker))] }),
     own({ uris: elsewhere }),
     own({ inactive: true }),
     own({ type: 2, uris: [] }),
@@ -109,15 +111,14 @@ test("A mistake that names the asking Worker stops its answer", async () => {
   for (const mark of [
     [released(worker)],
     [released(other + "+totp", worker)],
-    [released(worker + "0")],
     [released("worker:" + worker)],
     [released(worker + ":password")],
     [released("password+" + worker)],
     [released(worker + "+")],
     [released(worker + "++password")],
     [released(worker + "+password+password")],
-    [released(worker + "+kogane")],
-    [released(worker + "+kogane=x")],
+    [released(worker + "+recludat")],
+    [released(worker + "+recludat=x")],
     [released(worker + "+card=")],
     [released(worker + "+=x")],
     [released(worker + "+password=x")],
@@ -134,19 +135,16 @@ test("A mistake that names the asking Worker stops its answer", async () => {
     [released(withPassword(other) + "\n" + withPassword(worker))],
     [released(withPassword(worker)), released(withPassword(worker))],
     [released(withPassword(other)), released(withPassword(worker))],
-    [hidden("kogane", withPassword(worker))],
+    [hidden(field, withPassword(worker))],
   ]) {
     assert.deepEqual(await ask([own(), item({ fields: mark })]), unsupported);
     assert.deepEqual(await ask([item({ fields: mark })]), unsupported);
     await possible(mark);
   }
-  // An ID in the wrong letter case still names its Worker.
-  const id = "a".repeat(32);
-  const right = item({ fields: [released(withPassword(id))] });
-  const asked = loginRequest({ url });
-  for (const field of [released, (value) => hidden("kogane", value)]) {
-    const wrong = item({ fields: [field(withPassword(id.toUpperCase()))] });
-    assert.deepEqual(await collect(provider([right, wrong]), asked, id), unsupported);
+  // An alias in the wrong letter case still names its Worker.
+  for (const entry of [released, (value) => hidden(field, value)]) {
+    const wrong = item({ fields: [entry(withPassword(worker.toUpperCase()))] });
+    assert.deepEqual(await ask([own(), wrong]), unsupported);
   }
 });
 
@@ -154,16 +152,20 @@ test("A mistake that may be for any Worker counts only if nothing else answers",
   const signer = item({ fields: [released(worker + "+passkey")] });
   for (const mark of [
     [released("main")],
+    [released("main+username")],
+    [released(worker + "0")],
+    [released(worker + "0+username")],
     [released(worker.slice(1))],
-    [released(worker.slice(0, 16) + " " + worker.slice(16))],
-    [released("A".repeat(32))],
+    [released(worker.slice(0, 3) + " " + worker.slice(3))],
+    // An ID is no alias.
+    [released("0".repeat(32) + "+username")],
     [released(withPassword(other), "")],
     [released(withPassword(other)), released(withPassword(other))],
-    [hidden("kogane", withPassword(other))],
-    [hidden("kogane", null)],
+    [hidden(field, withPassword(other))],
+    [hidden(field, null)],
     [{ ...released(withPassword(worker)), code: true }],
-    [{ name: "kogane", value: "true", type: 2 }],
-    [{ name: "kogane", value: null, type: 3 }],
+    [{ name: field, value: "true", type: 2 }],
+    [{ name: field, value: null, type: 3 }],
   ]) {
     const wrong = item({ fields: mark });
     assert.deepEqual(await ask([wrong]), unsupported);
@@ -187,13 +189,13 @@ test("A mistake that may be for any Worker counts only if nothing else answers",
 });
 
 test("A mistake in the entry of another Worker changes nothing", async () => {
-  for (const wrong of ["", "+", "+kogane", "+card=", "+password=x", "+totp+totp"]) {
+  for (const wrong of ["", "+", "+recludat", "+card=", "+password=x", "+totp+totp"]) {
     const entry = other + wrong;
     assert.deepEqual(await ask([item({ fields: [released(entry)] })]), none);
     const both = item({ fields: [released(entry, withPassword(worker))] });
     assert.deepEqual(await ask([both]), ok(login()));
     const asked = loginRequest({ url });
-    assert.deepEqual(await collect(provider([both]), asked, other), unsupported);
+    assert.deepEqual(await collect(provider([both]), asked, as(other)), unsupported);
   }
   const twice = item({ fields: [released(withPassword(other), other, withPassword(worker))] });
   assert.deepEqual(await ask([twice]), ok(login()));
@@ -201,7 +203,7 @@ test("A mistake in the entry of another Worker changes nothing", async () => {
 
 test("A cleared mark releases nothing and is no mistake", async () => {
   for (const value of [null, ""]) {
-    const cleared = item({ fields: [text("kogane", value)] });
+    const cleared = item({ fields: [text(field, value)] });
     assert.deepEqual(await ask([cleared]), none);
     assert.deepEqual(await ask([cleared, own()]), ok(login()));
   }
@@ -334,7 +336,7 @@ const asId = (value) => encode(Buffer.from(value.replaceAll("-", ""), "hex"));
 test("Vault signs with the one released passkey that fits, and with no other", async () => {
   const site = { ...options, rpId: "example.test" };
   const signed = (items, patch = {}) =>
-    sign(provider(items), signRequest({ url }, { ...site, ...patch }), worker, binding);
+    sign(provider(items), signRequest({ url }, { ...site, ...patch }), as(worker), binding);
   const held = (mark, ...credentials) => item({ fields: [released(mark)], credentials });
   const [one, two] = [credential(), credential()];
   const mine = worker + "+passkey";
@@ -415,6 +417,38 @@ test("Vault takes only options that a browser would answer for the page", () => 
   assert.equal(signRequest({ url: "http://bank.example.test/" }, site), undefined);
 });
 
+test("The setting names each Worker once, with an alias that no item can mistake", () => {
+  const [one, two] = ["a", "0"].map((digit) => digit.repeat(32));
+  assert.deepEqual([...loginWorkers("")], []);
+  assert.deepEqual(
+    [...loginWorkers(`vpass=${one},chat-2=${two}`)],
+    [
+      ["vpass", one],
+      ["chat-2", two],
+    ],
+  );
+  for (const wrong of [
+    one,
+    "vpass",
+    "vpass=",
+    "=" + one,
+    `vpass=${one},`,
+    `vpass=${one}=${two}`,
+    `vpass=${one}, chat=${two}`,
+    `vpass=${one},vpass=${two}`,
+    `vpass=${one},chat=${one}`,
+    `vpass=${one.toUpperCase()}`,
+    `Vpass=${one}`,
+    `2chat=${one}`,
+    `${"a".repeat(33)}=${one}`,
+    // These mean something else in an item.
+    `${one}=${two}`,
+    `password=${one}`,
+    `recludat=${one}`,
+  ])
+    assert.throws(() => loginWorkers(wrong), { message: "unavailable" }, wrong);
+});
+
 test("A request outside the agreed form is refused", () => {
   assert.deepEqual(loginRequest({ url }), { url });
   for (const wrong of [
@@ -472,7 +506,7 @@ for (const name of ["v1", "v2"])
       const { all, sync, raw } = account;
       const request = loginRequest({ url: page });
       const expected = ok(login({ fields: { pin: "1234" } }));
-      const read = (caller = worker, deps = all) => readLogin(deps, collect, request, caller);
+      const read = (caller = worker, deps = all) => readLogin(deps, collect, request, as(caller));
       assert.deepEqual(await read(), expected);
       assert.deepEqual(await read(other), none);
       const refused = { message: "unavailable" };
@@ -509,7 +543,7 @@ test("A released passkey signs from one confirmed read of the account", (t) =>
     const { all } = await open(t, "v1", enrollment, (sync) => {
       Object.assign(sync.ciphers[0], record);
     });
-    const read = (answer, request, caller = worker) => readLogin(all, answer, request, caller);
+    const read = (answer, request, caller = worker) => readLogin(all, answer, request, as(caller));
     const request = signRequest({ url: page }, options);
     assert.deepEqual([request.scope.origin, request.scope.rpId], [origin, rp]);
     const { status, assertion } = await read(sign, request);

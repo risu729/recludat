@@ -444,11 +444,11 @@ can. The steps below describe the three, and apply until then.
    Vault's `SyncIngress` and `Pateat`. The released version must not have them,
    and a plain revert of their removal stops there too. The variable
    `KOGANE_WORKER_IDS` of the GitHub `production` environment lists the Workers
-   that may ask for a [login](design.md#logins-for-kogane), separated by commas.
-   It comes from the owner's infrastructure repository. Without it nobody can
-   ask. A change takes effect with the next release. Each item also names its
-   Workers and what they get, in the field `kogane`, which takes effect with the
-   next sync. `LUSTRET_WORKER_ID` names the Worker that hosts
+   that may ask for a [login](design.md#logins-for-workers), separated by
+   commas. It comes from the owner's infrastructure repository. Without it
+   nobody can ask. A change takes effect with the next release. Each item also
+   names its Workers and what they get, in the field `kogane`, which takes
+   effect with the next sync. `LUSTRET_WORKER_ID` names the Worker that hosts
    [managed browsers](design.md#managed-pateat) in the same way as the list. The
    checks also stop at any custom domain on Vault or Sync and at any other than
    the protected host on MCP. No Worker has a schedule. `cf` keeps one that a

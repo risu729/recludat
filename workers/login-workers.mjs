@@ -1,0 +1,26 @@
+// The Workers that may ask for a login, each with the name that the owner's items
+// use for it. A Worker that is created again has a new ID. Only the setting
+// changes then, and no item.
+import { check } from "./wire.mjs";
+
+// What an item can release besides its own fields. A name of a Worker must differ.
+export const parts = ["username", "password", "totp", "passkey"];
+/** The text field with which the owner releases an item. */
+export const mark = "recludat";
+
+const id = /^[0-9a-f]{32}$/u;
+const alias = /^[a-z][a-z0-9-]{0,31}$/u;
+// The same rule as in crates/recludat-core/src/release.rs.
+const isAlias = (text) => alias.test(text) && !id.test(text) && ![...parts, mark].includes(text);
+
+/** The IDs by alias, from "<alias>=<Worker ID>,...". An empty text lists none. */
+export function loginWorkers(text) {
+  const workers = new Map();
+  for (const entry of text ? text.split(",") : []) {
+    const [name, worker, ...rest] = entry.split("=");
+    check(isAlias(name) && id.test(worker) && rest.length === 0, "invalid LOGIN_WORKERS");
+    check(!workers.has(name) && ![...workers.values()].includes(worker), "invalid LOGIN_WORKERS");
+    workers.set(name, worker);
+  }
+  return workers;
+}

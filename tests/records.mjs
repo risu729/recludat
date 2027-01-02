@@ -48,6 +48,6 @@ export function passkeyRecord({ userKey }, { username, password, mark }) {
   const [saved] = rawFixture("uri-passkey").sync.ciphers;
   const { totp } = rawFixture("uri-totp").sync.ciphers[0].login;
   const login = { ...saved.login, username: seal(username), password: seal(password), totp };
-  const fields = [{ name: seal("kogane"), value: seal(mark), type: 0, linkedId: null }];
+  const fields = [{ name: seal("recludat"), value: seal(mark), type: 0, linkedId: null }];
   return { ...saved, data: null, login, fields };
 }

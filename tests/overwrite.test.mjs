@@ -508,9 +508,9 @@ test("A name that a hidden field shares never shows an old value", (t) =>
 
 test("A release to a Worker is checked before it is written or restored", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const worker = "0123456789abcdef0123456789abcdef";
+    const worker = "vpass";
     const valid = worker + "+username+password+Pin+card=main";
-    const name = "kogane";
+    const name = "recludat";
     const account = await edit(t, "uri-totp", enrollment, (item, encrypt) => {
       // Another client can still save a mistake.
       const mistake = encrypt(worker);

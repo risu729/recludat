@@ -11,6 +11,16 @@ readiness.
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 - [Managed username comparisons, December 21](managed-comparison.md)
 
+## January 2, 2027 · Aliases for Workers that sign in
+
+Items release to an [alias](../design.md#logins-for-workers) instead of a Worker
+ID, and each call names its page. The [login test](../../tests/login.test.mjs)
+covers the mistakes that an item or the setting can have, and the
+[caller test](../../tests/caller.test.mjs) asks for two pages through one
+binding. An ID in an item, as the deployed Workers still expect it, is refused
+by this code. The deployed items therefore need a second field before the
+switch.
+
 ## January 2, 2027 · One Worker
 
 The Worker for the tools and the owner page and the one with the account
