@@ -104,9 +104,9 @@ these tests or the deployment dry runs.
 ## Deployment
 
 Pull requests validate the build and run CodeQL. They reuse the Rust
-dependencies that a check on main compiled. Nothing deploys from main until
-[one Worker](https://github.com/risu729/recludat/issues/162) replaces the three
-deployed ones, which keep their last release. See
+dependencies that a check on main compiled. On main the
+[release workflow](.github/workflows/release.yml) runs the same checks, deploys
+the Worker and publishes the packages. See
 [deployment and recovery](docs/management.md#deployment-and-recovery).
 
 ## License

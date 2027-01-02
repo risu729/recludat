@@ -1,318 +1,250 @@
-// No dependencies, custom API endpoints or raw API diagnostics in the token-bearing step.
+// Checks the Worker around a release and prepares what `cf` does not. Every
+// response is read strictly. No response body, header or parser error gets into
+// the job logs.
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import * as v from "valibot";
+import { loginWorkers } from "../workers/login-workers.mjs";
+
+const directory = fileURLToPath(new URL("../workers/recludat", import.meta.url));
+
+// The owner's infrastructure repository sets these in the `production` environment.
 export const settings = [
   "MCP_HOST",
   "ACCESS_ISSUER",
   "ACCESS_AUDIENCE",
   "ENROLL_AUDIENCE",
   "OWNER_SUBJECT",
+  "LOGIN_WORKERS",
 ];
-const contract = {
-  vault: ["PROTECTION_KEY"],
-  sync: ["PROTECTION_KEY"],
-  mcp: settings,
-};
-// Which Workers a Worker recognizes, and the audiences of the tokens it can get.
-const recognized = {
-  vault: ["MCP_WORKER_ID", "LUSTRET_WORKER_ID", "RECLUDAT_WORKER_ID", "KOGANE_WORKER_IDS"],
-  sync: ["MCP_WORKER_ID", "VAULT_WORKER_ID"],
-  mcp: [],
-};
-const audiences = {
-  vault: { SOURCE_TOKEN: "recludat-sync/source-v1" },
-  sync: {},
-  mcp: {
-    READ_TOKEN: "recludat-vault/read-v1",
-    WRITE_TOKEN: "recludat-vault/write-v1",
-    ENROLL_VAULT_TOKEN: "recludat-vault/enroll-v1",
-    ENROLL_SYNC_TOKEN: "recludat-sync/enroll-v1",
-  },
-};
-const hostname = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]+$/u;
-const hex = /^[0-9a-f]{32}$/u;
-// This one can name several Workers.
-const list = "KOGANE_WORKER_IDS";
-const newest = "RECLUDAT_WORKER_ID";
-const hexes = /^[0-9a-f]{32}(?:,[0-9a-f]{32})*$/u;
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+const secrets = ["PROTECTION_KEY", ...settings];
+const texts = ["ACCOUNT_ID", "LUSTRET_WORKER_ID"];
 
-// The number of bindings that identify callers, or undefined if one is wrong.
-// The version that a release replaces can predate them all, or only the ID of
-// the Worker that replaces the three. The released version must have them, with the values that
-// the build received.
-function callerBindings(worker, bindings, ids) {
-  const has = (name) => bindings.some((b) => b.name === name);
-  const texts = (recognized[worker].length ? ["ACCOUNT_ID", ...recognized[worker]] : []).filter(
-    (name) => ids || name !== newest || has(name),
+const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u));
+const host = v.pipe(v.string(), v.regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]+$/u));
+const access = v.object({
+  account: v.pipe(v.string(), v.regex(/^[0-9a-f]{32}$/u)),
+  token: v.pipe(v.string(), v.nonEmpty()),
+});
+
+const off = v.object({ enabled: v.literal(false), previews_enabled: v.literal(false) });
+const hosts = v.object({
+  references: v.object({ domains: v.array(v.object({ hostname: v.string() })) }),
+});
+const list = v.object({ deployments: v.array(v.unknown()) });
+const undeployed = v.object({ deployments: v.pipe(v.array(v.unknown()), v.empty()) });
+// One version serves all traffic.
+const active = v.object({
+  deployments: v.looseTuple([
+    v.object({
+      id: uuid,
+      strategy: v.literal("percentage"),
+      versions: v.strictTuple([v.object({ version_id: uuid, percentage: v.literal(100) })]),
+    }),
+  ]),
+});
+const newest = v.object({ items: v.looseTuple([v.object({ id: uuid })]) });
+const binding = v.object({ name: v.string(), type: v.string(), text: v.optional(v.string()) });
+const version = v.object({ id: uuid, bindings: v.array(binding) });
+const entrypoint = v.object({ type: v.literal("worker") });
+// Nothing else is exported, so that an entrypoint for a test cannot slip in.
+const releasedVersion = v.object({
+  ...version.entries,
+  exports: v.strictObject({
+    Browser: entrypoint,
+    WorkerLogin: entrypoint,
+    Vault: v.object({
+      type: v.literal("durable-object"),
+      storage: v.literal("sqlite"),
+      state: v.optional(v.literal("created")),
+    }),
+  }),
+});
+
+function read(schema, value, message) {
+  const result = v.safeParse(schema, value);
+  if (!result.success) throw new Error(message);
+  return result.output;
+}
+
+/** Requests for the Worker's metadata, which throw unless the answer is a success. */
+export function api(env, request = fetch) {
+  const { account, token } = read(
+    access,
+    { account: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN },
+    "Missing or invalid deployment configuration",
   );
-  const tokens = Object.entries(audiences[worker]);
-  const names = [...texts, ...tokens.map(([name]) => name)];
-  if (!ids && !names.some(has)) return 0;
-  const valid =
-    texts.every((name) =>
-      bindings.some(
-        (b) =>
-          b.name === name &&
-          b.type === "plain_text" &&
-          (ids ? b.text === ids[name] : (name === list ? hexes : hex).test(b.text)),
-      ),
-    ) &&
-    tokens.every(([name, audience]) =>
-      // As with service properties, the API may omit these fields.
-      bindings.some(
-        (b) =>
-          b.name === name &&
-          b.type === "oidc_token" &&
-          (b.audience === undefined || b.audience === audience) &&
-          (b.alg === undefined || b.alg === "ES256"),
-      ),
-    );
-  return valid ? names.length : undefined;
-}
-
-export function privateShape(worker, version, installed, ids) {
-  const vault = worker === "vault";
-  if (!vault && worker !== "sync") return false;
-  const state = version?.exports?.[vault ? "VaultState" : "SyncState"];
-  // The version that a release replaces can still have what only the comparison
-  // harness used. The released version cannot.
-  const bindings = version?.bindings?.filter?.((b) => ids || vault || b?.name !== "INGEST");
-  return (
-    state?.type === "durable-object" &&
-    state.storage === "sqlite" &&
-    (state.state === undefined || state.state === "created") &&
-    !(ids && ["SyncIngress", "Pateat"].some((name) => Object.hasOwn(version.exports, name))) &&
-    ready(bindings, installed ? contract[worker] : []) &&
-    bindings.length === Number(installed) + Number(vault) + callerBindings(worker, bindings, ids) &&
-    (!vault ||
-      bindings.some(
-        (b) =>
-          b.type === "service" &&
-          b.name === "PROVIDER" &&
-          b.service === "recludat-sync" &&
-          b.entrypoint === "Refresh" &&
-          b.environment === "production" &&
-          (b.props === undefined ||
-            (b.props?.consumer === "recludat-vault" &&
-              b.props.scope === "source-v1" &&
-              Object.keys(b.props).length === 2)),
-      ))
-  );
-}
-
-function managementShape(version, ids) {
-  const bindings = version?.bindings;
-  if (
-    !ready(bindings, contract.mcp) ||
-    bindings.length !== contract.mcp.length + 5 + callerBindings("mcp", bindings, ids)
-  )
-    return false;
-  const service = (name, worker, entrypoint, consumer, scope) =>
-    bindings.some(
-      (b) =>
-        b.name === name &&
-        b.type === "service" &&
-        b.service === worker &&
-        b.entrypoint === entrypoint &&
-        b.environment === "production" &&
-        (b.props === undefined ||
-          (b.props?.consumer === consumer &&
-            b.props.scope === scope &&
-            Object.keys(b.props).length === 2)),
-    );
-  return (
-    bindings.some((b) => b.name === "ASSETS" && b.type === "assets") &&
-    service("OWNER_SYNC", "recludat-sync", "Enrollment", "recludat-owner", "enroll-v1") &&
-    service("OWNER_VAULT", "recludat-vault", "Enrollment", "recludat-owner", "enroll-v1") &&
-    service("MANAGEMENT", "recludat-vault", "Management", "recludat-mcp", "read-v1") &&
-    service("CHANGES", "recludat-vault", "Changes", "recludat-mcp", "write-v1")
-  );
-}
-
-function ready(bindings, expected) {
-  if (
-    !Array.isArray(bindings) ||
-    bindings.some(
-      (binding) => typeof binding?.name !== "string" || typeof binding.type !== "string",
-    ) ||
-    new Set(bindings.map((binding) => binding.name)).size !== bindings.length
-  )
-    return false;
-  const names = bindings
-    .filter((binding) => binding.type === "secret_text")
-    .map((binding) => binding.name);
-  return names.length === expected.length && expected.every((name) => names.includes(name));
-}
-
-async function metadata(account, token, worker, path, resource, request, body, update = "PUT") {
-  const root = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/";
-  // Do not leak API bodies, headers, parser errors or binding names into job logs.
-  try {
-    const response = await request(
-      root + resource + "/" + (worker ? "recludat-" + worker : "recludat") + path,
-      {
-        method: body ? update : "GET",
-        headers: {
-          Authorization: "Bearer " + token,
-          ...(body && { "Content-Type": "application/json" }),
+  // The older `scripts` paths and the newer `workers` ones have different data.
+  return async (resource, path = "", change = undefined) => {
+    try {
+      const response = await request(
+        `https://api.cloudflare.com/client/v4/accounts/${account}/workers/${resource}/recludat${path}`,
+        {
+          method: change ? "PATCH" : "GET",
+          headers: {
+            Authorization: "Bearer " + token,
+            ...(change && { "Content-Type": "application/json" }),
+          },
+          ...(change && { body: JSON.stringify(change) }),
+          redirect: "error",
+          signal: AbortSignal.timeout(15_000),
         },
-        ...(body && { body: JSON.stringify(body) }),
-        redirect: "error",
-        signal: AbortSignal.timeout(15_000),
-      },
-    );
-    if (response.status === 200) {
-      const answer = await response.json();
+      );
+      const answer = response.status === 200 ? await response.json() : undefined;
       // The versions list can omit errors on success.
-      if (
-        answer?.success === true &&
-        answer.result &&
-        (answer.errors == null || (Array.isArray(answer.errors) && answer.errors.length === 0))
-      )
-        return answer.result;
+      if (answer?.success === true && answer.result && !answer.errors?.length) return answer.result;
+    } catch {
+      // All transport and parsing failures stop the release.
     }
-  } catch {
-    // All transport and parsing failures stop deployment.
-  }
-  throw new Error("Unavailable deployment metadata for " + (worker || "recludat"));
-}
-
-// The ID that Cloudflare assigned to a Worker. It names the Worker in its tokens.
-// The Worker that replaces the three has no suffix in its name.
-export async function workerId(account, token, worker, request = fetch) {
-  if (!hex.test(account ?? "") || !token || !(worker === "" || Object.hasOwn(contract, worker)))
-    throw new Error("Missing or invalid deployment configuration");
-  const { id } = await metadata(account, token, worker, "", "workers", request);
-  if (typeof id !== "string" || !hex.test(id))
-    throw new Error("Unavailable ID for " + (worker || "recludat"));
-  return id;
-}
-
-// No build declares a schedule, and `cf` leaves an earlier one in place.
-export async function removeSchedules(account, token, request = fetch) {
-  if (!hex.test(account ?? "") || !token)
-    throw new Error("Missing or invalid deployment configuration");
-  const schedules = async (body) => {
-    const result = await metadata(account, token, "mcp", "/schedules", "scripts", request, body);
-    if (!Array.isArray(result.schedules)) throw new Error("Unavailable schedules for mcp");
-    return result.schedules.length;
+    throw new Error("Unavailable deployment metadata");
   };
-  if ((await schedules()) === 0) return false;
-  if ((await schedules([])) !== 0) throw new Error("Unremoved schedules for mcp");
+}
+
+const deployments = (call) => call("scripts", "/deployments?per_page=1");
+
+// The names and types of all bindings, sorted to compare them.
+const shape = (bindings) => bindings.map(({ name, type }) => name + " " + type).sort();
+const key = "PROTECTION_KEY secret_text";
+const expected = shape([
+  ...secrets.map((name) => ({ name, type: "secret_text" })),
+  ...texts.map((name) => ({ name, type: "plain_text" })),
+  { name: "ASSETS", type: "assets" },
+]);
+
+/**
+ * Checks the Worker before an upload, or after it with `released`: the IDs of the
+ * version and deployment, and the texts that the build received. Before its first
+ * release the Worker can be empty. A version that gets replaced can have other
+ * bindings and exports, but it must have the key, which the next one inherits.
+ * The infrastructure repository manages the host and its route, which these
+ * checks cannot see.
+ */
+export async function checkDeployment(env, released, request = fetch) {
+  const call = api(env, request);
+  const name = read(host, env.MCP_HOST, "Missing or invalid deployment configuration");
+  read(off, await call("scripts", "/subdomain"), "Unverified development or preview URLs");
+  const { references } = read(hosts, await call("workers"), "Unavailable custom domains");
+  if (references.domains.some(({ hostname }) => hostname !== name))
+    throw new Error("Unexpected custom domain");
+  const current = await deployments(call);
+  if (!released && v.is(undeployed, current)) return;
+  const { items } = read(
+    newest,
+    await call("scripts", "/versions?per_page=1"),
+    "No valid latest version",
+  );
+  const wrong = "Unverified Worker configuration";
+  const latest = await call("workers", "/versions/latest");
+  const found = read(released ? releasedVersion : version, latest, wrong);
+  const has = shape(found.bindings);
+  const complete = released ? has.join() === expected.join() : has.includes(key);
+  if (found.id !== items[0].id || !complete) throw new Error(wrong);
+  const message = "The latest version is not fully deployed";
+  const [deployment] = read(active, current, message).deployments;
+  if (deployment.versions[0].version_id !== found.id) throw new Error(message);
+  if (!released) return;
+  if (released.version !== found.id || released.deployment !== deployment.id)
+    throw new Error("Unexpected release");
+  for (const text of texts)
+    if (found.bindings.find((binding) => binding.name === text).text !== released.texts[text])
+      throw new Error("Unexpected value of " + text);
+}
+
+/** The settings that GitHub has. A wrong one stops the release, and no error quotes it. */
+export function collect(env) {
+  const found = settings.filter((name) => env[name]);
+  const spaced = found.filter((name) => env[name] !== env[name].trim());
+  if (spaced.length > 0) throw new Error("A setting has space around it: " + spaced.join(", "));
+  try {
+    loginWorkers(env.LOGIN_WORKERS);
+  } catch {
+    throw new Error("Invalid LOGIN_WORKERS");
+  }
+  return Object.fromEntries(found.map((name) => [name, env[name]]));
+}
+
+/**
+ * Publishes the first version together with its settings and a new key for the
+ * stored data, which nobody sees. A Worker that was ever deployed is left alone,
+ * because another key would make its data unreadable.
+ */
+export async function firstRelease(env, request = fetch, deploy = run) {
+  const current = read(list, await deployments(api(env, request)), "Unavailable deployments");
+  if (current.deployments.length > 0) return false;
+  const values = collect(env);
+  const missing = settings.filter((name) => !values[name]);
+  if (missing.length > 0)
+    throw new Error("Set these production environment secrets first: " + missing.join(", "));
+  const folder = mkdtempSync(join(tmpdir(), "recludat-"));
+  try {
+    const file = join(folder, "settings.json");
+    const all = { PROTECTION_KEY: randomBytes(32).toString("base64url"), ...values };
+    writeFileSync(file, JSON.stringify(all), { mode: 0o600, flag: "wx" });
+    deploy(file);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
   return true;
 }
 
-// The logs belong to the Worker and not to a version, and `cf` does not send them
-// with a new version. `config` is the `observability` of the build.
-export async function applyLogs(account, token, worker, config, request = fetch) {
-  if (!hex.test(account ?? "") || !token || !Object.hasOwn(contract, worker))
-    throw new Error("Missing or invalid deployment configuration");
-  const { enabled, redactQueryString = false, traces, ...unknown } = config ?? {};
-  // Stop at a setting that would otherwise be left out without a sign.
-  if (enabled !== true || traces?.enabled !== false || Object.keys(unknown).length > 0)
-    throw new Error("Unexpected log settings for " + worker);
-  const call = (body) =>
-    metadata(account, token, worker, "/script-settings", "scripts", request, body, "PATCH");
+function run(file) {
+  const options = ["--prebuilt", "--mode", "production", "--worker", "recludat", "--no-provision"];
+  const result = spawnSync("cf", ["deploy", ...options, "--secrets-file", file], {
+    cwd: directory,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  if (result.error || result.status !== 0) throw new Error("The first release failed");
+}
+
+/** The log settings of the build. */
+export function builtLogs() {
+  const path = directory + "/.cloudflare/output/v1/workers/default/worker.config.json";
+  return JSON.parse(readFileSync(path, "utf8")).observability;
+}
+
+// Strict, to stop at a setting that would otherwise be left out without a sign.
+const logs = v.strictObject({
+  enabled: v.literal(true),
+  redactQueryString: v.literal(true),
+  traces: v.strictObject({ enabled: v.literal(false) }),
+});
+// The API can leave out what is off, and it adds settings of its own. A
+// destination would send the logs out of the owner's account.
+const appliedLogs = v.object({
+  observability: v.object({
+    enabled: v.literal(true),
+    head_sampling_rate: v.literal(1),
+    redact_query_string: v.literal(true),
+    logs: v.object({
+      enabled: v.literal(true),
+      head_sampling_rate: v.literal(1),
+      invocation_logs: v.literal(true),
+      persist: v.literal(true),
+      destinations: v.optional(v.pipe(v.array(v.unknown()), v.empty())),
+    }),
+    traces: v.optional(v.object({ enabled: v.optional(v.literal(false)) })),
+  }),
+});
+
+/**
+ * The logs belong to the Worker and not to a version, and `cf` does not send them
+ * with a new version.
+ */
+export async function applyLogs(env, built = builtLogs(), request = fetch) {
+  const call = api(env, request);
+  read(logs, built, "Unexpected log settings");
   // Every value is explicit, so that a change made elsewhere does not survive.
-  const wanted = {
-    enabled,
+  const observability = {
+    enabled: true,
     head_sampling_rate: 1,
-    redact_query_string: redactQueryString,
+    redact_query_string: true,
     logs: { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true },
     traces: { enabled: false },
   };
-  await call({ observability: wanted });
-  const { observability: found } = await call();
-  // A destination would send the logs out of the owner's account.
-  if (!holds(found, wanted) || found.logs.destinations?.length > 0)
-    throw new Error("Unapplied log settings for " + worker);
-}
-// The API can leave out what is off, and it adds settings of its own.
-function holds(found, wanted) {
-  return Object.entries(wanted).every(([key, value]) =>
-    typeof value === "object" ? holds(found?.[key], value) : (found?.[key] ?? false) === value,
-  );
-}
-
-export function empty(current) {
-  return Array.isArray(current?.deployments) && current.deployments.length === 0;
-}
-
-// The infrastructure repository manages the host. It is the only custom domain
-// that a Worker may have, and only the MCP Worker.
-export async function checkDeployment(
-  account,
-  token,
-  host,
-  request = fetch,
-  released,
-  through = "mcp",
-) {
-  if (
-    typeof account !== "string" ||
-    !hex.test(account) ||
-    typeof token !== "string" ||
-    !token ||
-    typeof host !== "string" ||
-    !hostname.test(host) ||
-    !Object.hasOwn(contract, through)
-  ) {
-    throw new Error("Missing or invalid deployment configuration");
-  }
-  const ids = released && { ACCOUNT_ID: account, ...released.ids };
-  const single = [...recognized.sync, ...recognized.vault.filter((name) => name !== list)];
-  if (ids && !(single.every((name) => hex.test(ids[name])) && hexes.test(ids[list])))
-    throw new Error("Missing or invalid Worker IDs");
-  for (const [worker, expected] of Object.entries(contract)) {
-    const read = (path, resource = "scripts") =>
-      metadata(account, token, worker, path, resource, request);
-
-    const domain = await read("/subdomain");
-    if (domain.enabled !== false || domain.previews_enabled !== false) {
-      throw new Error("Unverified development or preview URL settings for " + worker);
-    }
-    const { references } = await read("", "workers");
-    if (!Array.isArray(references?.domains))
-      throw new Error("Unavailable custom domains for " + worker);
-    const hosts = references.domains.map((attached) => attached?.hostname);
-    if (hosts.length > 1 || hosts.some((name) => worker !== "mcp" || name !== host))
-      throw new Error("Unexpected custom domains for " + worker);
-    const current = await read("/deployments?per_page=1");
-    // Until its first release the MCP Worker answers nothing and has no settings to check.
-    if (worker === "mcp" && released === undefined && empty(current)) return;
-    const latest = await read("/versions?per_page=1");
-    const id = Array.isArray(latest.items) ? latest.items[0]?.id : undefined;
-    if (typeof id !== "string" || !uuid.test(id)) {
-      throw new Error("No valid latest version for " + worker);
-    }
-    const detail = await read("/versions/" + id);
-    if (detail.id !== id || !ready(detail.resources?.bindings, expected)) {
-      throw new Error("Unverified required secret bindings for " + worker);
-    }
-    const version = await read("/versions/latest", "workers");
-    const matches =
-      worker === "mcp" ? managementShape(version, ids) : privateShape(worker, version, true, ids);
-    if (version.id !== id || !matches) {
-      throw new Error("Unverified Worker configuration for " + worker);
-    }
-    const deployment = Array.isArray(current.deployments) ? current.deployments[0] : undefined;
-    const versions = deployment?.versions;
-    if (
-      typeof deployment?.id !== "string" ||
-      !uuid.test(deployment.id) ||
-      deployment.strategy !== "percentage" ||
-      !Array.isArray(versions) ||
-      versions.length !== 1 ||
-      versions[0]?.version_id !== id ||
-      versions[0]?.percentage !== 100
-    ) {
-      throw new Error("Latest version is not fully deployed for " + worker);
-    }
-    if (
-      released !== undefined &&
-      (released[worker]?.version !== id || released[worker]?.deployment !== deployment.id)
-    ) {
-      throw new Error("Unexpected release for " + worker);
-    }
-    if (worker === through) return;
-  }
+  await call("scripts", "/script-settings", { observability });
+  read(appliedLogs, await call("scripts", "/script-settings"), "Unapplied log settings");
 }

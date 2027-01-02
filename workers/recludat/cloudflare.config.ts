@@ -1,19 +1,12 @@
 import { bindings, defineConfig, exports } from "cf/config";
-import * as entrypoint from "../../.build/recludat.mjs" with { type: "cf-worker" };
-import { loginWorkers } from "../login-workers.mjs";
+import * as entrypoint from "./index.mjs" with { type: "cf-worker" };
 
 // The production release supplies the IDs. Other builds recognize no caller.
 const none = "0".repeat(32);
-const { CLOUDFLARE_ACCOUNT_ID = none, LUSTRET_WORKER_ID, LOGIN_WORKERS = "" } = process.env;
+const { CLOUDFLARE_ACCOUNT_ID = none, LUSTRET_WORKER_ID } = process.env;
 // The Worker that hosts managed browsers. Without it no browser gets an answer.
 const lustret = LUSTRET_WORKER_ID || none;
 if (!/^[0-9a-f]{32}$/u.test(lustret)) throw new Error("Invalid LUSTRET_WORKER_ID");
-// "<alias>=<Worker ID>", separated by commas. Without any, nobody can ask for a login.
-try {
-  loginWorkers(LOGIN_WORKERS);
-} catch {
-  throw new Error("Invalid LOGIN_WORKERS");
-}
 
 export default defineConfig({
   worker: {
@@ -42,9 +35,10 @@ export default defineConfig({
       ACCESS_AUDIENCE: bindings.secret(),
       ENROLL_AUDIENCE: bindings.secret(),
       OWNER_SUBJECT: bindings.secret(),
+      // It tells which services the owner uses, so no log may print it.
+      LOGIN_WORKERS: bindings.secret(),
       ACCOUNT_ID: bindings.text(CLOUDFLARE_ACCOUNT_ID),
       LUSTRET_WORKER_ID: bindings.text(lustret),
-      LOGIN_WORKERS: bindings.text(LOGIN_WORKERS),
       ASSETS: bindings.assets(),
     },
   },

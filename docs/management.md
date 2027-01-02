@@ -380,85 +380,62 @@ password or hidden field where possible.
 
 ## Deployment and recovery
 
-The deployed Workers are still the three from before Sync and Vault
-[became one](design.md#responsibilities). The code on main cannot read their
-data, so nothing deploys from it until the
-[one Worker](https://github.com/risu729/recludat/issues/162) that replaces them
-can. The steps below describe the three, and apply until then.
+Every push to main runs [Release](../.github/workflows/release.yml). It runs CI
+and CodeQL first, and then deploys the Worker `recludat` and
+[publishes the packages](npm-release.md). Start the workflow by hand to deploy
+again, for example after a setting changed.
 
-1. Use the existing private Vault and Sync Workers. Block external routes,
-   previews and development subdomains for both. In an existing installation
-   Vault can reference Sync's named `Refresh` entrypoint before upgrading
-   Sync. A new installation needs those named targets in place first.
-2. Provision **different** random 32-byte base64url `PROTECTION_KEY` secrets for
-   Sync and Vault. See the [initial setup record](#initial-private-keys). Never
-   include their values in configuration, build inputs, tests, plans, repository
-   secrets used for deployment or logs. A deploy credential able to change both
-   Workers remains a highly trusted principal. Keep both `bindings.secret()`
-   declarations. They
-   [inherit bindings by name](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/#inherit-bindings)
-   from the newest upload. Before the first upload of any release,
-   [check all three Workers](../scripts/deployment.mjs) for the expected secret
-   names and types, service destinations, production entrypoints, SQLite
-   declarations and disabled development and preview URLs. Require the newest
-   upload to serve all traffic. Check Vault again before releasing Sync. Check
-   both before MCP. After each deployment compare the active version and
-   deployment IDs with the release outputs so far. The API can omit service
-   properties. The build tests check the declared properties separately.
-   Before the build, the job [reads the IDs](../scripts/worker-ids.mjs) that
-   Cloudflare gave the calling Workers. The build puts them and the
-   account ID into the Workers that identify their callers, and the checks
-   after each deployment compare them. Vault and Sync read Cloudflare's public
-   signing keys from `oidc.cloudflare.com`.
-   Metadata cannot establish key strength or exclude concurrent writes.
-3. Verify the two Access applications and deploy MCP only after the management
-   and enrollment entrypoints exist. Bind `MCP_HOST`, `ACCESS_ISSUER`,
-   `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` and `OWNER_SUBJECT` as Worker secrets.
-   The issuer is the HTTPS team origin without a trailing slash. The host has no
-   scheme or path. Keep development and preview URLs off. The owner's
-   infrastructure repository manages the host. A release neither attaches nor
-   detaches it. Give Sync and Vault no host. Changing the host needs separate
-   maintenance: until a release sends the new `MCP_HOST`, the Worker denies
-   every request at the new host, and nothing reports that. Limit the production
-   token to Individual Workers Editor on these three existing Workers and, for
-   the [move](#move-to-one-worker), on `recludat`. Every release overwrites the
-   five settings with the secrets of the GitHub `production` environment that
-   have the same names. The Worker keeps its value for a name that GitHub does
-   not have, except `MCP_HOST`, without which no release starts. An empty Worker
-   has no version to update, so the
-   [first release](../scripts/first-release.mjs) uses `cf deploy` with the
-   settings in a temporary file and needs all five. The check before the first
-   upload accepts an MCP Worker that was never deployed. This step runs after
-   Vault and Sync are verified. Once the MCP Worker is deployed it does nothing.
-   The five secrets are declared in the owner's infrastructure repository. They
-   identify the host, the applications and the owner, and grant no access. After
-   a change there, run the CI workflow on main to send the new values. Keep the
-   values out of the workflow file, the repository and logs. Every check of a
-   deployed MCP Worker requires the assets binding, the service bindings and the
-   five settings at full traffic. The check before a release also accepts a
-   deployed version of any of the three Workers without the bindings that
-   identify callers. The released version must have them. To take them out
-   again, release a change of these checks and of the bindings together. A plain
-   revert stops at the first check. That check also accepts the former
-   entrypoints of the comparison tests, which are Sync's `INGEST` binding and
-   Vault's `SyncIngress` and `Pateat`. The released version must not have them,
-   and a plain revert of their removal stops there too. The variable
-   `KOGANE_WORKER_IDS` of the GitHub `production` environment lists the Workers
-   that may ask for a [login](design.md#logins-for-workers), separated by
-   commas. It comes from the owner's infrastructure repository. Without it
-   nobody can ask. A change takes effect with the next release. Each item also
-   names its Workers and what they get, in the field `kogane`, which takes
-   effect with the next sync. `LUSTRET_WORKER_ID` names the Worker that hosts
-   [managed browsers](design.md#managed-pateat) in the same way as the list. The
-   checks also stop at any custom domain on Vault or Sync and at any other than
-   the protected host on MCP. No Worker has a schedule. `cf` keeps one that a
-   build no longer declares, so the release removes any from the MCP Worker.
-   `cf` does not send the [log settings](logs.md) with a new version either, so
-   the release applies those of the build and reads them back. It cannot turn
-   the logs off, and a revert leaves them on. The checks cannot read routes.
-   Check Access, static asset routing, distinct audiences and the zone's routes
-   separately. Avoid concurrent changes to configuration or versions.
-4. Verify unauthenticated denial, owner access and rejection of each audience on
+The three earlier Workers `recludat-vault`, `recludat-sync` and `recludat-mcp`
+keep their last release until the [move](#move-to-one-worker) ends. The code on
+main cannot read their data, and nothing here updates them.
+
+1. Create the empty Worker, two owner-only Access applications and the host in
+   the owner's infrastructure repository. Limit the production token to
+   Individual Workers Editor on this one Worker. Whoever holds it can take over
+   everything that the Worker may do.
+
+2. Set the secrets of the GitHub `production` environment there as well.
+
+   | Secret | Value |
+   | --- | --- |
+   | `MCP_HOST` | The host, without a scheme or path |
+   | `ACCESS_ISSUER` | The HTTPS team origin, without a trailing slash |
+   | `ACCESS_AUDIENCE`, `ENROLL_AUDIENCE` | The audiences of the two applications |
+   | `OWNER_SUBJECT` | The owner's user ID in Access |
+   | `LOGIN_WORKERS` | The Workers that may ask for a [login](design.md#logins-for-workers) |
+
+   None of them grants access. `LOGIN_WORKERS` is still no variable, because the
+   public logs of GitHub Actions would show it, and it tells which services the
+   owner uses. Keep all values out of the repository, its issues and the logs.
+   Every release sends the values that GitHub has. The Worker keeps its value
+   for a name that is missing there, except `MCP_HOST`, without which no release
+   starts. The variable `LUSTRET_WORKER_ID` names the Worker that hosts
+   [managed browsers](design.md#managed-pateat). Without it no browser gets an
+   answer.
+
+3. The [first release](../scripts/deployment.mjs) publishes the settings and a
+   new random `PROTECTION_KEY` together with the code. Nobody sees the key. All
+   later versions
+   [inherit](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/#inherit-bindings)
+   it, so keep its declaration. A Worker that was ever deployed never gets
+   another key that way, because its stored data would become unreadable. If the
+   key is missing, stop and look at the Worker's metadata before anything else.
+
+4. Around each upload the [checks](../scripts/deploy.mjs) read the metadata of
+   the Worker. Before it, the newest version must have the key and serve all
+   traffic, or nothing may be deployed yet. Development and preview addresses
+   must be off, and no custom domain other than `MCP_HOST` may exist. After it,
+   the active version must be the uploaded one, with exactly the bindings,
+   exports and IDs of the build. `cf` does not send the [log settings](logs.md)
+   with a new version, so the release applies them and reads them back. A revert
+   leaves the logs on. The checks cannot see routes, the strength of a key or a
+   change at the same moment. Avoid changing the Worker during a release.
+
+5. Check Access, the routes and the two distinct audiences separately. Changing
+   the host needs care: until a release sends the new `MCP_HOST`, the Worker
+   denies every request at the new host, and nothing reports that.
+
+6. Verify unauthenticated denial, owner access and rejection of each audience on
    the other path. Check both cookies together, direct asset requests and
    aliases. Register only `/mcp` in the Portal. Confirm the upstream OAuth
    grant, the five read tools and seventeen change tools, downstream tool
@@ -471,31 +448,20 @@ can. The steps below describe the three, and apply until then.
    Portal's inspection of tool inputs and results, any log forwarding and the
    retention policies of each connected client. Any client sharing the grant can
    explicitly request current TOTP codes.
-5. Test failed refresh, interruption, restart and revocation. Do not restore a
+
+7. Test failed refresh, interruption, restart and revocation. Do not restore a
    database, version or credential backup into an active deployment.
    [Point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api)
-   can rewind both halves. Before any restoration, disable ingress and provider
-   sessions, retire both protection keys, clear restored records and require a
-   fresh enrollment. Then delete the saved history on the owner page. Records
-   protected with a retired key make `list_changes` fail. An online restoration
-   with the prior keys has no independent revocation guarantee.
+   can rewind the whole account. Before any restoration, disable ingress and
+   provider sessions, retire the protection key, clear restored records and
+   require a fresh enrollment. Then delete the saved history on the owner page.
+   Records protected with a retired key make `list_changes` fail. An online
+   restoration with the prior key has no independent revocation guarantee.
 
-A release that changes the methods between the Workers interrupts Recludat for
-the seconds between the uploads, or until the release is repeated if a step
-fails. Reads fail, the owner page answers an error, and a change sends nothing
-and reports `unknown`, a refusal as `unavailable` or an error. The first
-versioned read of an existing row upgrades it in place and retires old page
-handles. Restart that search if necessary. An owner page that was open before
-the release has the earlier account mapper. Reload it before connecting an
-account. Managed reads require versioned responses from the outset. A pinned
-record rejects an older peer or an unversioned response. A boolean confirmation
-cannot validate a versioned read. Keep a compatible Sync build when recovering a
-partially upgraded release. The previous Sync code cannot open upgraded records.
-Restore service by deploying the compatible code without rewriting or restoring
-account data.
-
-Review the [verification record](research/README.md) before enabling real
-traffic. Keep enrollment outside AI-controlled clients and previews.
+An owner page that was open before a release can have older code. Reload it
+before connecting an account. Review the
+[verification record](research/README.md) before enabling real traffic. Keep
+enrollment outside AI-controlled clients and previews.
 
 ### Move to one Worker
 
@@ -508,13 +474,12 @@ open these rows, because each one is protected with a key that nobody can read.
 1. Create the empty Worker `recludat` and let the production token edit it. Keep
    it until the move ends, because another one would have another ID.
 2. The last release of the present Workers has the entrypoint `Export`, which is
-   no longer in the code on main. It gives
-   the history to `recludat` only, whose ID the release reads from Cloudflare as
-   `RECLUDAT_WORKER_ID`. The caller proves itself with a token, as on every
-   other entrypoint. It gets the number of rows, each version with the encrypted
-   item, its note and the time, and each change record. It gets no key, login or
-   provider session. What no longer opens is null in its row, and the
-   [logs](logs.md) have the reason.
+   no longer in the code on main. It gives the history only to `recludat`, whose
+   ID that release read from Cloudflare. The caller proves itself with a token,
+   as on every other entrypoint. It gets the number of rows, each version with
+   the encrypted item, its note and the time, and each change record. It gets no
+   key, login or provider session. What no longer opens is null in its row, and
+   the [logs](logs.md) have the reason.
 3. Deploy `recludat` next to them and copy the rows. It protects them with its
    own key and compares the numbers before and after.
 4. Add a field `recludat` with the
@@ -530,31 +495,3 @@ open these rows, because each one is protected with a key that nobody can read.
    with it. It never touches rows that `recludat` wrote itself, and never
    replaces a value with null.
 6. Revoke the account on the old owner page and delete the three Workers.
-
-### Initial private keys
-
-The [initial run](https://github.com/risu729/recludat/actions/runs/50824710053)
-stopped after installing the Vault binding. Metadata showed a new active
-Vault version and an unchanged Sync version with no key. Both Workers
-stayed private. The failed check could not be identified.
-
-The
-[separate recovery](https://github.com/risu729/recludat/actions/runs/50829751733)
-verified this state twice and attempted a single write to Sync. The
-[initializer](https://github.com/risu729/recludat/blob/0fdaa22736c1b2be40c95b93d396c58bb57f7db9/scripts/private-keys.mjs)
-could not verify the acknowledgement, so the job failed. Its readback
-and a separate metadata check confirmed a new Sync version at full traffic,
-an unchanged Vault deployment and one expected secret binding on each
-Worker. No other writer was expected. These checks cannot establish the
-contents or origin of a key. Neither job was rerun. The temporary workflow
-and release hold were removed after review.
-
-The Cloudflare
-[secret endpoint](https://developers.cloudflare.com/api/workers/secrets/methods/update/)
-can replace an existing value. Keep other writers idle throughout a release. If
-a binding is missing or a write has an uncertain outcome, stop deployments,
-inspect both Workers using metadata only and review recovery separately. Never
-rerun a historical initializer or restore an earlier version to fix a missing
-binding. Replacing a protection key would prevent access to records encrypted
-with the previous key. Verify enrollment and reads with synthetic data before
-enabling an account.
