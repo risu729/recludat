@@ -3,9 +3,9 @@ import { authorize } from "../access.mjs";
 import { calledBy, grant } from "../caller.mjs";
 import { createApp } from "../http.mjs";
 import { loginWorkers } from "../login-workers.mjs";
-import { expireKept } from "../retention.mjs";
 import { migrate } from "../schema.mjs";
 import { AccountStore } from "../state.mjs";
+import { Alarm } from "../alarm.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
 import { known, log, outcomeOf, timed } from "../log.mjs";
@@ -20,6 +20,7 @@ import { collect, loginRequest, readLogin, sign, signRequest } from "../vault/lo
 import { manage } from "../vault/management.mjs";
 import { createOwner } from "../vault/owner.mjs";
 import { readReceipts, Receipts } from "../vault/receipts.mjs";
+import { Settling } from "../vault/settling.mjs";
 import { VersionStore } from "../vault/versions.mjs";
 import { check, unavailable } from "../wire.mjs";
 
@@ -42,23 +43,39 @@ export class Vault extends DurableObject {
   #receipts;
   #host;
   #owner;
+  #alarm;
+  #settling;
+  /** What a change needs of this object. */
+  #changing;
   constructor(ctx, env) {
     super(ctx, env);
     const { storage } = ctx;
     migrate(storage);
     this.#store = new AccountStore(storage, env.PROTECTION_KEY);
-    this.#account = new Account(this.#store, { openSnapshot });
+    this.#account = new Account(this.#store, {
+      openSnapshot,
+      onRead: () => void this.#settling.resume(),
+    });
     this.#journal = new Journal(storage, env.PROTECTION_KEY);
     this.#versions = new VersionStore(storage, env.PROTECTION_KEY);
     this.#receipts = new Receipts(storage, env.PROTECTION_KEY);
+    this.#alarm = new Alarm(storage, [
+      () => this.#store.expire(),
+      () => this.#versions.expire(),
+      () => this.#receipts.expire(),
+      () => this.#settling.next(),
+    ]);
+    const alarm = { schedule: () => this.#alarm.run(), follow: () => this.#alarm.follow() };
     const deps = { store: this.#store, account: this.#account, openSnapshot };
+    const kept = { journal: this.#journal, versions: this.#versions, receipts: this.#receipts };
+    this.#changing = { ...deps, ...kept, ...alarm, prepareChange };
+    this.#settling = new Settling(storage, this.#changing);
     this.#host = createHost(deps);
     this.#owner = createOwner({
       ...deps,
+      ...kept,
+      ...alarm,
       storage,
-      journal: this.#journal,
-      versions: this.#versions,
-      receipts: this.#receipts,
       takeOver: () => this.#takeOver(),
       fetch: globalThis.fetch.bind(globalThis),
     });
@@ -73,7 +90,7 @@ export class Vault extends DurableObject {
     const kept = { storage: this.ctx.storage, versions: this.#versions, receipts: this.#receipts };
     this.#taking ??= (async () => {
       try {
-        if (await takeOver({ ...kept, open })) await this.#expireKept();
+        if (await takeOver({ ...kept, open })) await this.#alarm.follow();
       } catch {
         // The next opened page continues.
       } finally {
@@ -118,18 +135,10 @@ export class Vault extends DurableObject {
   /** One change for a tool, or null if nobody can tell how it ended. */
   async change(jwt, request) {
     await this.#signedIn(jwt, "tools");
-    const deps = {
-      store: this.#store,
-      account: this.#account,
-      journal: this.#journal,
-      versions: this.#versions,
-      receipts: this.#receipts,
-      prepareChange,
-      scheduleExpiry: () => this.#expireKept(),
-    };
     try {
       const operation = known(request?.op, changeOperations);
-      return await timed("change", { operation }, () => changeAccount(deps, request), outcomeOf);
+      const run = () => changeAccount(this.#changing, request);
+      return await timed("change", { operation }, run, outcomeOf);
     } catch {
       return null;
     }
@@ -194,12 +203,9 @@ export class Vault extends DurableObject {
 
   async alarm() {
     await timed("alarm", {}, async () => {
-      await this.#store.expire(this.ctx.storage);
-      await this.#expireKept();
+      await this.#settling.run();
+      await this.#alarm.run();
     });
-  }
-  async #expireKept() {
-    for (const kept of [this.#versions, this.#receipts]) await expireKept(kept, this.ctx.storage);
   }
 }
 

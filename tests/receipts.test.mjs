@@ -3,9 +3,11 @@ import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { changes as changeTools } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
-import { expireKept, retention } from "../workers/retention.mjs";
+import { Alarm } from "../workers/alarm.mjs";
+import { retention } from "../workers/retention.mjs";
 import { operations } from "../workers/values.mjs";
 import { readReceipts, Receipts } from "../workers/vault/receipts.mjs";
+import { Settling } from "../workers/vault/settling.mjs";
 import { folder, login, open } from "./changes.mjs";
 import { database } from "./registered.mjs";
 import { compare } from "./setup.mjs";
@@ -209,14 +211,14 @@ test("A result found by a later call does not name a later revision", (t) =>
 test("Nothing is sent without its record and the time to delete it", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { change, id, all, upstream, receipts } = await start(t, "v1", enrollment);
-    const { scheduleExpiry } = all;
+    const { schedule } = all;
     receipts.insert = lose;
     assert.equal((await change("archive", { id })).reason, "unavailable");
     delete receipts.insert;
-    all.scheduleExpiry = lose;
+    all.schedule = lose;
     assert.equal((await change("trash", { id })).status, "unknown");
     assert.deepEqual([upstream.requests.length, receipts.count()], [0, 1]);
-    all.scheduleExpiry = scheduleExpiry;
+    all.schedule = schedule;
   }));
 
 test("A record follows its change from unknown to the settled result", (t) =>
@@ -316,21 +318,131 @@ test("Deleted records stay deleted, and an ended connection shows none", (t) =>
     assert.deepEqual(await listed(crypto.randomUUID()), []);
   }));
 
-test("One alarm serves a pending enrollment and the oldest record", async () => {
-  const run = async (next, scheduled) => {
-    const set = [];
-    const storage = {
-      getAlarm: async () => scheduled,
-      setAlarm: async (time) => set.push(time),
-    };
-    await expireKept({ expire: () => next }, storage);
-    return set;
+test("One alarm is set for whatever is due first", async () => {
+  let scheduled = null;
+  const writes = [];
+  const storage = {
+    getAlarm: async () => scheduled,
+    setAlarm: async (time) => writes.push((scheduled = time)),
+    deleteAlarm: async () => writes.push((scheduled = null)),
   };
-  assert.deepEqual(await run(null, null), []);
-  assert.deepEqual(await run(2000, null), [2000]);
-  assert.deepEqual(await run(2000, 1000), []);
-  assert.deepEqual(await run(2000, 3000), [2000]);
+  const times = [null, 3000, null];
+  const alarm = new Alarm(
+    storage,
+    times.map((_, index) => async () => times[index]),
+  );
+  for (const [index, time, next] of [
+    [0, 2000, 2000],
+    // A later time never replaces an earlier one.
+    [2, 2500, 2000],
+    // What was due first is done, for example an enrollment.
+    [0, null, 2500],
+    [2, null, 3000],
+    [1, null, null],
+  ]) {
+    times[index] = time;
+    await alarm.run();
+    assert.equal(scheduled, next);
+  }
+  assert.deepEqual(writes, [2000, 2500, 3000, null]);
+  // A failed run does not stop the next one, and two at once end with the newer state.
+  times[0] = 1000;
+  const first = alarm.run();
+  times[0] = 500;
+  await Promise.all([first, alarm.run()]);
+  assert.equal(scheduled, 500);
+  storage.getAlarm = lose;
+  await assert.rejects(alarm.run());
+  await alarm.follow();
+  storage.getAlarm = async () => scheduled;
+  times[0] = 400;
+  await alarm.run();
+  assert.equal(scheduled, 400);
+  // A broken task is reported, but holds up none of the others.
+  const broken = new Alarm(storage, [lose, async () => 300]);
+  await assert.rejects(broken.run(), { message: "Connection lost" });
+  assert.equal(scheduled, 300);
 });
+
+const memory = () => {
+  const values = new Map();
+  const put = (name, value) => void values.set(name, value);
+  return { kv: { get: (name) => values.get(name), put, delete: (name) => values.delete(name) } };
+};
+const minute = 60_000;
+
+test("The alarm finds out what became of a change without an answer", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, list, id, all, upstream } = await start(t, "v1", enrollment);
+    const settling = new Settling(memory(), all);
+    assert.equal(await settling.next(), null);
+    upstream.before = lose;
+    assert.equal((await change("archive", { id })).status, "unknown");
+    const sentAt = Date.parse((await list())[0].sentAt);
+    assert.equal(await settling.next(), sentAt + minute);
+    // Nothing happens before its time.
+    await settling.run();
+    assert.equal((await list())[0].status, "unknown");
+    t.mock.method(Date, "now", () => sentAt + minute);
+    const sent = upstream.requests.length;
+    await settling.run();
+    assert.deepEqual([(await list())[0].status, await settling.next()], ["not-applied", null]);
+    // It only reads. A change is never sent again.
+    assert.equal(upstream.requests.length, sent);
+  }));
+
+test("The attempts get rarer until somebody has read the account", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, list, id, all, upstream } = await start(t, "v1", enrollment);
+    const followed = [];
+    const account = { lost: async () => false, change: lose };
+    const follow = async () => followed.push(await settling.next());
+    const settling = new Settling(memory(), { ...all, account, follow });
+    upstream.before = lose;
+    await change("archive", { id });
+    const sentAt = Date.parse((await list())[0].sentAt);
+    let now = sentAt + minute;
+    t.mock.method(Date, "now", () => now);
+    await settling.resume();
+    assert.deepEqual(followed, []);
+    const waits = [];
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await settling.run();
+      waits.push((await settling.next()) - now);
+      now += waits.at(-1);
+    }
+    assert.deepEqual(
+      waits.slice(0, 4),
+      [1, 2, 4, 8].map((factor) => factor * minute),
+    );
+    assert.equal(waits.at(-1), 6 * 60 * minute);
+    assert.equal((await list())[0].status, "unknown");
+    // Then it is due at once.
+    await settling.resume();
+    await settling.resume();
+    assert.deepEqual(followed, [sentAt + minute]);
+  }));
+
+test("Settling never spends the credential that keeps the connection", (t) =>
+  compare("v1", async ({ enrollment }) => {
+    const { change, list, id, all, snapshot, upstream, ...rest } = await start(t, "v1", enrollment);
+    const settling = new Settling(memory(), all);
+    upstream.before = lose;
+    await change("archive", { id });
+    const { value } = await all.store.load();
+    t.mock.method(Date, "now", () => value.session.expiresAt - minute + 1);
+    let reads = 0;
+    rest.sync.upstream.onRead = () => (reads += 1);
+    await settling.run();
+    assert.equal((await list())[0].status, "unknown");
+    const after = (await all.store.load()).value;
+    assert.deepEqual([after.session, reads], [value.session, 0]);
+    // A client's read may refresh the session, and tells that it did.
+    await snapshot();
+    assert.notDeepEqual((await all.store.load()).value.session, value.session);
+    assert.equal(reads, 1);
+    await settling.run();
+  }));
 
 function store(t) {
   const storage = database(t);

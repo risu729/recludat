@@ -106,8 +106,8 @@ export class Receipts {
   }
 }
 
-// Reads no provider data, so an open record stays open here. The next change
-// call settles it.
+// Reads no provider data, so an open record stays open here. The next change call
+// settles it, or the alarm.
 export async function readReceipts({ store, receipts }, input) {
   const request = structuredClone(input);
   exact(request, ["op", "id", "before"]);

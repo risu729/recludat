@@ -92,7 +92,8 @@ test("A start or a revocation is only for the connection that the page showed", 
     store,
     account: { revoke: (id) => store.revoke(id) },
     journal: { clear: () => ran.push("clear") },
-    storage: { setAlarm: async (time) => ran.push(time) },
+    schedule: async () => ran.push(await store.expire()),
+    follow: async () => ran.push("follow"),
   });
   const { revision } = await ask({ op: "state" });
   const start = { op: "start", revision, server: "cloud-eu" };
@@ -119,7 +120,7 @@ test("A start or a revocation is only for the connection that the page showed", 
     await assert.rejects(ask(message));
   assert.equal((await ask({ op: "state" })).revision, pending);
   assert.deepEqual(await ask({ op: "revoke", revision: pending }), { ok: true });
-  assert.deepEqual([store.status().phase, ran], ["empty", ["clear"]]);
+  assert.deepEqual([store.status().phase, ran], ["empty", ["clear", "follow"]]);
 });
 test("Owner assets and state changes require a separate owner audience and same-origin requests", async () => {
   const request = (path, token = jwt, overrides = {}) =>

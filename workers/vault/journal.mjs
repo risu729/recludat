@@ -6,6 +6,9 @@ import { check } from "../wire.mjs";
 
 const keepMs = 24 * 60 * 60 * 1000;
 const maxEntries = 200;
+// A request gives up after 30 seconds. One that still has no effect after this time
+// never reached the provider or was dropped there.
+export const lostMs = 60_000;
 
 export class Journal {
   #storage;
@@ -46,6 +49,11 @@ export class Journal {
       also();
     });
     return kept;
+  }
+  /** When the oldest open entry was sent, or null. */
+  async openSince(id) {
+    const open = (await this.load(id)).filter((entry) => entry.status === "unknown");
+    return open.length > 0 ? Math.min(...open.map((entry) => entry.sentAt)) : null;
   }
   clear() {
     this.#sql.exec("UPDATE journal SET generation='',protected=NULL WHERE slot=1");

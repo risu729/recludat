@@ -632,7 +632,7 @@ personal items only.
 | `refused` | This call sent nothing. The reason comes from a fixed list. |
 | `not-applied` | The change did not happen. The provider rejected it, or everything it could have changed was untouched after 60 seconds. |
 | `conflict` | Another edit came in between, or an accepted change is missing. The change may or may not be there. Read before trying again. |
-| `unknown` | No fresh read could settle it yet. Another change of the same item or folder is refused as `change-pending`. So is creating or renaming any folder while another folder's new name is open. A change call at least 60 seconds later settles it. |
+| `unknown` | No fresh read could settle it yet. Another change of the same item or folder is refused as `change-pending`. So is creating or renaming any folder while another folder's new name is open. After 60 seconds the next change call or the alarm settles it. |
 
 Repeating a call with the same arguments, including the old snapshot, reports
 the recorded result and never sends again while the journal has it. A result
@@ -804,9 +804,16 @@ to offer the read tool `list_changes`, also through the MCP Portal.
 - **Writing.** Vault inserts the record in the same transaction as the journal
   entry, before it sends. A refused call leaves no record. An interruption just
   before the send can leave one for a change that never left. The journal
-  entry ends after a day and prevents a second send. The record only informs. A
-  later change call settles both. A record that is still open when the owner
-  revokes the account stays `unknown`, because its journal entry is gone.
+  entry ends after a day and prevents a second send. The record only informs.
+- **Settling.** A later change call settles an open entry and its record, and so
+  does [the alarm](../workers/vault/settling.mjs) of the object, 60 seconds
+  after the change. The alarm only reads the account and never sends the change
+  again. It does not refresh an expired session either: if the answer to that
+  got lost, the connection would end without anybody having asked for something.
+  After a failure it waits as long again as the change is old, but six hours at
+  most, or until a client has read the account. A record that is still open when
+  the owner revokes the account stays `unknown`, because its journal entry is
+  gone.
 - **Attribution.** `changedBy` is `recludat` only for a `done` change if the
   provider accepted the request, or if the fresh read found new ciphertext that
   Vault had produced. Archiving, moving, deleting a folder and the favorite mark

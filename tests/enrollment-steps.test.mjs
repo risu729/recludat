@@ -45,23 +45,16 @@ test("Expiry clears a pending key and a delayed alarm cannot revoke a newer acco
   const store = empty(t);
   const ticket = newTicket("cloud-us");
   await store.begin(store.status().id, ticket);
-  let scheduled;
-  const alarm = {
-    setAlarm(time) {
-      scheduled = time;
-    },
-  };
-  await store.expire(alarm);
-  assert.equal(scheduled, ticket.expiresAt);
+  assert.equal(await store.expire(), ticket.expiresAt);
   const clock = t.mock.method(Date, "now", () => ticket.expiresAt + 1);
-  await store.expire(alarm);
+  assert.equal(await store.expire(), null);
   assert.equal(store.status().phase, "empty");
   assert.equal(store.revoke(ticket.id), false);
   clock.mock.restore();
   const next = newTicket("cloud-eu");
   await store.begin(store.status().id, next);
   await store.swap(await store.load(), "active", connected);
-  await store.expire(alarm);
+  assert.equal(await store.expire(), null);
   assert.deepEqual(await store.ownerStatus(), { phase: "active", id: next.id });
 });
 

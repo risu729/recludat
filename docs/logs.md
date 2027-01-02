@@ -40,7 +40,9 @@ the operation took, including its wait for others.
 | `kept version not read` | `error` | An earlier version is missing, expired or unreadable |
 | `caller refused` | `audience`, `status`, `error` | Vault did not accept the [proof of the caller](design.md#responsibilities). For the owner's sign-in, `audience` is `tools` or `enrollment`, and `status` the one that the router would answer |
 | `signing keys not read` | `audience`, `error` | The token could not be checked |
-| `alarm` | `ms`, `error` | Expired data was removed |
+| `alarm` | `ms`, `error` | Expired data was removed, and a change without a known result was looked up |
+| `alarm not set` | `error` | The next such run may be missing until the next change |
+| `open changes not read`, `open changes not settled` | `error` | The result of a change stays `unknown` for now, for example because the session has expired. The alarm [tries again](design.md#change-records) |
 | `former history` | `versions`, `changes`, `unreadable`, `ms`, `error` | The [saved history](management.md#move-to-one-worker) of the former Workers was copied. `unreadable` counts the rows without a usable value. The copy is over only if it is 0 |
 
 An `error` is a fixed text of Recludat, such as `stale snapshot`, or the name of

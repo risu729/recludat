@@ -352,10 +352,10 @@ newest first. Pass an item or folder ID as `id`, or omit it for all. Pass
 | `operationId` | Random ID of the change. For a replaced value it is also the version in `list_item_history`. |
 | `sentAt` | Time when Recludat recorded the change, just before sending it |
 | `operation`, `id` | What the change was and to which item or folder. `id` is null if a new item or folder was not found. |
-| `status` | `done`, `not-applied`, `conflict` or `unknown`. A later change call can settle an `unknown` one, unless the account was revoked in between. |
+| `status` | `done`, `not-applied`, `conflict` or `unknown`. An `unknown` one is settled by a later change call or after a minute by itself, unless the account was revoked in between. |
 | `changedBy` | `recludat` for a `done` change if the provider accepted Recludat's request or its ciphertext was found, otherwise `unknown` |
 | `client` | Always `unknown` |
-| `revisionBefore`, `revisionAfter` | The provider's revision date that Recludat saw just before and just after the change. Null if there was none. `revisionAfter` is also null if the change is not `done` or if only a later call could settle it. |
+| `revisionBefore`, `revisionAfter` | The provider's revision date that Recludat saw just before and just after the change. Null if there was none. `revisionAfter` is also null if the change is not `done` or if it was settled only later. |
 
 Never infer an item's editor from its revision date. On Vaultwarden, moving or
 archiving an item or marking it as a favorite does not advance the date. An item
