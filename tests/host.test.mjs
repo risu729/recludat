@@ -422,6 +422,42 @@ test("A failed provider read fails those who share it, and the next one asks aga
     assert.deepEqual(sync.calls, ["failed", "sync", "failed", "sync"]);
   }));
 
+test("A launch that restarts its scan keeps its places until the earlier work ends", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const { host, session, sync } = await launched(t, enrollment, 2);
+    slowReads(t, sync);
+    const ask = (asked) => host.request(asked, { op: "scan", previous: null });
+    // From now on the account is known, so each scan opens the items itself.
+    await ask(session);
+    host.end(session.launchId);
+    const { promise: gate, resolve } = Promise.withResolvers();
+    const { fetch } = sync.upstream;
+    sync.upstream.fetch = async (...args) => {
+      await gate;
+      return await fetch(...args);
+    };
+    const scans = Array.from({ length: 6 }, () => ask(session));
+    const refused = Promise.allSettled([...scans.slice(0, 3), ...scans.slice(4)]);
+    // Their answers leave at once, but their work still waits for the provider.
+    assert.ok((await refused).every(({ status }) => status === "rejected"));
+    await assert.rejects(ask(session), unavailable);
+    // Other launches share what is left of the eight.
+    const launches = Array.from({ length: 5 }, () => ({
+      ...session,
+      launchId: crypto.randomUUID(),
+    }));
+    const others = launches.map(ask);
+    await assert.rejects(others.pop(), unavailable);
+    sync.opened.length = 0;
+    resolve();
+    assert.equal((await scans[3]).kind, "scan");
+    for (const { kind } of await Promise.all(others)) assert.equal(kind, "scan");
+    // What was closed before it opened anything never does.
+    assert.equal(sync.opened.length, 5);
+    await setImmediate();
+    assert.equal((await ask(session)).kind, "scan");
+  }));
+
 test("An open scan keeps neither the enrollment with its user key nor the ciphertext", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
     const { host, session, deps } = await launched(t, enrollment, 2);

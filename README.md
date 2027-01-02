@@ -1,8 +1,8 @@
 # Recludat
 
 Recludat gives a trusted, managed browser access to a connected vault while
-keeping the master password in the owner's enrollment browser. Two private
-Workers separate synchronization from decryption. A third Worker provides an
+keeping the master password in the owner's enrollment browser. A private Worker
+holds the connection and opens items. A second Worker provides an
 owner enrollment page for Bitwarden cloud or the owner's
 [Vaultwarden server](docs/management.md#a-vaultwarden-server) and MCP tools
 behind separate Cloudflare Access applications. The local

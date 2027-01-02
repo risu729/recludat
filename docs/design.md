@@ -41,18 +41,19 @@ later puts the MCP Worker into the same one.
 Vault identifies the calling Worker by a
 [token from Cloudflare](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/).
 The caller has one binding for each permission, and each token is valid for five
-minutes. Every public method of the Durable Object takes the token first and
-[checks](../workers/caller.mjs) the signature, the issuer, the exact audience
-and the ID of the Worker. It accepts only a deployed Worker. The entrypoints
-pass the token on and prove nothing by themselves, because other code could
-reach the object too. Each operation on an account still checks the current
-enrollment. The audiences are `read-v1`, `write-v1`, `enroll-v1`, `browser-v1`
-and `kogane-login-v1`. Without a valid token there is no answer, also while
-Cloudflare's signing keys cannot be read. The owner page is then unavailable
-too, and the owner can end the session at the provider instead. Vault keeps the
-keys for up to an hour to bridge a short failure. Before the token was required,
-a [trial](research/README.md#december-25--tokens-that-identify-a-worker) tested
-it on the deployed Workers.
+minutes. Every public method of the Durable Object takes the token and, before
+it touches the account, [checks](../workers/caller.mjs) the signature, the
+issuer, the exact audience and the ID of the Worker. It accepts only a deployed
+Worker. The entrypoints pass the token on and prove nothing by themselves,
+because other code could reach the object too. Each operation on an account
+still checks the current enrollment. The audiences are `read-v1`, `write-v1`,
+`enroll-v1`, `browser-v1` and `kogane-login-v1`. Without a valid token there is
+no answer, also while Cloudflare's signing keys cannot be read. The owner page
+is then unavailable too, and the owner can end the session at the provider
+instead. Vault keeps the keys for up to an hour to bridge a short failure.
+Before the token was required, a
+[trial](research/README.md#december-25--tokens-that-identify-a-worker) tested it
+on the deployed Workers.
 
 Lustret's browsers run near Japan. The object therefore has the
 [location hint](https://developers.cloudflare.com/durable-objects/reference/data-location/#provide-a-location-hint)
@@ -233,8 +234,8 @@ provider read took 0.7 to 1.9 seconds on December 30
 ([pateat#2593](https://github.com/risu729/pateat/issues/2593)). On 2026-12-31
 the owner accepted that a managed browser notices a change up to 5 seconds late.
 Vault therefore uses a provider read again for all requests of managed browsers,
-for 5 seconds from its start. It keeps the ciphertext in memory for that time
-and nothing decrypted.
+for 5 seconds from its start. It keeps the ciphertext and the user key in memory
+for that time, and no opened item.
 
 Before each reuse Vault confirms that the read is still its current state, and
 once more before anything is released, as after a provider read. So only what

@@ -40,9 +40,7 @@ function pinOf(data) {
 
 // The account as the provider has it now, with the digest that names its content.
 async function fetchAccount(session, options) {
-  const { prepared, session: current } = await step("sync", () =>
-    refreshProvider(session, options),
-  );
+  const { prepared, session: current } = await refreshProvider(session, options);
   const text = JSON.stringify(prepared);
   const digest = await fingerprint(text);
   return { digest, data: parse(text, 16 * 1024 * 1024), session: current };
@@ -78,7 +76,8 @@ export async function firstState({ fetch, openSnapshot }, { session, enrollment,
 
 /**
  * What a reader gets: `id` is the enrollment and `snapshotId` names the content.
- * `data` is the encrypted account, which readers share and never change.
+ * `data` is the encrypted account, which readers share and never change. `listing`
+ * is its opened catalog, only for who asked before a read that found a new content.
  */
 function stateOf({ id, value }, data, listing) {
   const { enrollment, snapshotId, digest } = value;
@@ -133,8 +132,7 @@ export class Account {
   }
   /** Whether only a new enrollment by the owner can help. */
   async lost() {
-    const { phase, value } = await this.#store.load();
-    return phase !== "active" || lost(value);
+    return (await this.#store.ownerStatus()).phase !== "active";
   }
   /** Ends the connection. What still runs then gets no answer. */
   revoke(id) {
@@ -160,7 +158,8 @@ export class Account {
   // Every path lets the reader in before anything else can take the next turn.
   async #enter(maxAge) {
     const oldest = Date.now() - maxAge;
-    if (this.#kept?.started > oldest && this.holds(this.#kept.state)) {
+    // A change or a read that runs now can end the kept state.
+    if (!this.#gate.busy && this.#kept?.started > oldest && this.holds(this.#kept.state)) {
       this.#gate.enter();
       return this.#kept.state;
     }
@@ -213,8 +212,10 @@ export class Account {
     this.#kept = null;
     this.#current = null;
   }
-  // The encrypted account leaves the memory as soon as nobody may reuse it.
-  #keep(state, started) {
+  // The encrypted account leaves the memory as soon as nobody may reuse it. The
+  // opened catalog never stays.
+  #keep({ listing: _listing, ...rest }, started) {
+    const state = Object.freeze(rest);
     clearTimeout(this.#kept?.timer);
     const timer = setTimeout(
       () => {

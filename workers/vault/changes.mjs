@@ -573,10 +573,7 @@ async function look({ store, journal, receipts, versions, read, renew }, clock, 
   const { data, userId, keyGeneration: id } = state;
   const prior = await journal.load(id);
   const entries = await Promise.all(prior.map((entry) => settle(entry, data, now)));
-  // The copy for a change that certainly never happened would mislead a reader.
-  // After a conflict it can be the only old state, so it stays.
   const settled = entries.filter((entry, index) => entry !== prior[index]);
-  for (const entry of settled) if (entry.status === "not-applied") drop(versions, userId, entry);
   if (settled.length > 0) {
     // Without a visible effect the account can be as it was. A retry needs
     // another snapshot, because the old one names this result.
@@ -586,6 +583,10 @@ async function look({ store, journal, receipts, versions, read, renew }, clock, 
     );
     await journal.save(store, id, entries, now, () => {
       for (const row of rows) if (row) receipts.update(row);
+      // The copy for a change that certainly never happened would mislead a
+      // reader. After a conflict it can be the only old state, so it stays.
+      for (const entry of settled)
+        if (entry.status === "not-applied") drop(versions, userId, entry);
     });
   }
   return { state, entries, snapshot: await snapshotOf(state) };

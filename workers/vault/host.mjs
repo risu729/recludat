@@ -7,7 +7,7 @@ import { exchangeManaged, finishScan, nextPage, startScan, usernamesManaged } fr
 
 // Pateat cancels a read after this time as well.
 const scanLimitMs = 15_000;
-// Each launch holds one scan at most. This only bounds Vault's memory.
+// Each launch has one open scan at most. This only bounds Vault's memory.
 const maxScans = 8;
 // Unanswered requests of one launch. A login needs few at once.
 const maxRequests = 4;
@@ -25,39 +25,56 @@ function pinned(session) {
 export function createHost(deps) {
   /** The unfinished scan of each launch. Its pages stay in memory only. */
   const scans = new Map();
+  /** Every scan that is open or still works, also if its launch has closed it. */
+  const held = new Set();
   const requests = new Map();
 
+  // `place` can name work that goes on after the answer. It keeps its place.
   async function counted(launchId, run) {
     const count = requests.get(launchId) ?? 0;
     check(count < maxRequests, "too many requests of one launch");
     requests.set(launchId, count + 1);
-    try {
-      return await run();
-    } finally {
+    const leave = () => {
       const left = requests.get(launchId) - 1;
       if (left) requests.set(launchId, left);
       else requests.delete(launchId);
+    };
+    const place = { work: null };
+    try {
+      return await run(place);
+    } finally {
+      if (place.work) place.work.then(leave, leave);
+      else leave();
     }
   }
 
-  async function scan(launchId, session, previous) {
+  async function scan(launchId, session, previous, place) {
     scans.get(launchId)?.close();
-    check(scans.size < maxScans, "too many scans");
+    check(held.size < maxScans, "too many scans");
     const { promise: ended, reject } = Promise.withResolvers();
     // A scan that was opened has no reader left to take this failure.
     ended.catch(() => {});
-    const entry = { id: crypto.randomUUID(), content: null };
+    const entry = { id: crypto.randomUUID(), content: null, works: true };
     const timer = setTimeout(() => entry.close("scan took too long"), scanLimitMs);
     entry.close = (reason = "scan closed") => {
       clearTimeout(timer);
       if (scans.get(launchId) === entry) scans.delete(launchId);
       entry.content = null;
+      if (!entry.works) held.delete(entry);
       reject(unavailable(reason));
     };
     scans.set(launchId, entry);
+    held.add(entry);
+    const open = () => scans.get(launchId) === entry;
+    const settled = () => {
+      entry.works = false;
+      if (!open()) held.delete(entry);
+    };
+    place.work = startScan(deps, session, previous, open);
+    place.work.then(settled, settled);
     try {
-      const content = await Promise.race([startScan(deps, session, previous), ended]);
-      check(scans.get(launchId) === entry);
+      const content = await Promise.race([place.work, ended]);
+      check(open());
       if (content.pages) {
         entry.content = content;
         return { kind: "scan", scan: entry.id };
@@ -86,7 +103,7 @@ export function createHost(deps) {
   }
 
   const operations = {
-    scan: [["previous"], (id, session, { previous }) => scan(id, session, previous)],
+    scan: [["previous"], (id, session, { previous }, place) => scan(id, session, previous, place)],
     page: [
       ["scan", "raw"],
       (id, _, { scan: name, raw }) => ({
@@ -132,7 +149,7 @@ export function createHost(deps) {
       check(Object.hasOwn(operations, body.op));
       const [keys, run] = operations[body.op];
       exact(body, ["op", ...keys]);
-      return await counted(launchId, () => run(launchId, account, body));
+      return await counted(launchId, (place) => run(launchId, account, body, place));
     },
     /** Closes the scan of a launch that ended. The host accepts no more of its requests. */
     end(launchId) {

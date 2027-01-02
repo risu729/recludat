@@ -200,7 +200,10 @@ run(
     };
     const body = { name: "2.a|b|c" };
     const answers = await account.change(async ({ read: fresh, submit, renew }) => {
-      const old = await submit({ ...first, snapshotId: crypto.randomUUID() }, null);
+      const old = await submit(
+        { ...first, snapshotId: crypto.randomUUID() },
+        { op: "create-folder", body },
+      );
       const state = await fresh();
       const answer = await submit(state, { op: "create-folder", body });
       const again = await submit(state, { op: "create-folder", body });
@@ -215,3 +218,36 @@ run(
     assert.ok(calls.every((call) => call === "sync"));
   },
 );
+
+run("Who reads a state again gets no opened item with it", async ({ raw, account }) => {
+  edit(raw);
+  const given = await account.use((state) => state);
+  assert.ok(given.listing.items.length > 0);
+  const again = await account.use((state) => state, { maxAge: 5000 });
+  assert.ok(again.data === given.data && again.listing === undefined);
+});
+
+run("Who accepts an older state still waits for a change that runs", async (connected) => {
+  const { raw, read, account } = connected;
+  const first = await read();
+  const seen = [];
+  let recent;
+  await account.change(async ({ read: fresh }) => {
+    recent = account.use((state) => seen.push(state.snapshotId), { maxAge: 5000 });
+    edit(raw);
+    await fresh();
+    assert.deepEqual(seen, []);
+  });
+  await recent;
+  assert.ok(seen.length === 1 && seen[0] !== first.snapshotId);
+});
+
+run("A record that no longer opens counts as lost", async (connected) => {
+  const { store, account } = connected;
+  const load = store.load.bind(store);
+  store.load = async () => {
+    await load();
+    throw new Error("private failure");
+  };
+  assert.equal(await account.lost(), true);
+});

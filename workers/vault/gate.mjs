@@ -19,6 +19,10 @@ export class Gate {
     this.#busy = true;
     this.#waiting.shift()();
   }
+  /** Whether something runs alone now. */
+  get busy() {
+    return this.#busy;
+  }
   /** Counts one request of a caller while it waits and runs. */
   async admit(run) {
     check(this.#requests < maxRequests, "too many requests wait");

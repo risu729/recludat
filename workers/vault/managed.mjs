@@ -50,12 +50,14 @@ async function withAccount({ account }, session, previous, run) {
 
 /**
  * Starts a scan: its pages, or none if the catalog of `previous` still holds. Only
- * the pages stay. The account goes out of scope before anyone reads them.
+ * the pages stay. The account goes out of scope before anyone reads them. Nothing
+ * is opened once `wanted` says no.
  */
-export async function startScan(deps, session, previous) {
+export async function startScan(deps, session, previous, wanted = () => true) {
   try {
     return await withAccount(deps, session, previous, async (state, { unchanged, revision }) => {
       const { data, enrollment, userId, keyGeneration, snapshotId } = state;
+      check(wanted(), "scan closed");
       // Pateat gets no catalog from an account with items of an unknown type.
       check(data.unavailableItems.length === 0, "unsupported items");
       let pages = null;
