@@ -39,6 +39,11 @@ function dependencies(crate) {
   for (const pkg of packages) {
     const label = `${pkg.name} v${pkg.version}`;
     if (!labels.has(label)) continue;
+    // The package's own LICENSE and NOTICE.md cover the crates of this repository.
+    if (pkg.source === null) {
+      labels.delete(label);
+      continue;
+    }
     if (selected.has(label)) throw new Error(`Ambiguous Cargo source for ${label}`);
     selected.set(label, pkg);
   }

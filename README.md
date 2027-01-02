@@ -58,15 +58,17 @@ mise run check
 ```
 
 `mise run ci` runs the checks, tests and output validation together.
-`mise run fix` applies formatter and linter fixes. Tool versions and the
-Rust target are in [mise.toml](mise.toml). Bun installs the locked JavaScript
-dependencies. Cargo builds both crates for `wasm32-unknown-unknown` in
-release mode. The pinned wasm-bindgen CLI produces the web glue, and the pinned
-`wasm-opt` from Binaryen makes both modules smaller.
-The [package build](scripts/packages.mjs) checks that the npm and Rust SDKs
-use the same source revision. It generates the ESM, declarations, WASM and
-notices for each package. Production builds and npm releases are independent
-of the Pateat checkout.
+`mise run fix` applies formatter and linter fixes. Tool versions and the Rust
+target are in [mise.toml](mise.toml). Bun installs the locked JavaScript
+dependencies. Cargo builds the client and the provider for
+`wasm32-unknown-unknown` in release mode. The pinned wasm-bindgen CLI produces
+the web glue, and the pinned `wasm-opt` from Binaryen makes both modules
+smaller. The rules for values in [recludat-core](crates/recludat-core) need
+neither the Bitwarden SDK nor WebAssembly, so `mise run test:rust` tests them on
+the host. The [package build](scripts/packages.mjs) checks that the npm and Rust
+SDKs use the same source revision. It generates the ESM, declarations, WASM and
+notices for each package. Production builds and npm releases are independent of
+the Pateat checkout.
 
 Only compatibility tests use [source extraction](scripts/reference.mjs).
 They fetch a fixed Pateat commit or use an existing Git checkout containing

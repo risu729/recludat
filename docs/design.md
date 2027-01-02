@@ -572,8 +572,8 @@ personal items only.
    client ask first. Recludat does not know whether it did.
 2. **Prepare.** [Vault](../workers/vault/changes.mjs) reads the account again
    and checks the item in its latest state. The
-   [WASM module](../crates/bw-client/src/change.rs) generates the password from
-   the characters of Bitwarden's own generator and encrypts. It opens a new
+   [WASM module](../crates/recludat-core/src/secret.rs) generates the password
+   from the characters of Bitwarden's own generator and encrypts. It opens a new
    login or a sealed item again and proves that it is the intended one. The
    password leaves it only as ciphertext. An appended field is encrypted alone
    under the item's key. All other ciphertext of that item stays byte for byte

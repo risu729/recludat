@@ -15,23 +15,20 @@ use bitwarden_vault::{
 use chrono::{DateTime, NaiveDate, Utc};
 use ciborium::Value as Cbor;
 use js_sys::Function;
+use recludat_core::{
+    error::{Denied, Refusal, Stop},
+    history,
+    secret::Policy,
+    text::exact,
+    uri,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use url::Url;
-use wasm_bindgen::JsValue;
 
 use super::{
-    change::{
-        Policy, edit_sealed, generate, generate_secret, item_key, key_id, list, property, refused,
-        sealed_content,
-    },
-    current_code, denied,
-    management::otp_uri,
-    seed, verify,
+    change::{edit_sealed, generate_secret, item_key, key_id, list, property, sealed_content},
+    current_code, seed, verify,
 };
-
-/// The number of entries that the official clients keep.
-const HISTORY: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,27 +106,7 @@ pub(super) struct Assignment {
     generate: Option<Policy>,
 }
 
-/// A refusal has a fixed reason. Every other failure has no detail at all.
-enum Stop {
-    Refused(&'static str),
-    Failed(JsValue),
-}
-
-impl From<JsValue> for Stop {
-    fn from(error: JsValue) -> Self {
-        Self::Failed(error)
-    }
-}
-
 type Outcome<T> = Result<T, Stop>;
-
-fn finish(outcome: Outcome<Value>) -> Result<Value, JsValue> {
-    match outcome {
-        Ok(value) => Ok(value),
-        Err(Stop::Refused(reason)) => Ok(refused(reason)),
-        Err(Stop::Failed(error)) => Err(error),
-    }
-}
 
 /// A stored value. The SDK opens a date as one, but encrypts its text.
 enum Held<'a> {
@@ -168,10 +145,9 @@ impl Held<'_> {
 
 /// Accept only `YYYY-MM-DD`, the form in which clients store a date.
 fn date(text: &str) -> Outcome<NaiveDate> {
-    text.parse()
-        .ok()
-        .filter(|date: &NaiveDate| text.len() == 10 && date.to_string() == text)
-        .ok_or(Stop::Refused("unsupported-value"))
+    exact(text)
+        .filter(|_| text.len() == 10)
+        .ok_or(Stop::from(Refusal::UnsupportedValue))
 }
 
 /// Where a value lives. The path is the same in the encrypted item.
@@ -215,9 +191,9 @@ enum Stored {
 }
 
 impl Stored {
-    fn open(client: &Client, cipher: &Cipher) -> Result<Option<Self>, JsValue> {
+    fn open(client: &Client, cipher: &Cipher) -> Result<Option<Self>, Denied> {
         if cipher.data.is_none() {
-            let record = serde_json::to_value(cipher).map_err(|_| denied())?;
+            let record = serde_json::to_value(cipher).map_err(|_| Denied)?;
             return Ok(Some(Self::Separate(record)));
         }
         let mut context = client.internal.get_key_store().context();
@@ -368,10 +344,10 @@ fn builtin(view: &mut CipherView, slot: Slot) -> Option<Place<'_>> {
 /// hidden value can never move into a visible place.
 fn place<'a>(view: &'a mut CipherView, target: &Target) -> Outcome<Place<'a>> {
     let Some(name) = &target.name else {
-        return builtin(view, target.field).ok_or(Stop::Refused("unsupported-field"));
+        return builtin(view, target.field).ok_or(Stop::from(Refusal::UnsupportedField));
     };
     if target.field != Slot::Custom || name.is_empty() {
-        return Err(Stop::Failed(denied()));
+        return Err(Denied.into());
     }
     let mut named = view
         .fields
@@ -379,15 +355,15 @@ fn place<'a>(view: &'a mut CipherView, target: &Target) -> Outcome<Place<'a>> {
         .flatten()
         .enumerate()
         .filter(|(_, field)| field.name.as_ref() == Some(name));
-    let (index, field) = named.next().ok_or(Stop::Refused("field-not-found"))?;
+    let (index, field) = named.next().ok_or(Refusal::FieldNotFound)?;
     if named.next().is_some() {
-        return Err(Stop::Refused("ambiguous-field"));
+        return Err(Refusal::AmbiguousField.into());
     }
     if !matches!(
         field.r#type,
         FieldType::Text | FieldType::Boolean | FieldType::Hidden
     ) {
-        return Err(Stop::Refused("unsupported-field"));
+        return Err(Refusal::UnsupportedField.into());
     }
     Ok(Place {
         path: vec![Key::Name("fields"), Key::Index(index), Key::Name("value")],
@@ -414,9 +390,9 @@ impl<'a> Edit<'a> {
         ciphers: Vec<Cipher>,
         now: DateTime<Utc>,
     ) -> Outcome<Edit<'a>> {
-        let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| denied())?;
+        let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| Denied)?;
         let view = verify(client, &cipher).await?;
-        let stored = Stored::open(client, &cipher)?.ok_or(Stop::Refused("unsupported-item"))?;
+        let stored = Stored::open(client, &cipher)?.ok_or(Refusal::UnsupportedItem)?;
         Ok(Edit {
             client,
             cipher,
@@ -438,14 +414,14 @@ impl<'a> Edit<'a> {
     ) -> Outcome<()> {
         if target.field == Slot::Name {
             let name = accept(None, true)?.filter(|name| !name.is_empty());
-            self.changed.name = name.ok_or(Stop::Refused("unsupported-value"))?;
+            self.changed.name = name.ok_or(Refusal::UnsupportedValue)?;
             self.written.push(vec![Key::Name("name")]);
             return Ok(());
         }
         let mut place = place(&mut self.changed, target)?;
         let old = place.value.get();
         if old.is_none() && !self.stored.is_empty(&place.path) {
-            return Err(Stop::Refused("unsupported-item"));
+            return Err(Refusal::UnsupportedItem.into());
         }
         let old = old.filter(|value| !value.is_empty());
         let new = accept(place.kind, old.is_some())?;
@@ -460,13 +436,13 @@ impl<'a> Edit<'a> {
         }
         let replaced = match (target.field, place.kind) {
             (Slot::Password, _) => {
-                let login = self.changed.login.as_mut().ok_or_else(denied)?;
+                let login = self.changed.login.as_mut().ok_or(Denied)?;
                 login.password_revision_date = Some(self.now);
                 old
             }
             (_, Some(FieldType::Hidden)) => old.map(|value| {
                 let name = target.name.as_deref().unwrap_or_default();
-                format!("{name}: {value}")
+                history::entry(name, &value)
             }),
             _ => None,
         };
@@ -482,10 +458,10 @@ impl<'a> Edit<'a> {
     /// key, so no caller can set them on their own.
     fn write_key(&mut self, new: SshKeyView, overwrite: bool) -> Outcome<()> {
         let key = self.changed.ssh_key.as_mut();
-        let key = key.ok_or(Stop::Refused("unsupported-field"))?;
+        let key = key.ok_or(Refusal::UnsupportedField)?;
         let parts = [&key.private_key, &key.public_key, &key.fingerprint];
         if !overwrite && parts.iter().any(|part| !part.is_empty()) {
-            return Err(Stop::Refused("not-empty"));
+            return Err(Refusal::NotEmpty.into());
         }
         *key = new;
         for name in ["privateKey", "publicKey", "fingerprint"] {
@@ -499,16 +475,15 @@ impl<'a> Edit<'a> {
     /// other values, unless the item has only a single ciphertext.
     async fn seal(mut self) -> Outcome<Value> {
         self.history.reverse();
-        self.history.truncate(HISTORY);
+        self.history.truncate(history::ENTRIES);
         if self.cipher.data.is_some() {
             return self.seal_content().await;
         }
         let mut context = self.client.internal.get_key_store().context();
         let key = item_key(&mut context, &self.cipher)?;
-        let mut encrypt = |value: &Option<String>| -> Outcome<Value> {
-            encrypted(&mut context, key, value).map_err(Stop::from)
-        };
-        let changed = serde_json::to_value(&self.changed).map_err(|_| denied())?;
+        let mut encrypt =
+            |value: &Option<String>| -> Outcome<Value> { Ok(encrypted(&mut context, key, value)?) };
+        let changed = serde_json::to_value(&self.changed).map_err(|_| Denied)?;
         let mut values = Vec::new();
         for path in &self.written {
             let value = stored(&changed, path).as_str().map(str::to_owned);
@@ -544,7 +519,7 @@ impl<'a> Edit<'a> {
     }
 
     async fn seal_content(mut self) -> Outcome<Value> {
-        let record = serde_json::to_value(&self.changed).map_err(|_| denied())?;
+        let record = serde_json::to_value(&self.changed).map_err(|_| Denied)?;
         let mut values: Vec<(Vec<Key>, Value)> = self
             .written
             .iter()
@@ -563,11 +538,11 @@ impl<'a> Edit<'a> {
                 }))
             })
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| denied())?;
+            .map_err(|_| Denied)?;
         if !self.history.is_empty() {
             let earlier = self.changed.password_history.take().unwrap_or_default();
             self.history.extend(earlier);
-            self.history.truncate(HISTORY);
+            self.history.truncate(history::ENTRIES);
             self.changed.password_history = Some(self.history);
         }
         let edit = |content: &mut Cbor| {
@@ -577,11 +552,11 @@ impl<'a> Edit<'a> {
             if !entries.is_empty() {
                 let history = list(content, "passwordHistory")?;
                 history.splice(0..0, entries);
-                history.truncate(HISTORY);
+                history.truncate(history::ENTRIES);
             }
             Some(())
         };
-        Ok(edit_sealed(self.client, self.cipher, &self.changed, edit).await?)
+        edit_sealed(self.client, self.cipher, &self.changed, edit).await
     }
 }
 
@@ -589,12 +564,12 @@ fn encrypted(
     context: &mut KeyStoreContext<KeySlotIds>,
     key: SymmetricKeySlotId,
     value: &Option<String>,
-) -> Result<Value, JsValue> {
+) -> Result<Value, Denied> {
     let Some(value) = value else {
         return Ok(Value::Null);
     };
-    let sealed = value.encrypt(context, key).map_err(|_| denied())?;
-    serde_json::to_value(sealed).map_err(|_| denied())
+    let sealed = value.encrypt(context, key).map_err(|_| Denied)?;
+    serde_json::to_value(sealed).map_err(|_| Denied)
 }
 
 /// Read a private key as the official clients import one. They store it in the
@@ -611,55 +586,54 @@ pub(super) async fn set_values(
     overwrite: bool,
     now: DateTime<Utc>,
     check: &Function,
-) -> Result<Value, JsValue> {
-    let run = async {
-        let mut edit = Edit::open(client, ciphers, now).await?;
-        for Assignment {
-            field,
-            name,
-            value,
-            generate: policy,
-        } in values
-        {
-            let generated = policy.is_some();
-            let value = match policy {
-                None => value,
-                Some(_) if value.is_some() => return Err(Stop::Failed(denied())),
-                Some(policy) if field == Slot::Password => Some(generate(&policy)?),
-                Some(policy) if field == Slot::Custom => Some(generate_secret(&policy, check)?),
-                Some(_) => return Err(Stop::Failed(denied())),
-            };
-            if field == Slot::PrivateKey && name.is_none() {
-                let key = value.and_then(ssh_key);
-                edit.write_key(key.ok_or(Stop::Refused("unsupported-value"))?, overwrite)?;
-                continue;
+) -> Outcome<Value> {
+    let mut edit = Edit::open(client, ciphers, now).await?;
+    for Assignment {
+        field,
+        name,
+        value,
+        generate: policy,
+    } in values
+    {
+        let generated = policy.is_some();
+        let value = match policy {
+            None => value,
+            Some(_) if value.is_some() => return Err(Denied.into()),
+            Some(policy) if field == Slot::Password => {
+                Some(policy.generate(&mut bitwarden_random::rng())?)
             }
-            edit.write(&Target { field, name }, |kind, exists| {
-                // An item read shows every other custom field.
-                if generated && !matches!(kind, None | Some(FieldType::Hidden)) {
-                    return Err(Stop::Refused("unsupported-field"));
-                }
-                if exists && !overwrite {
-                    return Err(Stop::Refused("not-empty"));
-                }
-                let Some(text) = value.as_deref() else {
-                    return Ok(value);
-                };
-                let valid = match (field, kind) {
-                    (Slot::Totp, _) => current_code(text, now.timestamp_millis() as f64).is_ok(),
-                    (_, Some(FieldType::Boolean)) => matches!(text, "true" | "false"),
-                    // Reading back would hide a code key in visible text.
-                    (_, Some(FieldType::Text)) => !otp_uri(text) && !seed(check, text)?,
-                    _ => true,
-                };
-                valid
-                    .then_some(value)
-                    .ok_or(Stop::Refused("unsupported-value"))
-            })?;
+            Some(policy) if field == Slot::Custom => Some(generate_secret(&policy, check)?),
+            Some(_) => return Err(Denied.into()),
+        };
+        if field == Slot::PrivateKey && name.is_none() {
+            let key = value.and_then(ssh_key);
+            edit.write_key(key.ok_or(Refusal::UnsupportedValue)?, overwrite)?;
+            continue;
         }
-        edit.seal().await
-    };
-    finish(run.await)
+        edit.write(&Target { field, name }, |kind, exists| {
+            // An item read shows every other custom field.
+            if generated && !matches!(kind, None | Some(FieldType::Hidden)) {
+                return Err(Refusal::UnsupportedField.into());
+            }
+            if exists && !overwrite {
+                return Err(Refusal::NotEmpty.into());
+            }
+            let Some(text) = value.as_deref() else {
+                return Ok(value);
+            };
+            let valid = match (field, kind) {
+                (Slot::Totp, _) => current_code(text, now.timestamp_millis() as f64).is_ok(),
+                (_, Some(FieldType::Boolean)) => matches!(text, "true" | "false"),
+                // Reading back would hide a code key in visible text.
+                (_, Some(FieldType::Text)) => !uri::is_otp(text) && !seed(check, text)?,
+                _ => true,
+            };
+            valid
+                .then_some(value)
+                .ok_or(Stop::from(Refusal::UnsupportedValue))
+        })?;
+    }
+    edit.seal().await
 }
 
 /// Put back values from an earlier copy of the same item, each into the place
@@ -670,77 +644,56 @@ pub(super) async fn restore_values(
     old: Value,
     targets: Vec<Target>,
     now: DateTime<Utc>,
-) -> Result<Value, JsValue> {
-    let run = async {
-        let mut edit = Edit::open(client, ciphers, now).await?;
-        let (cipher, mut old) = earlier(client, &edit.cipher, old).await?;
-        let unreadable = Stop::Refused("unreadable-version");
-        let mut stored = Stored::open(client, &cipher)?.ok_or(unreadable)?;
-        for target in &targets {
-            if target.field == Slot::Name {
-                let name = old.name.clone();
-                edit.write(target, |_, _| Ok(Some(name)))?;
-                continue;
-            }
-            if target.field == Slot::PrivateKey && target.name.is_none() {
-                let key = old.ssh_key.clone();
-                edit.write_key(key.ok_or(Stop::Refused("unsupported-field"))?, true)?;
-                continue;
-            }
-            let from = place(&mut old, target)?;
-            let value = from.value.get();
-            if value.is_none() && !stored.is_empty(&from.path) {
-                return Err(Stop::Refused("unreadable-version"));
-            }
-            edit.write(target, |kind, _| {
-                // The owner may have hidden this field since then.
-                if kind != from.kind {
-                    return Err(Stop::Refused("field-type-changed"));
-                }
-                Ok(value)
-            })?;
+) -> Outcome<Value> {
+    let mut edit = Edit::open(client, ciphers, now).await?;
+    let (cipher, mut old) = earlier(client, &edit.cipher, old).await?;
+    let unreadable = Stop::from(Refusal::UnreadableVersion);
+    let mut stored = Stored::open(client, &cipher)?.ok_or(unreadable)?;
+    for target in &targets {
+        if target.field == Slot::Name {
+            let name = old.name.clone();
+            edit.write(target, |_, _| Ok(Some(name)))?;
+            continue;
         }
-        edit.seal().await
-    };
-    finish(run.await)
+        if target.field == Slot::PrivateKey && target.name.is_none() {
+            let key = old.ssh_key.clone();
+            edit.write_key(key.ok_or(Refusal::UnsupportedField)?, true)?;
+            continue;
+        }
+        let from = place(&mut old, target)?;
+        let value = from.value.get();
+        if value.is_none() && !stored.is_empty(&from.path) {
+            return Err(Refusal::UnreadableVersion.into());
+        }
+        edit.write(target, |kind, _| {
+            // The owner may have hidden this field since then.
+            if kind != from.kind {
+                return Err(Refusal::FieldTypeChanged.into());
+            }
+            Ok(value)
+        })?;
+    }
+    edit.seal().await
 }
 
 async fn earlier(client: &Client, cipher: &Cipher, old: Value) -> Outcome<(Cipher, CipherView)> {
     // A changed account key or item format leaves earlier copies unreadable.
     let old: Cipher =
-        serde_json::from_value(old).map_err(|_| Stop::Refused("unreadable-version"))?;
+        serde_json::from_value(old).map_err(|_| Stop::from(Refusal::UnreadableVersion))?;
     if old.id != cipher.id || old.r#type != cipher.r#type || old.organization_id.is_some() {
-        return Err(Stop::Failed(denied()));
+        return Err(Denied.into());
     }
     let view = verify(client, &old)
         .await
-        .map_err(|_| Stop::Refused("unreadable-version"))?;
+        .map_err(|_| Stop::from(Refusal::UnreadableVersion))?;
     Ok((old, view))
-}
-
-/// The form of a URI that a client can read. The MCP Worker applies the same
-/// rules to its results. A URI that a client cannot see cannot be named.
-fn visible_uri(raw: &str) -> Option<String> {
-    let mut url = Url::parse(raw).ok()?;
-    if otp_uri(raw) || otp_uri(url.as_str()) || url.host_str().is_none_or(str::is_empty) {
-        return None;
-    }
-    if url.username().is_empty() && url.password().is_none_or(str::is_empty) {
-        return Some(raw.to_owned());
-    }
-    url.set_username("").ok()?;
-    url.set_password(None).ok()?;
-    Some(url.into())
 }
 
 /// The URIs in their stored order. The SDK leaves out one whose checksum is
 /// missing or wrong when it opens a whole item, so the positions in a view can
 /// differ from the stored ones.
 fn stored_uris(client: &Client, cipher: &Cipher, view: &CipherView) -> Outcome<Vec<LoginUriView>> {
-    let login = view
-        .login
-        .as_ref()
-        .ok_or(Stop::Refused("unsupported-field"))?;
+    let login = view.login.as_ref().ok_or(Refusal::UnsupportedField)?;
     if cipher.data.is_some() {
         return Ok(login.uris.clone().unwrap_or_default());
     }
@@ -751,7 +704,7 @@ fn stored_uris(client: &Client, cipher: &Cipher, view: &CipherView) -> Outcome<V
         .flatten()
         .map(|uri| uri.decrypt(&mut context, key))
         .collect::<Result<_, _>>()
-        .map_err(|_| Stop::Failed(denied()))
+        .map_err(|_| Denied.into())
 }
 
 fn with_checksums(uris: Vec<LoginUriView>) -> Vec<LoginUriView> {
@@ -775,44 +728,39 @@ pub(super) async fn edit_uris(
     add: Vec<String>,
     remove: Vec<String>,
     now: DateTime<Utc>,
-) -> Result<Value, JsValue> {
-    let run = async {
-        let edit = Edit::open(client, ciphers, now).await?;
-        let uris = stored_uris(client, &edit.cipher, &edit.view)?;
-        let mut kept: Vec<usize> = (0..uris.len()).collect();
-        for unwanted in &remove {
-            let before = kept.len();
-            kept.retain(|index| {
-                let raw = uris[*index].uri.as_deref();
-                raw.and_then(visible_uri).as_ref() != Some(unwanted)
-            });
-            if kept.len() == before {
-                return Err(Stop::Refused("uri-not-found"));
-            }
+) -> Outcome<Value> {
+    let edit = Edit::open(client, ciphers, now).await?;
+    let uris = stored_uris(client, &edit.cipher, &edit.view)?;
+    let mut kept: Vec<_> = uris.iter().enumerate().collect();
+    for unwanted in &remove {
+        let before = kept.len();
+        kept.retain(|(_, uri)| {
+            let raw = uri.uri.as_deref();
+            raw.and_then(uri::visible).as_ref() != Some(unwanted)
+        });
+        if kept.len() == before {
+            return Err(Refusal::UriNotFound.into());
         }
-        // One that clients leave out does not count as already there.
-        let shown = edit.view.login.iter().flat_map(|login| &login.uris);
-        let shown: Vec<_> = shown.flatten().filter_map(|uri| uri.uri.as_ref()).collect();
-        let added: Vec<LoginUriView> = add
-            .into_iter()
-            .filter(|uri| {
-                !shown.contains(&uri)
-                    || !kept
-                        .iter()
-                        .any(|index| uris[*index].uri.as_ref() == Some(uri))
-            })
-            .map(|uri| LoginUriView {
-                uri: Some(uri),
-                r#match: None,
-                uri_checksum: None,
-            })
-            .collect();
-        if added.is_empty() && kept.len() == uris.len() {
-            return Ok(json!({ "unchanged": true }));
-        }
-        seal_uris(edit, kept, with_checksums(added)).await
-    };
-    finish(run.await)
+    }
+    // One that clients leave out does not count as already there.
+    let shown = edit.view.login.iter().flat_map(|login| &login.uris);
+    let shown: Vec<_> = shown.flatten().filter_map(|uri| uri.uri.as_ref()).collect();
+    let added: Vec<LoginUriView> = add
+        .into_iter()
+        .filter(|uri| {
+            !shown.contains(&uri) || !kept.iter().any(|(_, old)| old.uri.as_ref() == Some(uri))
+        })
+        .map(|uri| LoginUriView {
+            uri: Some(uri),
+            r#match: None,
+            uri_checksum: None,
+        })
+        .collect();
+    if added.is_empty() && kept.len() == uris.len() {
+        return Ok(json!({ "unchanged": true }));
+    }
+    let kept = kept.into_iter().map(|(index, _)| index).collect();
+    seal_uris(edit, kept, with_checksums(added)).await
 }
 
 /// Put back the complete list of URIs from an earlier copy, together with the
@@ -822,21 +770,18 @@ pub(super) async fn restore_uris(
     ciphers: Vec<Cipher>,
     old: Value,
     now: DateTime<Utc>,
-) -> Result<Value, JsValue> {
-    let run = async {
-        let edit = Edit::open(client, ciphers, now).await?;
-        let (old, view) = earlier(client, &edit.cipher, old).await?;
-        let uris = if old.data.is_none() && edit.cipher.data.is_none() {
-            // A URI with a wrong checksum comes back as it was. Clients go on
-            // leaving it out.
-            stored_uris(client, &old, &view)?
-        } else {
-            let login = view.login.ok_or(Stop::Refused("unsupported-field"))?;
-            with_checksums(login.uris.unwrap_or_default())
-        };
-        seal_uris(edit, Vec::new(), uris).await
+) -> Outcome<Value> {
+    let edit = Edit::open(client, ciphers, now).await?;
+    let (old, view) = earlier(client, &edit.cipher, old).await?;
+    let uris = if old.data.is_none() && edit.cipher.data.is_none() {
+        // A URI with a wrong checksum comes back as it was. Clients go on
+        // leaving it out.
+        stored_uris(client, &old, &view)?
+    } else {
+        let login = view.login.ok_or(Refusal::UnsupportedField)?;
+        with_checksums(login.uris.unwrap_or_default())
     };
-    finish(run.await)
+    seal_uris(edit, Vec::new(), uris).await
 }
 
 /// `kept` holds positions in the stored list, whose ciphertext stays as it is.
@@ -850,8 +795,8 @@ async fn seal_uris(
             .iter()
             .map(|uri| Cbor::serialized(&json!({ "uri": uri.uri, "match": uri.r#match })))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| denied())?;
-        let login = edit.changed.login.as_mut().ok_or_else(denied)?;
+            .map_err(|_| Denied)?;
+        let login = edit.changed.login.as_mut().ok_or(Denied)?;
         let uris = login.uris.take().unwrap_or_default();
         let retained = kept.iter().filter_map(|index| uris.get(*index).cloned());
         login.uris = Some(retained.chain(added).collect());
@@ -861,7 +806,7 @@ async fn seal_uris(
             *uris = retained?.into_iter().chain(entries).collect();
             Some(())
         };
-        return Ok(edit_sealed(edit.client, edit.cipher, &edit.changed, write).await?);
+        return edit_sealed(edit.client, edit.cipher, &edit.changed, write).await;
     }
     let mut context = edit.client.internal.get_key_store().context();
     let key = item_key(&mut context, &edit.cipher)?;
@@ -869,8 +814,8 @@ async fn seal_uris(
     for uri in added {
         let sealed = uri
             .encrypt_composite(&mut context, key)
-            .map_err(|_| denied())?;
-        uris.push(serde_json::to_value(sealed).map_err(|_| denied())?);
+            .map_err(|_| Denied)?;
+        uris.push(serde_json::to_value(sealed).map_err(|_| Denied)?);
     }
     Ok(json!({ "parts": { "uris": uris }, "encryptedByKeyId": key_id(&context) }))
 }

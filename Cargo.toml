@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/bw-client", "crates/credential-client"]
+members = ["crates/bw-client", "crates/credential-client", "crates/recludat-core"]
 
 [workspace.package]
 version = "0.0.0"
@@ -9,16 +9,41 @@ rust-version = "1.99.0"
 publish = false
 
 [workspace.dependencies]
+base64 = "=0.23.1"
+bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe", features = ["internal", "wasm"] }
+bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
+bitwarden-random = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
+bitwarden-ssh = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
+bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
+chrono = { version = "=0.4.46", default-features = false }
+# A sealed item is CBOR that the SDK writes with this crate. Editing it without
+# losing a property needs the crate's own value type, and the SDK brings the
+# crate in anyway, so replacing the direct use would not remove it.
+ciborium = { version = "=0.2.2", default-features = false }
+js-sys = "=0.3.107"
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
+rand = { version = "=0.10.5", default-features = false }
+recludat-core = { path = "crates/recludat-core" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.158"
+sha2 = "=0.11.3"
+thiserror = "=2.0.27"
+url = "=2.5.9"
 wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+zeroize = "=1.9.2"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
 expect_used = "deny"
+indexing_slicing = "deny"
 panic = "deny"
 print_stderr = "deny"
 print_stdout = "deny"
+string_slice = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
 unwrap_used = "deny"
 
 [workspace.lints.rust]

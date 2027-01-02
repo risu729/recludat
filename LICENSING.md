@@ -4,10 +4,10 @@ Copyright (c) 2026 Recludat contributors.
 
 Original independent Recludat code and documentation are available under the
 [MIT License](LICENSE-MIT.txt). This includes the standalone
-`crates/credential-client` library, its [npm client](packages/client), the
-independent MCP server, the standalone page UI and the generic state, transport
-protection and binding code. The MIT grant for earlier versions of Sync remains
-in place.
+`crates/credential-client` library, its [npm client](packages/client), the rules
+for values in `crates/recludat-core`, the independent MCP server, the standalone
+page UI and the generic state, transport protection and binding code. The MIT
+grant for earlier versions of Sync remains in place.
 
 The [npm provider](packages/provider) including the code migrated from
 Pateat, the Bitwarden provider in `crates/bw-client`, the Vault application,
@@ -22,7 +22,7 @@ import those components. Keep the applicable terms for each artifact
 when conveying the static files alongside the server.
 The covered programs link the GPLv3 edition of the
 [Bitwarden SDK](https://github.com/bitwarden/sdk-internal), at the revision in
-[Cargo.toml](crates/bw-client/Cargo.toml), or incorporate
+[Cargo.toml](Cargo.toml), or incorporate
 [Pateat code](https://github.com/risu729/pateat/blob/c1097523dc5d04b36970f1e31b221ae510659972/LICENSING.md).
 A combination containing the independent client and the GPL-covered adapter is
 distributed under GPL-3.0-only.

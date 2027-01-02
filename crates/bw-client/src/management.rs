@@ -10,11 +10,11 @@ use bitwarden_vault::{
     IdentityView, UriMatchType,
 };
 use js_sys::Function;
+use recludat_core::{card::CardNumber, error::Denied, hidden::Hidden, history, uri};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use wasm_bindgen::JsValue;
 
-use super::{CurrentCode, current_code, denied, seed};
+use super::{CurrentCode, current_code, seed};
 
 /// Only the private host builds this input from the admitted envelope.
 /// A collection is mapped to its organization only if it allows disclosure.
@@ -78,86 +78,6 @@ struct Uri<'a> {
     r#match: Option<UriMatchType>,
 }
 
-/// What a client may learn about a value that it cannot read. Never add a
-/// part of the value, a fingerprint or a comparison with another value.
-#[derive(Serialize)]
-struct Hidden {
-    /// Null if there is a value that cannot be described, for example because
-    /// an organization does not let this user see it.
-    length: Option<usize>,
-    characters: Option<Vec<&'static str>>,
-}
-
-impl Hidden {
-    fn unknown() -> Self {
-        Self {
-            length: None,
-            characters: None,
-        }
-    }
-
-    /// A missing or empty value gives nothing.
-    fn new(value: Option<&str>, permitted: bool) -> Option<Self> {
-        let value = value.filter(|text| !text.is_empty())?;
-        if !permitted {
-            return Some(Self::unknown());
-        }
-        let used: HashSet<_> = value
-            .chars()
-            .map(|c| match c {
-                'a'..='z' => "lowercase",
-                'A'..='Z' => "uppercase",
-                '0'..='9' => "digits",
-                ' ' => "space",
-                _ if c.is_ascii_punctuation() => "symbols",
-                _ => "other",
-            })
-            .collect();
-        // Always in the same order. The order in the value is not told.
-        let mut characters = vec![
-            "lowercase",
-            "uppercase",
-            "digits",
-            "symbols",
-            "space",
-            "other",
-        ];
-        characters.retain(|kind| used.contains(kind));
-        Some(Self {
-            length: Some(value.chars().count()),
-            characters: Some(characters),
-        })
-    }
-}
-
-/// The parts of a card number that may leave Vault. Never add the middle
-/// digits or a check result.
-#[derive(Serialize)]
-struct CardNumber {
-    first6: Option<String>,
-    last4: String,
-}
-
-impl CardNumber {
-    /// Six digits identify the network, and four tell cards apart. At least
-    /// four digits stay withheld, so 12 or 13 digits give only the last four.
-    /// Text that is not a whole card number gives nothing.
-    fn new(number: &str) -> Option<Self> {
-        let digits: String = number
-            .trim()
-            .chars()
-            .filter(|c| !matches!(c, ' ' | '-'))
-            .collect();
-        if !(12..=19).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        Some(Self {
-            first6: (digits.len() >= 14).then(|| digits[..6].to_owned()),
-            last4: digits[digits.len() - 4..].to_owned(),
-        })
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Detail<'a> {
@@ -218,9 +138,6 @@ struct Earlier<'a> {
 }
 
 impl<'a> Earlier<'a> {
-    /// The official clients store an old password as it was, and an old hidden
-    /// value as `name: value`. Only the name of a present field tells them
-    /// apart. Any other text counts as a whole.
     fn list(item: &'a CipherView) -> Vec<Self> {
         let names: Vec<_> = item
             .fields
@@ -233,15 +150,7 @@ impl<'a> Earlier<'a> {
             .iter()
             .flatten()
             .map(|entry| {
-                let text = entry.password.as_str();
-                let (field, value) = names
-                    .iter()
-                    .filter_map(|name| {
-                        let value = text.strip_prefix(name)?.strip_prefix(": ")?;
-                        Some((*name, value))
-                    })
-                    .max_by_key(|(name, _)| name.len())
-                    .map_or((None, text), |(name, value)| (Some(name), value));
+                let (field, value) = history::split(&entry.password, &names);
                 Self {
                     last_used_date: entry.last_used_date.to_rfc3339(),
                     field,
@@ -437,7 +346,7 @@ impl Newer {
     /// Take only the named properties out of the SDK's object. The pinned SDK
     /// opens a bank account, license or passport leniently: a value that it
     /// cannot open is missing from the view, although the stored item has one.
-    fn read(&self, item: &CipherView, stored: &Cipher) -> Result<Properties, JsValue> {
+    fn read(&self, item: &CipherView, stored: &Cipher) -> Result<Properties, Denied> {
         let (view, stored) = match self.r#type {
             CipherType::SshKey => (
                 serde_json::to_value(&item.ssh_key),
@@ -455,12 +364,14 @@ impl Newer {
                 serde_json::to_value(&item.passport),
                 serde_json::to_value(&stored.passport),
             ),
-            _ => return Err(denied()),
+            _ => return Err(Denied),
         };
-        let view = view.map_err(|_| denied())?;
-        let stored = stored.map_err(|_| denied())?;
-        let text = |name| view[name].as_str();
-        let lost = |name| view[name].is_null() && !stored[name].is_null();
+        let view = view.map_err(|_| Denied)?;
+        let stored = stored.map_err(|_| Denied)?;
+        // The object is null if the item has no content of its type.
+        let text = |name| view.get(name).and_then(Value::as_str);
+        let absent = |object: &Value, name| object.get(name).is_none_or(Value::is_null);
+        let lost = |name| absent(&view, name) && !absent(&stored, name);
         let shown = self.shown.iter().map(|&name| {
             let value = text(name).filter(|value| !value.is_empty());
             (name.to_owned(), value.into())
@@ -483,19 +394,6 @@ impl Newer {
             unreadable: self.shown.iter().copied().filter(|&n| lost(n)).collect(),
         })
     }
-}
-
-fn has_scheme(value: &str, prefix: &str) -> bool {
-    value
-        .trim_start()
-        .get(..prefix.len())
-        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-}
-
-pub(super) fn otp_uri(value: &str) -> bool {
-    ["otpauth:", "otpauth-migration:", "steam:"]
-        .iter()
-        .any(|prefix| has_scheme(value, prefix))
 }
 
 impl Detail<'_> {
@@ -557,7 +455,7 @@ impl Detail<'_> {
 }
 
 impl Read {
-    pub(super) fn start(&self, client: &Client, count: usize) -> Result<Vec<Value>, JsValue> {
+    pub(super) fn start(&self, client: &Client, count: usize) -> Result<Vec<Value>, Denied> {
         match self {
             Self::Search { .. } if count <= 2000 => Ok(Vec::with_capacity(count)),
             Self::Item { .. } if count == 1 => Ok(Vec::with_capacity(1)),
@@ -567,23 +465,23 @@ impl Read {
                 folders
                     .iter()
                     .map(|folder| {
-                        let view: FolderView = store.decrypt(folder).map_err(|_| denied())?;
-                        let id = view.id.ok_or_else(denied)?.to_string();
+                        let view: FolderView = store.decrypt(folder).map_err(|_| Denied)?;
+                        let id = view.id.ok_or(Denied)?.to_string();
                         // The pinned SDK converts a folder name decryption error
                         // into an empty string. Such a page cannot be trusted.
                         if view.name.is_empty() || !seen.insert(id.clone()) {
-                            return Err(denied());
+                            return Err(Denied);
                         }
                         serde_json::to_value(FolderRow {
                             id,
                             name: view.name,
                             revision_date: view.revision_date.to_rfc3339(),
                         })
-                        .map_err(|_| denied())
+                        .map_err(|_| Denied)
                     })
                     .collect()
             }
-            _ => Err(denied()),
+            _ => Err(Denied),
         }
     }
 
@@ -592,17 +490,17 @@ impl Read {
         item: &CipherView,
         stored: &Cipher,
         check: &Function,
-    ) -> Result<Value, JsValue> {
+    ) -> Result<Value, Denied> {
         let collections = match self {
             Self::Search { collections } | Self::Item { collections, .. } => collections,
-            Self::Folders { .. } => return Err(denied()),
+            Self::Folders { .. } => return Err(Denied),
         };
         let login = match item.r#type {
-            CipherType::Login => Some(item.login.as_ref().ok_or_else(denied)?),
+            CipherType::Login => Some(item.login.as_ref().ok_or(Denied)?),
             _ => None,
         };
         let card = match item.r#type {
-            CipherType::Card => Some(item.card.as_ref().ok_or_else(denied)?),
+            CipherType::Card => Some(item.card.as_ref().ok_or(Denied)?),
             _ => None,
         };
         let newer = NEWER.iter().find(|kind| kind.r#type == item.r#type);
@@ -629,11 +527,11 @@ impl Read {
                             .all(|id| collections.get(id) == Some(org))
                 }
             };
-        let secret = login
-            .and_then(|view| view.totp.as_deref())
-            .filter(|value| may_use_totp && !value.is_empty() && !has_scheme(value, "steam://"));
+        let secret = login.and_then(|view| view.totp.as_deref()).filter(|value| {
+            may_use_totp && !value.is_empty() && !uri::has_scheme(value, "steam://")
+        });
         let summary = Summary {
-            id: item.id.ok_or_else(denied)?.to_string(),
+            id: item.id.ok_or(Denied)?.to_string(),
             name: &item.name,
             r#type: item.r#type,
             folder_id: item.folder_id.map(|id| id.to_string()),
@@ -649,7 +547,7 @@ impl Read {
                 .into_iter()
                 .flatten()
                 .map(|entry| Uri {
-                    uri: entry.uri.as_deref().filter(|uri| !otp_uri(uri)),
+                    uri: entry.uri.as_deref().filter(|uri| !uri::is_otp(uri)),
                     r#match: entry.r#match,
                 })
                 .collect(),
@@ -674,7 +572,7 @@ impl Read {
                 || code.period > 86_400
                 || !code.value.bytes().all(|b| b.is_ascii_digit())
             {
-                return Err(denied());
+                return Err(Denied);
             }
             Some(code)
         } else {
@@ -726,7 +624,7 @@ impl Read {
         let identity = if item.r#type == CipherType::Identity {
             let identity = item.identity.as_ref().map(Identity::from);
             if identity.is_none() && !searching {
-                return Err(denied());
+                return Err(Denied);
             }
             identity
         } else {
@@ -778,7 +676,7 @@ impl Read {
             let content = match (field.r#type, field.linked_id) {
                 (FieldType::Text, None) => {
                     let text = raw.unwrap_or_default();
-                    if otp_uri(text) || seed(check, text)? {
+                    if uri::is_otp(text) || seed(check, text)? {
                         Content::Hidden(conceal(raw))
                     } else {
                         Content::Value(FieldValue::Text(raw))
@@ -797,7 +695,7 @@ impl Read {
                                 Content::Value(FieldValue::Linked(value))
                             }
                             None if searching => Content::Value(FieldValue::Linked(None)),
-                            None => return Err(denied()),
+                            None => return Err(Denied),
                         }
                     }
                     // A link to a missing or foreign value has nothing behind it.
@@ -829,6 +727,6 @@ impl Read {
                 content,
             });
         }
-        serde_json::to_value(detail).map_err(|_| denied())
+        serde_json::to_value(detail).map_err(|_| Denied)
     }
 }
