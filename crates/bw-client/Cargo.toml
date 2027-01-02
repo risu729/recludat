@@ -10,24 +10,23 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-base64 = "=0.23.1"
-bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe", features = ["internal", "wasm"] }
-bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
-bitwarden-random = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
-bitwarden-ssh = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
-bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal.git", rev = "6cd704406e4438cd105411f735e7b3b0eb35f1fe" }
-chrono = { version = "=0.4.46", default-features = false }
-ciborium = { version = "=0.2.2", default-features = false }
-js-sys = "=0.3.107"
-p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
-rand = { version = "=0.10.5", default-features = false }
+base64.workspace = true
+bitwarden-core.workspace = true
+bitwarden-crypto.workspace = true
+bitwarden-random.workspace = true
+bitwarden-ssh.workspace = true
+bitwarden-vault.workspace = true
+chrono.workspace = true
+ciborium.workspace = true
+js-sys.workspace = true
+p256.workspace = true
+recludat-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "=0.11.3"
-url = "=2.5.9"
+sha2.workspace = true
 wasm-bindgen.workspace = true
-wasm-bindgen-futures = "=0.4.80"
-zeroize = "=1.9.2"
+wasm-bindgen-futures.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

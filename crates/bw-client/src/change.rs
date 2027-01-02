@@ -19,27 +19,19 @@ use bitwarden_vault::{
 use chrono::{DateTime, Utc};
 use ciborium::Value as Cbor;
 use js_sys::Function;
-use rand::seq::{IndexedRandom, SliceRandom};
+use recludat_core::{
+    error::{Denied, Refusal, Stop},
+    folder,
+    secret::Policy,
+    uri,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wasm_bindgen::JsValue;
 
 use super::{
-    denied,
-    management::otp_uri,
     overwrite::{self, Assignment, Target},
     seed, verify,
 };
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Policy {
-    length: u8,
-    uppercase: bool,
-    lowercase: bool,
-    digits: bool,
-    symbols: bool,
-}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -141,46 +133,12 @@ pub(super) enum Change {
     },
 }
 
-pub(super) fn refused(reason: &str) -> Value {
-    json!({ "refused": reason })
-}
-
-/// Use the characters of Bitwarden's own generator, with the SDK's random
-/// source. The SDK's generator would add a parser and its terminal output.
-pub(super) fn generate(policy: &Policy) -> Result<String, JsValue> {
-    let classes: Vec<&[u8]> = [
-        (policy.uppercase, &b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"[..]),
-        (policy.lowercase, b"abcdefghijklmnopqrstuvwxyz"),
-        (policy.digits, b"0123456789"),
-        (policy.symbols, b"!@#$%^&*"),
-    ]
-    .into_iter()
-    .filter_map(|(enabled, class)| enabled.then_some(class))
-    .collect();
-    let length = usize::from(policy.length);
-    // The private host asks for at least 8 characters in a login's password.
-    if !(4..=128).contains(&length) || classes.is_empty() {
-        return Err(denied());
-    }
-    let all = classes.concat();
-    let mut rng = bitwarden_random::rng();
-    // One of each class, then any of them, in an order that shows neither.
-    let mut password: Vec<u8> = classes
-        .into_iter()
-        .chain(std::iter::repeat(&all[..]))
-        .take(length)
-        .filter_map(|class| class.choose(&mut rng).copied())
-        .collect();
-    password.shuffle(&mut rng);
-    String::from_utf8(password).map_err(|_| denied())
-}
-
 /// A value for a hidden custom field. One that happens to look like an
 /// authenticator key would later be taken for one and never be released to a
 /// Worker.
-pub(super) fn generate_secret(policy: &Policy, check: &Function) -> Result<String, JsValue> {
+pub(super) fn generate_secret(policy: &Policy, check: &Function) -> Result<String, Denied> {
     loop {
-        let value = generate(policy)?;
+        let value = policy.generate(&mut bitwarden_random::rng())?;
         if !seed(check, &value)? {
             return Ok(value);
         }
@@ -226,13 +184,13 @@ pub(super) fn list<'a>(content: &'a mut Cbor, name: &str) -> Option<&'a mut Vec<
 
 /// Encrypt with the format that the SDK selects for this account and prove
 /// that the result opens to the same item before anything can be sent.
-async fn seal(client: &Client, view: CipherView) -> Result<(Cipher, Option<String>), JsValue> {
+async fn seal(client: &Client, view: CipherView) -> Result<(Cipher, Option<String>), Denied> {
     let sealed = client
         .vault()
         .ciphers()
         .encrypt(view)
         .await
-        .map_err(|_| denied())?;
+        .map_err(|_| Denied)?;
     Ok((sealed.cipher, sealed.encrypted_by_key_id))
 }
 
@@ -302,10 +260,10 @@ fn new_item(
     }
 }
 
-async fn create(client: &Client, view: CipherView) -> Result<Value, JsValue> {
+async fn create(client: &Client, view: CipherView) -> Result<Value, Denied> {
     let (cipher, key_id) = seal(client, view.clone()).await?;
     if comparable(&verify(client, &cipher).await?) != comparable(&view) {
-        return Err(denied());
+        return Err(Denied);
     }
     // Only ciphertext and the public shape of a new item.
     let mut request = json!({
@@ -341,15 +299,15 @@ fn name_folder(
     name: String,
     own: Option<FolderId>,
     folders: &[Folder],
-) -> Result<Value, JsValue> {
+) -> Result<Value, Stop> {
     let store = client.internal.get_key_store();
     let mut unchanged = false;
     let mut used = false;
     for folder in folders {
-        let view: FolderView = store.decrypt(folder).map_err(|_| denied())?;
+        let view: FolderView = store.decrypt(folder).map_err(|_| Denied)?;
         // An unreadable name could hide a duplicate.
         if view.name.is_empty() {
-            return Err(denied());
+            return Err(Denied.into());
         }
         if view.name == name {
             if own.is_some() && view.id == own {
@@ -363,35 +321,34 @@ fn name_folder(
         return Ok(json!({ "unchanged": true }));
     }
     if used {
-        return Ok(refused("name-in-use"));
+        return Err(Refusal::NameInUse.into());
     }
     let name = name
         .encrypt(&mut store.context(), SymmetricKeySlotId::User)
-        .map_err(|_| denied())?;
+        .map_err(|_| Denied)?;
     Ok(json!({ "request": { "name": name } }))
 }
 
-/// Find out if Bitwarden's apps show another folder below this one. They nest
-/// `Work/Mail` below `Work` by name alone and ignore slashes at both ends.
-fn delete_folder(client: &Client, id: FolderId, folders: &[Folder]) -> Result<Value, JsValue> {
+/// Find out if Bitwarden's apps show another folder below this one.
+fn delete_folder(client: &Client, id: FolderId, folders: &[Folder]) -> Result<Value, Stop> {
     let store = client.internal.get_key_store();
     let mut parent = None;
     let mut names = Vec::new();
     for folder in folders {
-        let view: FolderView = store.decrypt(folder).map_err(|_| denied())?;
+        let view: FolderView = store.decrypt(folder).map_err(|_| Denied)?;
         // An unreadable name could hide a nested folder.
         if view.name.is_empty() {
-            return Err(denied());
+            return Err(Denied.into());
         }
         if view.id == Some(id) {
-            parent = Some(view.name.trim_matches('/').to_owned() + "/");
+            parent = Some(view.name);
         } else {
-            names.push(view.name.trim_matches('/').to_owned());
+            names.push(view.name);
         }
     }
-    let parent = parent.ok_or_else(denied)?;
-    if names.iter().any(|name| name.starts_with(&parent)) {
-        return Ok(refused("folder-not-empty"));
+    let parent = parent.ok_or(Denied)?;
+    if names.iter().any(|name| folder::is_below(name, &parent)) {
+        return Err(Refusal::FolderNotEmpty.into());
     }
     Ok(json!({}))
 }
@@ -402,7 +359,7 @@ impl Change {
         client: &Client,
         ciphers: Vec<Cipher>,
         check: &Function,
-    ) -> Result<Value, JsValue> {
+    ) -> Result<Value, Stop> {
         match self {
             Self::CreateLogin {
                 name,
@@ -415,7 +372,7 @@ impl Change {
             } if ciphers.is_empty() => {
                 let login = LoginView {
                     username,
-                    password: Some(generate(&password)?),
+                    password: Some(password.generate(&mut bitwarden_random::rng())?),
                     password_revision_date: None,
                     uris: Some(
                         uris.into_iter()
@@ -436,7 +393,7 @@ impl Change {
                     login: Some(login),
                     ..new_item(name, notes, folder_id, now)
                 };
-                create(client, view).await
+                Ok(create(client, view).await?)
             }
             Self::CreateNote {
                 name,
@@ -452,7 +409,7 @@ impl Change {
                     secure_note,
                     ..new_item(name, Some(notes), folder_id, now)
                 };
-                create(client, view).await
+                Ok(create(client, view).await?)
             }
             Self::CreateItem {
                 name,
@@ -478,7 +435,7 @@ impl Change {
                             None => generate_sshkey(KeyAlgorithm::Ed25519).ok().map(Into::into),
                         };
                         if key.is_none() {
-                            return Ok(refused("unsupported-value"));
+                            return Err(Refusal::UnsupportedValue.into());
                         }
                         view.r#type = CipherType::SshKey;
                         view.ssh_key = key;
@@ -496,7 +453,7 @@ impl Change {
                         view.passport = Some(passport);
                     }
                 }
-                create(client, view).await
+                Ok(create(client, view).await?)
             }
             Self::CreateFolder { name, folders } if ciphers.is_empty() => {
                 name_folder(client, name, None, &folders)
@@ -513,11 +470,11 @@ impl Change {
                 value,
                 generate: policy,
             } => {
-                let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| denied())?;
+                let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| Denied)?;
                 let value = match (value, policy, r#type) {
                     (Some(value), None, _) => value,
                     (None, Some(policy), NewField::Hidden) => generate_secret(&policy, check)?,
-                    _ => return Err(denied()),
+                    _ => return Err(Denied.into()),
                 };
                 let field = FieldView {
                     name: Some(name),
@@ -545,7 +502,7 @@ impl Change {
             Self::RestoreUris { old, now } => {
                 overwrite::restore_uris(client, ciphers, old, now).await
             }
-            _ => Err(denied()),
+            _ => Err(Denied.into()),
         }
     }
 }
@@ -554,12 +511,12 @@ impl Change {
 pub(super) fn item_key(
     context: &mut KeyStoreContext<KeySlotIds>,
     cipher: &Cipher,
-) -> Result<SymmetricKeySlotId, JsValue> {
+) -> Result<SymmetricKeySlotId, Denied> {
     let user = SymmetricKeySlotId::User;
     match &cipher.key {
         Some(wrapped) => context
             .unwrap_symmetric_key(user, wrapped)
-            .map_err(|_| denied()),
+            .map_err(|_| Denied),
         None => Ok(user),
     }
 }
@@ -576,9 +533,9 @@ pub(super) fn key_id(context: &KeyStoreContext<KeySlotIds>) -> Option<String> {
 pub(super) fn sealed_content(
     context: &mut KeyStoreContext<KeySlotIds>,
     cipher: &Cipher,
-) -> Result<Option<(u8, Cbor)>, JsValue> {
+) -> Result<Option<(u8, Cbor)>, Denied> {
     let key = item_key(context, cipher)?;
-    let data = cipher.data.as_deref().ok_or_else(denied)?;
+    let data = cipher.data.as_deref().ok_or(Denied)?;
     let Ok(container) = serde_json::from_str::<Container>(data) else {
         return Ok(None);
     };
@@ -598,8 +555,8 @@ pub(super) async fn edit_sealed(
     cipher: Cipher,
     changed: &CipherView,
     edit: impl FnOnce(&mut Cbor) -> Option<()>,
-) -> Result<Value, JsValue> {
-    let unsupported = || Ok(refused("unsupported-item"));
+) -> Result<Value, Stop> {
+    let unsupported = || Err(Refusal::UnsupportedItem.into());
     let (sealed, output) = {
         let mut context = client.internal.get_key_store().context();
         let key = item_key(&mut context, &cipher)?;
@@ -612,13 +569,13 @@ pub(super) async fn edit_sealed(
         let content = Sealed::from(Content(content));
         let (envelope, wrapped_cek) =
             DataEnvelope::seal_with_wrapping_key(content, &key, &mut context)
-                .map_err(|_| denied())?;
+                .map_err(|_| Denied)?;
         let data = serde_json::to_string(&Container {
             format_version,
             wrapped_cek,
             envelope,
         })
-        .map_err(|_| denied())?;
+        .map_err(|_| Denied)?;
         let output = json!({ "sealed": data, "encryptedByKeyId": key_id(&context) });
         let sealed = Cipher {
             data: Some(data),
@@ -637,12 +594,12 @@ async fn add_field(
     cipher: Cipher,
     field: FieldView,
     check: &Function,
-) -> Result<Value, JsValue> {
+) -> Result<Value, Stop> {
     let value = field.value.as_deref().unwrap_or_default();
     // Reading back would hide such a value. It belongs in the login's own
     // authenticator key and never in visible text.
-    if matches!(field.r#type, FieldType::Text) && (otp_uri(value) || seed(check, value)?) {
-        return Ok(refused("unsupported-value"));
+    if matches!(field.r#type, FieldType::Text) && (uri::is_otp(value) || seed(check, value)?) {
+        return Err(Refusal::UnsupportedValue.into());
     }
     let view = verify(client, &cipher).await?;
     // Hidden and linked fields count too. Two fields with one name are
@@ -653,7 +610,7 @@ async fn add_field(
         .flatten()
         .any(|existing| existing.name == field.name)
     {
-        return Ok(refused("name-in-use"));
+        return Err(Refusal::NameInUse.into());
     }
     if cipher.data.is_none() {
         // Encrypt the new field alone, under the key that the item uses.
@@ -662,13 +619,13 @@ async fn add_field(
         let key = item_key(&mut context, &cipher)?;
         let sealed = field
             .encrypt_composite(&mut context, key)
-            .map_err(|_| denied())?;
+            .map_err(|_| Denied)?;
         return Ok(json!({ "field": sealed, "encryptedByKeyId": key_id(&context) }));
     }
     let entry = Cbor::serialized(&json!({
         "name": field.name, "value": field.value, "type": field.r#type, "linkedId": null,
     }))
-    .map_err(|_| denied())?;
+    .map_err(|_| Denied)?;
     let mut changed = view;
     changed.fields.get_or_insert_default().push(field);
     edit_sealed(client, cipher, &changed, |content| {

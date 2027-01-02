@@ -711,11 +711,10 @@ dependencies = [
  "ciborium",
  "js-sys",
  "p256",
- "rand",
+ "recludat-core",
  "serde",
  "serde_json",
  "sha2",
- "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "zeroize",
@@ -2621,6 +2620,17 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "recludat-core"
+version = "0.0.0"
+dependencies = [
+ "rand",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "url",
 ]
 
 [[package]]
