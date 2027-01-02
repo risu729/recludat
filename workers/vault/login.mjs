@@ -111,20 +111,25 @@ function namesOf(entry) {
 
 // What a mark says to one Worker. `names` is what it releases to it. `wrong`
 // tells of a mistake that concerns this Worker, and `unclear` of one that may
-// concern any. A mistake in the entry of another Worker is not its business.
+// concern any. A mistake in the entry of another Worker is not its business,
+// unless this one's ID is in there, as after a forgotten comma. Text without an
+// ID belongs to the entry before it, because its comma may be part of a release.
 function read(value, worker) {
   let names;
   let unclear = false;
+  let owner;
   for (const entry of value.split(",")) {
     const [id, ...rest] = entry.split("+").map((part) => part.trim());
+    const known = workerId.test(id);
+    if (known) owner = id;
+    const released = known ? namesOf(rest) : undefined;
+    if (!released && (owner === worker || entry.toLowerCase().includes(worker)))
+      return { wrong: true };
     if (id === worker) {
       if (names) return { wrong: true };
-      names = namesOf(rest);
-      if (!names) return { wrong: true };
-    } else if (!workerId.test(id)) {
-      if (entry.toLowerCase().includes(worker)) return { wrong: true };
-      unclear = true;
+      names = released;
     }
+    unclear ||= !known;
   }
   return { names, unclear };
 }

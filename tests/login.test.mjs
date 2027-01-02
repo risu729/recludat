@@ -133,6 +133,12 @@ test("A mistake that names the asking Worker stops its answer", async () => {
     [released(worker + "+card=a+card=b")],
     [released(worker + "+card+card=b")],
     [released(worker + "+totp", withPassword(worker))],
+    // A comma that belongs to a release, or one that is missing.
+    [released(worker + "+username", "password")],
+    [released(worker + "+password+card=a", "b", withPassword(other))],
+    [released(withPassword(worker), "")],
+    [released(withPassword(other) + " " + withPassword(worker))],
+    [released(withPassword(other) + "\n" + withPassword(worker))],
     [released(withPassword(worker)), released(withPassword(worker))],
     [released(withPassword(other)), released(withPassword(worker))],
     [hidden("kogane", withPassword(worker))],
@@ -143,9 +149,12 @@ test("A mistake that names the asking Worker stops its answer", async () => {
   }
   // An ID in the wrong letter case still names its Worker.
   const id = "a".repeat(32);
-  const wrong = item({ fields: [released(withPassword(id.toUpperCase()))] });
+  const right = item({ fields: [released(withPassword(id))] });
   const asked = loginRequest({ url });
-  assert.deepEqual(await collect(provider([wrong]), asked, id), unsupported);
+  for (const field of [released, (value) => hidden("kogane", value)]) {
+    const wrong = item({ fields: [field(withPassword(id.toUpperCase()))] });
+    assert.deepEqual(await collect(provider([right, wrong]), asked, id), unsupported);
+  }
 });
 
 test("A mistake that may be for any Worker counts only if nothing else answers", async () => {
@@ -167,14 +176,20 @@ test("A mistake that may be for any Worker counts only if nothing else answers",
     assert.deepEqual(await ask([wrong]), unsupported);
     assert.deepEqual(await ask([item(), wrong, signer]), unsupported);
     assert.deepEqual(await ask([own(), wrong]), ok(login()));
+    // It hides no other reason.
+    const missing = { status: "missing", field: "pin" };
+    assert.deepEqual(await ask([own({ also: "+pin" }), wrong]), missing);
     await possible(mark);
   }
   // The rest of the same field still counts.
   for (const ids of [
     ["main", withPassword(worker)],
-    [withPassword(worker), ""],
-  ])
-    assert.deepEqual(await ask([item({ fields: [released(...ids)] })]), ok(login()));
+    [other + "+card=a", "b", withPassword(worker)],
+  ]) {
+    const fields = [released(...ids)];
+    assert.deepEqual(await ask([item({ fields })]), ok(login()));
+    assert.deepEqual(await ask([item({ fields, uris: [regex] })]), unsupported);
+  }
 });
 
 test("A mistake in the entry of another Worker changes nothing", async () => {
@@ -352,6 +367,10 @@ test("Vault signs with the one released passkey that fits, and with no other", a
   ])
     assert.deepEqual(await signed(items), none);
   assert.deepEqual(await signed([held(mine)]), { status: "missing", field: "passkey" });
+  // A mistake counts as for a login.
+  assert.deepEqual(await signed([held(mine, one), held(worker, two)]), unsupported);
+  assert.deepEqual(await signed([held("main+passkey", one)]), unsupported);
+  assert.equal((await signed([held(mine, one), held("main+passkey", two)])).status, "ok");
   for (const items of [
     [held(mine, one, two)],
     [held(mine, one), held(mine, two)],
