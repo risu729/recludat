@@ -21,7 +21,7 @@ use ciborium::Value as Cbor;
 use js_sys::Function;
 use recludat_core::{
     error::{Denied, Refusal, Stop},
-    folder,
+    folder, release,
     secret::Policy,
     uri,
 };
@@ -599,6 +599,12 @@ async fn add_field(
     // Reading back would hide such a value. It belongs in the login's own
     // authenticator key and never in visible text.
     if matches!(field.r#type, FieldType::Text) && (uri::is_otp(value) || seed(check, value)?) {
+        return Err(Refusal::UnsupportedValue.into());
+    }
+    // Only a text field can release the item to Workers.
+    if field.name.as_deref() == Some(release::MARK)
+        && !(matches!(field.r#type, FieldType::Text) && release::parse(value).is_some())
+    {
         return Err(Refusal::UnsupportedValue.into());
     }
     let view = verify(client, &cipher).await?;

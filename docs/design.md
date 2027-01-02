@@ -530,7 +530,7 @@ personal items only.
 | Change | Provider request | Refused when |
 | --- | --- | --- |
 | Create a login with a generated password | `POST /ciphers` | The folder does not exist |
-| Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible value is one that reads would hide, such as an authenticator seed, or the update would lose data |
+| Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible value is one that reads would hide, such as an authenticator seed, the field is a `kogane` field that [could not release anything](#logins-for-kogane), or the update would lose data |
 | Create a secure note | `POST /ciphers` | The folder does not exist |
 | Create a card, an identity, an SSH key, a bank account, a driver's license or a passport | `POST /ciphers` | The folder does not exist, a date, PIN or account type has a form that Bitwarden's apps cannot show or edit, the SDK cannot read the SSH key, or the server has not turned the type on |
 | Create a folder | `POST /folders` | The exact name exists |
@@ -654,6 +654,12 @@ these tools.
   a value back only into the field that it came from, and refuses if that
   field has become hidden or visible since. An authenticator seed in a
   visible text field is refused.
+- A text for the field `kogane` that does not have
+  [the form there](#logins-for-kogane) is refused, also when it is restored. So
+  is a new field of this name that is hidden or a checkbox. Otherwise a mistake
+  would show only when a Worker signs in. The Worker need not be listed yet, and
+  clearing the field takes the release back. A hidden field of this name that
+  exists already releases nothing and takes any text.
 - **No comparison.** Writing a secret always encrypts and sends it, even if it
   is the same as before. The result and the listing never say whether it was
   equal. Otherwise a client could test guesses. The

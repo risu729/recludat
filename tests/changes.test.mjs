@@ -735,7 +735,24 @@ for (const name of ["uri-totp", "uri-passkey"])
         const seed = { ...field, name: "Code", value };
         assert.equal((await change("add-field", seed)).reason, "unsupported-value");
       }
+      // A mistake in a release to a Worker would show only once it signs in.
+      const worker = "0123456789abcdef0123456789abcdef";
+      const mark = { ...field, name: "kogane", value: worker + "+username" };
+      for (const wrong of [
+        { value: worker },
+        { value: "" },
+        { type: "hidden" },
+        { type: "boolean", value: "true" },
+      ]) {
+        const result = await change("add-field", { ...mark, ...wrong });
+        assert.deepEqual([result.status, result.reason], ["refused", "unsupported-value"]);
+      }
       assert.equal(upstream.requests.length, 2);
+      assert.equal((await change("add-field", mark)).status, "done");
+      assert.equal((await detail(id)).fields.at(-1).value, mark.value);
+      // Other names are ordinary fields.
+      const other = { ...field, name: "Kogane", value: worker };
+      assert.equal((await change("add-field", other)).status, "done");
     }));
 
 test("An update that would drop an unknown property is refused", (t) =>
