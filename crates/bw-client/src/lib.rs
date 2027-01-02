@@ -5,9 +5,12 @@
 
 use bitwarden_core::key_management::crypto::{InitOrgCryptoRequest, InitUserCryptoRequest};
 use bitwarden_vault::Cipher;
-use recludat_core::error::{Denied, Stop};
+use recludat_core::{
+    error::{Denied, Stop},
+    item,
+};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
 mod crypto;
@@ -43,6 +46,36 @@ pub async fn prepare_change(input: &str) -> Result<String, JsValue> {
         Err(Stop::Failed(error)) => return Err(failed(error)),
     };
     Ok(result.to_string())
+}
+
+fn parsed(record: &str) -> Result<Value, JsValue> {
+    serde_json::from_str(record).map_err(|_| failed(Denied))
+}
+
+/// The digest of a record as `recludat_core::item` defines it. This and the
+/// following functions see only ciphertext and need no key.
+#[wasm_bindgen]
+pub fn digest(record: &str) -> Result<String, JsValue> {
+    Ok(item::digest(&parsed(record)?))
+}
+
+/// The digest of an item's content without the properties in `ignored`.
+#[wasm_bindgen(js_name = contentDigest)]
+pub fn content_digest(record: &str, ignored: Vec<String>) -> Result<String, JsValue> {
+    Ok(item::content_digest(&parsed(record)?, &ignored))
+}
+
+/// The digest of a list of folders in any order.
+#[wasm_bindgen(js_name = foldersDigest)]
+pub fn folders_digest(folders: &str) -> Result<String, JsValue> {
+    let folders = serde_json::from_str(folders).map_err(|_| failed(Denied))?;
+    Ok(item::folders_digest(folders))
+}
+
+/// Whether the admitted copy of an item carries all of the provider's answer.
+#[wasm_bindgen(js_name = isComplete)]
+pub fn is_complete(raw: &str, admitted: &str) -> Result<bool, JsValue> {
+    Ok(item::is_complete(&parsed(raw)?, &parsed(admitted)?))
 }
 
 #[wasm_bindgen(js_name = openSnapshot)]

@@ -1,6 +1,8 @@
 //! Encrypt one typed change. The caller receives ciphertext for a fixed
 //! provider request. A generated value never leaves this module in clear.
 
+use std::collections::HashSet;
+
 use bitwarden_core::Client;
 use bitwarden_ssh::generator::{KeyAlgorithm, generate_sshkey};
 use bitwarden_vault::{
@@ -11,10 +13,11 @@ use bitwarden_vault::{
 use chrono::{DateTime, Utc};
 use recludat_core::{
     error::{Denied, Refusal, Stop},
+    item::{Record, digest, stored_digest, update},
     secret::Policy,
 };
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, de::IntoDeserializer as _};
+use serde_json::{Value, json};
 
 mod create;
 mod edit;
@@ -25,7 +28,7 @@ mod values;
 
 use self::{
     create::{create, new_item},
-    edit::Target,
+    edit::{Slot, Target},
     field::{add_field, generate_secret},
     folder::{delete_folder, name_folder},
     values::Assignment,
@@ -132,8 +135,137 @@ pub(crate) enum Change {
     },
 }
 
+/// The item to change, as the SDK reads it and as the provider stores it.
+pub(super) struct Item {
+    cipher: Cipher,
+    record: Record,
+}
+
+/// What a change writes.
+pub(super) enum Written {
+    /// The account already is as wanted.
+    Unchanged,
+    /// Nothing but the change itself is needed.
+    Checked,
+    /// The encrypted name of a folder.
+    Named(Value),
+    /// The request for a new item.
+    Created(Record),
+    /// The properties of an item that change, and the ID of the user key. Whoever
+    /// makes one has checked its length.
+    Replaced(Record, Option<String>),
+}
+
+/// What a later read recognizes a new item by.
+fn mark(item: &Record) -> String {
+    digest(&json!([
+        item.get("key"),
+        item.get("name"),
+        item.get("data")
+    ]))
+}
+
+/// Whether `next` has ciphertext that the item did not have before. Nobody else
+/// can have written it.
+fn is_unique(item: &Record, next: &Record) -> bool {
+    fn texts<'a>(value: &'a Value, found: &mut HashSet<&'a str>) {
+        match value {
+            Value::String(text) => {
+                found.insert(text);
+            }
+            Value::Array(list) => list.iter().for_each(|entry| texts(entry, found)),
+            Value::Object(record) => record.values().for_each(|entry| texts(entry, found)),
+            _ => {}
+        }
+    }
+    let mut old = HashSet::new();
+    item.values().for_each(|value| texts(value, &mut old));
+    let mut new = HashSet::new();
+    next.values().for_each(|value| texts(value, &mut new));
+    // A sealed item is encrypted anew as a whole.
+    next.contains_key("data")
+        || new.difference(&old).any(|text| {
+            text.split_once('.').is_some_and(|(version, _)| {
+                !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+}
+
+impl Written {
+    /// A sealed item has its whole content in one property.
+    fn sealed((data, key_id): (String, Option<String>)) -> Result<Self, Refusal> {
+        Self::replaced(Record::from_iter([("data".into(), data.into())]), key_id)
+    }
+
+    /// The limits cover each changed property as a whole.
+    fn replaced(next: Record, key_id: Option<String>) -> Result<Self, Refusal> {
+        fits(&next)?;
+        Ok(Self::Replaced(next, key_id))
+    }
+
+    /// The complete request, and by which digests a later read recognizes it.
+    fn finish(self, item: Option<&Record>) -> Result<Value, Stop> {
+        match self {
+            Self::Unchanged => Ok(json!({ "unchanged": true })),
+            Self::Checked => Ok(json!({})),
+            Self::Named(name) => {
+                let mark = digest(&name);
+                let request = Record::from_iter([("name".into(), name)]);
+                fits(&request)?;
+                Ok(json!({ "request": request, "mark": mark }))
+            }
+            Self::Created(request) => {
+                fits(&request)?;
+                Ok(json!({ "mark": mark(&request), "request": request }))
+            }
+            Self::Replaced(next, key_id) => {
+                let item = item.ok_or(Denied)?;
+                let mut request = update(item, &next).ok_or(Denied)?;
+                request.insert("encryptedByKeyId".into(), key_id.into());
+                let unique = is_unique(item, &next);
+                let mut after = item.clone();
+                after.extend(next);
+                Ok(json!({
+                    "request": request, "after": stored_digest(&after), "unique": unique,
+                }))
+            }
+        }
+    }
+}
+
+/// The hosted provider's limits for encrypted text. It would reject a longer
+/// value after the request was sent.
+fn limit(name: &str) -> usize {
+    match name {
+        "notes" | "uri" => 10_000,
+        "password" | "value" => 5000,
+        "privateKey" => 12_000,
+        "publicKey" => 6000,
+        _ => {
+            let name: serde::de::value::StrDeserializer<'_, serde::de::value::Error> =
+                name.into_deserializer();
+            // Every other value that can be replaced.
+            Slot::deserialize(name).map_or(500_000, |_| 1000)
+        }
+    }
+}
+
+fn fits(record: &Record) -> Result<(), Refusal> {
+    fn is_short(name: &str, value: &Value) -> bool {
+        match value {
+            Value::String(text) => text.len() <= limit(name),
+            // No entry of a list is a text itself.
+            Value::Array(list) => list.iter().all(|entry| is_short("", entry)),
+            Value::Object(record) => record.iter().all(|(name, value)| is_short(name, value)),
+            _ => true,
+        }
+    }
+    let short = record.iter().all(|(name, value)| is_short(name, value));
+    short.then_some(()).ok_or(Refusal::TooLong)
+}
+
 impl Change {
-    async fn prepare(self, client: &Client, ciphers: Vec<Cipher>) -> Result<Value, Stop> {
+    async fn write(self, client: &Client, item: Option<Item>) -> Result<Written, Stop> {
         match self {
             Self::CreateLogin {
                 name,
@@ -143,7 +275,7 @@ impl Change {
                 folder_id,
                 password,
                 now,
-            } if ciphers.is_empty() => {
+            } if item.is_none() => {
                 let login = LoginView {
                     username,
                     password: Some(password.generate(&mut bitwarden_random::rng())?),
@@ -174,7 +306,7 @@ impl Change {
                 notes,
                 folder_id,
                 now,
-            } if ciphers.is_empty() => {
+            } if item.is_none() => {
                 let secure_note = Some(SecureNoteView {
                     r#type: SecureNoteType::Generic,
                 });
@@ -191,7 +323,7 @@ impl Change {
                 folder_id,
                 content,
                 now,
-            } if ciphers.is_empty() => {
+            } if item.is_none() => {
                 let mut view = new_item(name, notes, folder_id, now);
                 match content {
                     Properties::Card(card) => {
@@ -229,13 +361,13 @@ impl Change {
                 }
                 Ok(create(client, view).await?)
             }
-            Self::CreateFolder { name, folders } if ciphers.is_empty() => {
+            Self::CreateFolder { name, folders } if item.is_none() => {
                 name_folder(client, name, None, &folders)
             }
-            Self::RenameFolder { id, name, folders } if ciphers.is_empty() => {
+            Self::RenameFolder { id, name, folders } if item.is_none() => {
                 name_folder(client, name, Some(id), &folders)
             }
-            Self::DeleteFolder { id, folders } if ciphers.is_empty() => {
+            Self::DeleteFolder { id, folders } if item.is_none() => {
                 delete_folder(client, id, &folders)
             }
             Self::AddField {
@@ -244,7 +376,6 @@ impl Change {
                 value,
                 generate: policy,
             } => {
-                let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| Denied)?;
                 let value = match (value, policy, r#type) {
                     (Some(value), None, _) => value,
                     (None, Some(policy), NewField::Hidden) => generate_secret(&policy)?,
@@ -260,23 +391,30 @@ impl Change {
                     },
                     linked_id: None,
                 };
-                add_field(client, cipher, field).await
+                add_field(client, item, field).await
             }
             Self::SetValues {
                 values,
                 overwrite,
                 now,
-            } => values::set_values(client, ciphers, values, overwrite, now).await,
+            } => values::set_values(client, item, values, overwrite, now).await,
             Self::EditUris { add, remove, now } => {
-                uris::edit_uris(client, ciphers, add, remove, now).await
+                uris::edit_uris(client, item, add, remove, now).await
             }
             Self::RestoreValues { targets, old, now } => {
-                values::restore_values(client, ciphers, old, targets, now).await
+                values::restore_values(client, item, old, targets, now).await
             }
-            Self::RestoreUris { old, now } => uris::restore_uris(client, ciphers, old, now).await,
+            Self::RestoreUris { old, now } => uris::restore_uris(client, item, old, now).await,
             _ => Err(Denied.into()),
         }
     }
+}
+
+/// The same input with the exact text of the encrypted item. The SDK's type
+/// would write it in its own form.
+#[derive(Deserialize)]
+struct Records {
+    ciphers: Vec<Record>,
 }
 
 pub(crate) async fn prepare(input: &str) -> Result<Value, Stop> {
@@ -299,5 +437,9 @@ pub(crate) async fn prepare(input: &str) -> Result<Value, Stop> {
         account.minimum_security_version,
     )
     .await?;
-    change.prepare(&client, account.ciphers).await
+    let records: Records = serde_json::from_str(input).map_err(|_| Denied)?;
+    let record = records.ciphers.into_iter().next();
+    let item = account.ciphers.into_iter().zip(record.clone()).next();
+    let item = item.map(|(cipher, record)| Item { cipher, record });
+    change.write(&client, item).await?.finish(record.as_ref())
 }

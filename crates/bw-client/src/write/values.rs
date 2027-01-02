@@ -2,7 +2,7 @@
 
 use bitwarden_core::Client;
 use bitwarden_ssh::import::import_key;
-use bitwarden_vault::{Cipher, FieldType, SshKeyView};
+use bitwarden_vault::{FieldType, SshKeyView};
 use chrono::{DateTime, Utc};
 use recludat_core::{
     error::{Denied, Refusal, Stop},
@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
+    Item, Written,
     edit::{Edit, Outcome, Slot, Stored, Target, earlier, place},
     field::generate_secret,
 };
@@ -48,12 +49,12 @@ fn releases(text: &str) -> bool {
 /// Replace values with ones from the caller, or with generated ones.
 pub(super) async fn set_values(
     client: &Client,
-    ciphers: Vec<Cipher>,
+    item: Option<Item>,
     values: Vec<Assignment>,
     overwrite: bool,
     now: DateTime<Utc>,
-) -> Outcome<Value> {
-    let mut edit = Edit::open(client, ciphers, now).await?;
+) -> Outcome<Written> {
+    let mut edit = Edit::open(client, item, now).await?;
     for Assignment {
         field,
         name,
@@ -111,12 +112,12 @@ pub(super) async fn set_values(
 /// that it came from. No value leaves this module in clear.
 pub(super) async fn restore_values(
     client: &Client,
-    ciphers: Vec<Cipher>,
+    item: Option<Item>,
     old: Value,
     targets: Vec<Target>,
     now: DateTime<Utc>,
-) -> Outcome<Value> {
-    let mut edit = Edit::open(client, ciphers, now).await?;
+) -> Outcome<Written> {
+    let mut edit = Edit::open(client, item, now).await?;
     let (cipher, mut old) = earlier(client, &edit.cipher, old).await?;
     let unreadable = Stop::from(Refusal::UnreadableVersion);
     let mut stored = Stored::open(client, &cipher)?.ok_or(unreadable)?;

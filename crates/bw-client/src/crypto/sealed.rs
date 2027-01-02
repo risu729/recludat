@@ -12,7 +12,6 @@ use bitwarden_vault::{Cipher, CipherView};
 use ciborium::Value as Cbor;
 use recludat_core::error::{Denied, Refusal, Stop};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use super::verify;
 
@@ -120,13 +119,14 @@ pub(crate) fn sealed_content(
 
 /// A sealed item has one ciphertext for its whole content. Edit that content
 /// as it is, with all properties that a newer client may have stored there.
-/// Other clients must then read exactly the item in `changed`.
+/// Other clients must then read exactly the item in `changed`. Returns the new
+/// ciphertext and the ID of the user key.
 pub(crate) async fn edit_sealed(
     client: &Client,
     cipher: Cipher,
     changed: &CipherView,
     edit: impl FnOnce(&mut Cbor) -> Option<()>,
-) -> Result<Value, Stop> {
+) -> Result<(String, Option<String>), Stop> {
     let unsupported = || Err(Refusal::UnsupportedItem.into());
     let (sealed, output) = {
         let mut context = client.internal.get_key_store().context();
@@ -147,7 +147,7 @@ pub(crate) async fn edit_sealed(
             envelope,
         })
         .map_err(|_| Denied)?;
-        let output = json!({ "sealed": data, "encryptedByKeyId": key_id(&context) });
+        let output = (data.clone(), key_id(&context));
         let sealed = Cipher {
             data: Some(data),
             ..cipher

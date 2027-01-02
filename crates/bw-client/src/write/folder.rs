@@ -7,7 +7,8 @@ use recludat_core::{
     error::{Denied, Refusal, Stop},
     folder,
 };
-use serde_json::{Value, json};
+
+use super::Written;
 
 /// Encrypt a name that no other folder has. `own` is the folder to rename.
 pub(super) fn name_folder(
@@ -15,7 +16,7 @@ pub(super) fn name_folder(
     name: String,
     own: Option<FolderId>,
     folders: &[Folder],
-) -> Result<Value, Stop> {
+) -> Result<Written, Stop> {
     let store = client.internal.get_key_store();
     let mut unchanged = false;
     let mut used = false;
@@ -34,7 +35,7 @@ pub(super) fn name_folder(
         }
     }
     if unchanged {
-        return Ok(json!({ "unchanged": true }));
+        return Ok(Written::Unchanged);
     }
     if used {
         return Err(Refusal::NameInUse.into());
@@ -42,7 +43,8 @@ pub(super) fn name_folder(
     let name = name
         .encrypt(&mut store.context(), SymmetricKeySlotId::User)
         .map_err(|_| Denied)?;
-    Ok(json!({ "request": { "name": name } }))
+    let name = serde_json::to_value(name).map_err(|_| Denied)?;
+    Ok(Written::Named(name))
 }
 
 /// Find out if Bitwarden's apps show another folder below this one.
@@ -50,7 +52,7 @@ pub(super) fn delete_folder(
     client: &Client,
     id: FolderId,
     folders: &[Folder],
-) -> Result<Value, Stop> {
+) -> Result<Written, Stop> {
     let store = client.internal.get_key_store();
     let mut parent = None;
     let mut names = Vec::new();
@@ -70,5 +72,5 @@ pub(super) fn delete_folder(
     if names.iter().any(|name| folder::is_below(name, &parent)) {
         return Err(Refusal::FolderNotEmpty.into());
     }
-    Ok(json!({}))
+    Ok(Written::Checked)
 }

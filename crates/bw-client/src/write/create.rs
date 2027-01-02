@@ -5,9 +5,10 @@ use bitwarden_vault::{
     Cipher, CipherRepromptType, CipherType, CipherView, FolderId, VaultClientExt,
 };
 use chrono::{DateTime, Utc};
-use recludat_core::error::Denied;
+use recludat_core::{error::Denied, item::finish};
 use serde_json::{Value, json};
 
+use super::Written;
 use crate::crypto::{comparable, verify};
 
 /// A personal item without any content of its type.
@@ -53,13 +54,13 @@ pub(super) fn new_item(
     }
 }
 
-pub(super) async fn create(client: &Client, view: CipherView) -> Result<Value, Denied> {
+pub(super) async fn create(client: &Client, view: CipherView) -> Result<Written, Denied> {
     let (cipher, key_id) = seal(client, view.clone()).await?;
     if comparable(&verify(client, &cipher).await?) != comparable(&view) {
         return Err(Denied);
     }
     // Only ciphertext and the public shape of a new item.
-    let mut request = json!({
+    let Value::Object(mut request) = json!({
         "type": cipher.r#type,
         "folderId": cipher.folder_id,
         "favorite": false,
@@ -69,7 +70,9 @@ pub(super) async fn create(client: &Client, view: CipherView) -> Result<Value, D
         "notes": cipher.notes,
         "data": cipher.data,
         "encryptedByKeyId": key_id,
-    });
+    }) else {
+        return Err(Denied);
+    };
     let (kind, content) = match cipher.r#type {
         CipherType::Login => ("login", json!(cipher.login)),
         CipherType::SecureNote => ("secureNote", json!(cipher.secure_note)),
@@ -80,10 +83,8 @@ pub(super) async fn create(client: &Client, view: CipherView) -> Result<Value, D
         CipherType::DriversLicense => ("driversLicense", json!(cipher.drivers_license)),
         CipherType::Passport => ("passport", json!(cipher.passport)),
     };
-    if let Some(entries) = request.as_object_mut() {
-        entries.insert(kind.into(), content);
-    }
-    Ok(json!({ "request": request }))
+    request.insert(kind.into(), content);
+    Ok(Written::Created(finish(request)))
 }
 
 /// Encrypt with the format that the SDK selects for this account and prove
