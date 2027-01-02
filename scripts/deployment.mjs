@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as v from "valibot";
 import { loginWorkers } from "../workers/login-workers.mjs";
+import { cloudflareId, uuid } from "../workers/schemas.mjs";
 
 const directory = fileURLToPath(new URL("../workers/recludat", import.meta.url));
 
@@ -24,10 +25,9 @@ export const settings = [
 const secrets = ["PROTECTION_KEY", ...settings];
 const texts = ["ACCOUNT_ID", "LUSTRET_WORKER_ID"];
 
-const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u));
 const host = v.pipe(v.string(), v.regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]+$/u));
 const access = v.object({
-  account: v.pipe(v.string(), v.regex(/^[0-9a-f]{32}$/u)),
+  account: cloudflareId,
   token: v.pipe(v.string(), v.nonEmpty()),
 });
 

@@ -1,6 +1,8 @@
 // What managed Pateat asks for, behind the browser host (host.mjs). The host
 // supplies the user and enrollment from its own authority on every operation.
+import * as v from "valibot";
 import { openCatalog, openProvider, readField } from "../provider.mjs";
+import { digest } from "../schemas.mjs";
 import { connectionId, generation } from "../ticket.mjs";
 import { check, concealed, exact, fingerprint, identifier, sameStamp, stampOf } from "../wire.mjs";
 import { reuseMs } from "./account.mjs";
@@ -35,7 +37,7 @@ async function withAccount({ account }, session, previous, run) {
     exact(held, ["keyGeneration", "snapshotId", "content"]);
     check(held.keyGeneration === pinned.keyGeneration);
     generation(held.snapshotId);
-    check(typeof held.content === "string" && /^[a-f0-9]{64}$/u.test(held.content));
+    check(v.is(digest, held.content));
   }
   // Nothing is asked from the provider for a launch of another enrollment.
   await account.expect(pinned);

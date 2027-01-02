@@ -1,13 +1,14 @@
 import { RpcTarget } from "cloudflare:workers";
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
+import * as v from "valibot";
 import { log } from "./log.mjs";
+import { cloudflareId } from "./schemas.mjs";
 import { unavailable } from "./wire.mjs";
 
 // Cloudflare signs a token that names the Worker it was issued to. Only that
 // Worker's binding can ask for one, so the token identifies the calling Worker.
 // A caller holds one binding for each audience, which names the receiving
 // Worker and a permission. Never log, store or return a token.
-const hex = /^[0-9a-f]{32}$/u;
 class Unavailable extends Error {}
 let cached;
 function signingKeys(issuer) {
@@ -39,7 +40,8 @@ export async function calledBy(token, { account, workers, audience }) {
     log("caller refused", { audience, error });
   };
   try {
-    if (![account, ...workers].every((id) => hex.test(id))) return refuse(unavailable("no ID"));
+    if (![account, ...workers].every((id) => v.is(cloudflareId, id)))
+      return refuse(unavailable("no ID"));
     if (typeof token !== "string" || token.length > 8192) return refuse(unavailable("no token"));
     const issuer = "https://oidc.cloudflare.com/accounts/" + account;
     const { payload } = await jwtVerify(token, signingKeys(issuer), {

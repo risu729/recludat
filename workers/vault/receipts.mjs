@@ -1,13 +1,15 @@
 // What Recludat sent to the provider, for one year. The journal prevents a
 // second send and forgets after a day. These records only inform. They hold
 // identifiers, provider revisions and the result, and no name or value.
+import * as v from "valibot";
 import { protect, unprotect } from "../protection.mjs";
 import { retention } from "../retention.mjs";
+import { changesRead } from "../requests.mjs";
+import { uuid } from "../schemas.mjs";
 import { generation } from "../ticket.mjs";
 import { check, exact } from "../wire.mjs";
 
 const pageSize = 50;
-const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 const names = ["operation", "target", "status", "own", "before", "after"];
 
 export class Receipts {
@@ -31,7 +33,7 @@ export class Receipts {
   // in the same turn as the journal, after its check of the enrollment.
   async seal({ id, user, sent, value }) {
     generation(id);
-    check(uuid.test(user) && Number.isSafeInteger(sent));
+    check(v.is(uuid, user) && Number.isSafeInteger(sent));
     exact(value, names);
     const row = { id, user, sent, target: value.target };
     return { ...row, body: await protect(this.#key, this.#purpose(row), value) };
@@ -109,11 +111,7 @@ export class Receipts {
 // Reads no provider data, so an open record stays open here. The next change call
 // settles it, or the alarm.
 export async function readReceipts({ store, receipts }, input) {
-  const request = structuredClone(input);
-  exact(request, ["op", "id", "before"]);
-  const { op, id, before } = request;
-  check(op === "changes" && (id === null || (typeof id === "string" && uuid.test(id))));
-  if (before !== null) generation(before);
+  const { id, before } = v.parse(changesRead, input);
   const { id: current, phase, value } = await store.load();
   check(phase === "active" && value.enrollment);
   const page = await receipts.list(value.enrollment.metadata.userId, id, before);

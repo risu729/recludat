@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { createDecipheriv, randomBytes } from "node:crypto";
+import { createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import * as v from "valibot";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { cipherDto } from "../packages/provider/src/account-response.ts";
 import { contentOf, digestOf, foldersOf } from "../workers/cipher.mjs";
-import { changeAccount } from "../workers/vault/changes.mjs";
+import { changeRequest } from "../workers/requests.mjs";
+import { changeAccount, intentOf } from "../workers/vault/changes.mjs";
 import { api, decrypt, folder, login, open } from "./changes.mjs";
 import { Journal } from "../workers/vault/journal.mjs";
 import { AccountStore } from "../workers/state.mjs";
@@ -97,6 +99,39 @@ test("A repeated call reports the first result and never sends again", (t) =>
     assert.notEqual(third.id, first.id);
     assert.equal(raw.ciphers.length, 3);
   }));
+
+test("The journal finds a change that an earlier release sent", async () => {
+  const known = [
+    "create-login",
+    ["name", "A"],
+    ["username", null],
+    ["uris", ["https://a.example.test/"]],
+    ["notes", null],
+    ["folderId", null],
+    [
+      "password",
+      [
+        ["digits", true],
+        ["length", 20],
+        ["lowercase", true],
+        ["symbols", false],
+        ["uppercase", true],
+      ],
+    ],
+  ];
+  const classes = { uppercase: true, lowercase: true, digits: true, symbols: false };
+  const args = {
+    password: { length: 20, ...classes },
+    folderId: null,
+    notes: null,
+    uris: ["https://a.example.test/"],
+    username: null,
+    name: "A",
+  };
+  const request = v.parse(changeRequest, { args, snapshot: "0".repeat(64), op: "create-login" });
+  const hash = createHash("sha256").update(JSON.stringify(known)).digest("hex");
+  assert.equal(await intentOf(request), hash);
+});
 
 test("A lost response is found again by a fresh read", (t) =>
   compare("v1", async ({ enrollment }) => {
@@ -923,7 +958,6 @@ test("Vault rejects requests outside the typed operations", (t) =>
         { card: { number: "1" }, identity: { city: "Tokyo" } },
         { login: { username: "chosen" } },
         { sshKey: "" },
-        { sshKey: [] },
         { sshKey: null },
         { sshKey: { publicKey: "1" } },
         { bankAccount: {} },

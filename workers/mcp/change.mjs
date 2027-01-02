@@ -1,101 +1,56 @@
 import * as v from "valibot";
 import { log } from "../log.mjs";
-import { accountTypes, contents, slotNames } from "../values.mjs";
+import {
+  assigned,
+  contentEntries,
+  fieldText,
+  itemName,
+  longText,
+  oneKind,
+  passwordPolicy,
+  savedUris,
+  secretPolicy,
+  siteUris,
+  targets,
+  username,
+} from "../requests.mjs";
+import { digest, ownId, uuid } from "../schemas.mjs";
+import { accountTypes } from "../values.mjs";
 import { check, unavailable } from "../wire.mjs";
 import { visibleField } from "../visible.mjs";
 
-const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
 // What an agent reads about one argument.
 const about = (schema, text) => v.pipe(schema, v.description(text));
-const digest = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const snapshot = about(
   digest,
   "The snapshot from the latest read or change. To repeat a call after unknown or a failure, keep its old snapshot. Otherwise, if the last change returned none or this call is refused as stale-snapshot, read again and check whether the change is there already.",
 );
 const item = about(uuid, "The item's ID from search_items.");
 const folder = about(uuid, "The folder's ID from list_folders.");
-const visibleNotes = about(text(5000), "get_item shows notes, so put no secret here.");
+const visibleNotes = about(longText, "get_item shows notes, so put no secret here.");
 const inFolder = v.optional(about(uuid, "The folder to put it in, from list_folders."));
-function text(max) {
-  return v.pipe(v.string(), v.minLength(1), v.maxLength(max));
-}
-const enabled = v.optional(v.boolean());
 const one = v.strictObject({ id: item, snapshot });
 const reversible = { destructiveHint: false, idempotentHint: true };
 
-const policyOf = (min) =>
-  v.pipe(
-    v.strictObject({
-      length: v.optional(v.pipe(v.number(), v.integer(), v.minValue(min), v.maxValue(128))),
-      uppercase: enabled,
-      lowercase: enabled,
-      digits: enabled,
-      symbols: enabled,
-    }),
-    v.check((policy) => {
-      const { length: _length, ...used } = classes(policy);
-      return Object.values(used).includes(true);
-    }),
-  );
 const policyGuide =
   "The default is 20 characters of all four classes. Turn off a class only if the site forbids it, and keep at least one.";
 const secretGuide = `${policyGuide} For a PIN set its length and turn off all but digits.`;
-const policy = about(policyOf(8), `Rules for the generated password. ${policyGuide}`);
-// A hidden custom field can also hold a short PIN.
-const secretPolicy = policyOf(4);
-
-function classes({
-  length = 20,
-  uppercase = true,
-  lowercase = true,
-  digits = true,
-  symbols = true,
-}) {
-  return { length, uppercase, lowercase, digits, symbols };
-}
-
-const version = v.pipe(
-  v.string(),
-  v.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
-  v.description("The version of an entry from list_item_history."),
+const policy = about(
+  passwordPolicy(v.optional),
+  `Rules for the generated password. ${policyGuide}`,
 );
+const generated = secretPolicy(v.optional);
+
+const version = about(ownId, "The version of an entry from list_item_history.");
 const target = {
-  field: v.picklist(slotNames),
   name: v.optional(
     about(
-      text(200),
+      itemName,
       "Required with custom and not allowed otherwise: the exact name of the custom field.",
     ),
   ),
 };
 
-// Only a custom field has a name, and each value may appear once.
-function distinct(list) {
-  const seen = new Set(list.map(({ field, name }) => JSON.stringify([field, name ?? null])));
-  return (
-    seen.size === list.length &&
-    list.every(({ field, name }) => (field === "custom") === (name !== undefined))
-  );
-}
-
-function targets(entries) {
-  return v.pipe(
-    v.array(v.strictObject(entries)),
-    v.minLength(1),
-    v.maxLength(20),
-    v.check(distinct),
-  );
-}
-
-// The properties of one kind of item, such as a card's number. Only a new SSH
-// key needs none, because Vault can generate it.
-function properties([kind, names]) {
-  const entries = names.map((name) => [name, v.optional(text(5000))]);
-  const filled = (values) => kind === "sshKey" || Object.keys(values).length > 0;
-  const schema = v.pipe(v.strictObject(Object.fromEntries(entries)), v.check(filled));
-  return [kind, v.optional(about(schema, contentGuide[kind]))];
-}
-const kinds = Object.keys(contents);
 const dates = "Dates have the form YYYY-MM-DD.";
 const bankForms = `pin has only digits, and accountType is one of ${accountTypes.join(", ")}.`;
 const cardForms =
@@ -110,6 +65,12 @@ const contentGuide = {
   driversLicense: dates,
   passport: dates,
 };
+const properties = Object.fromEntries(
+  Object.entries(contentEntries).map(([kind, schema]) => [
+    kind,
+    v.optional(about(schema, contentGuide[kind])),
+  ]),
+);
 
 const valuesGuide = [
   "The fields to set, each once. Give each either value, with null to clear it, or generate, which creates a new value that is never returned. generate is only for password, with a length of at least 8, and for a hidden custom field. For a visible one it is refused as unsupported-field. get_item shows name, notes and visible custom fields, so put no secret there.",
@@ -127,30 +88,27 @@ export const changes = {
     description:
       "Save a new personal login with a newly generated password. Use it when the user wants an account saved that they are about to register. Save it before registering on the site, so that the password cannot be lost. First check with search_items that there is no login for the site yet. The password is never returned, and you cannot choose it. To save a password that the user already has, create the login and then set it with set_item_values and overwrite.",
     schema: v.strictObject({
-      name: text(200),
-      username: v.optional(text(320)),
+      name: itemName,
+      username: v.optional(username),
       uris: v.optional(
         about(
-          v.pipe(
-            v.array(v.pipe(text(2000), v.regex(/^https?:\/\/[^/?#@]+(?:[/?#]|$)/))),
-            v.maxLength(10),
-          ),
+          siteUris(10),
           "The addresses of the site's login, each starting with https:// or http://. They decide where Bitwarden offers this login.",
         ),
       ),
       notes: v.optional(visibleNotes),
       folderId: inFolder,
-      password: v.optional(policy),
+      password: v.optional(policy, {}),
       snapshot,
     }),
     hints: { destructiveHint: false, idempotentHint: false },
-    args: ({ name, username = null, uris = [], notes = null, folderId = null, password = {} }) => ({
+    args: ({ name, username = null, uris = [], notes = null, folderId = null, password }) => ({
       name,
       username,
       uris,
       notes,
       folderId,
-      password: classes(password),
+      password,
     }),
   },
   create_note: {
@@ -158,9 +116,9 @@ export const changes = {
     description:
       "Save a new personal secure note. Use it for text that the user wants to keep in the vault. You and every later reader see this text, because get_item shows notes, so never put a password, code, recovery code or other secret in it: a hidden field from add_field is the place for those. First check with search_items that there is no such note yet.",
     schema: v.strictObject({
-      name: text(200),
+      name: itemName,
       notes: about(
-        text(5000),
+        longText,
         "The text of the note. An account in the older format takes fewer than 5000 characters if they are not Latin letters, and refuses a longer text as too-long.",
       ),
       folderId: inFolder,
@@ -175,13 +133,13 @@ export const changes = {
       "Save a new personal card, identity, SSH key, bank account, driver's license or passport. Use create_login or create_note for the other kinds, and add_field afterwards for custom fields. Pass exactly one of card, identity, sshKey, bankAccount, driversLicense and passport, with at least one value that the user gave, except for a new sshKey. First check with search_items that there is no such item yet.\n\nNo tool returns a full card number, a security code, a bank account's pin or a private key, but get_item shows every other property, such as an identity's ssn or an account number. Bank accounts, driver's licenses and passports are refused as type-not-offered until the user's Bitwarden server has turned these types on.",
     schema: v.pipe(
       v.strictObject({
-        name: text(200),
-        ...Object.fromEntries(Object.entries(contents).map(properties)),
+        name: itemName,
+        ...properties,
         notes: v.optional(visibleNotes),
         folderId: inFolder,
         snapshot,
       }),
-      v.check((input) => kinds.filter((kind) => input[kind] !== undefined).length === 1),
+      oneKind,
     ),
     hints: { destructiveHint: false, idempotentHint: false },
     args: ({ name, notes = null, folderId = null, ...content }) => ({
@@ -198,16 +156,16 @@ export const changes = {
     schema: v.pipe(
       v.strictObject({
         id: item,
-        name: text(200),
+        name: itemName,
         value: v.optional(
           about(
-            v.union([v.boolean(), v.pipe(v.string(), v.maxLength(2000))]),
+            v.union([v.boolean(), fieldText]),
             "Text, or true or false for a checkbox. A hidden field takes only text. Pass either value or generate.",
           ),
         ),
         generate: v.optional(
           about(
-            secretPolicy,
+            generated,
             `Creates a new random value, such as a passcode or PIN, only with hidden: true. It is never returned. ${secretGuide}`,
           ),
         ),
@@ -226,12 +184,12 @@ export const changes = {
       ),
     ),
     hints: { destructiveHint: false, idempotentHint: false },
-    args: ({ id, name, value, hidden = false, generate }) => ({
+    args: ({ id, name, value, hidden = false, generate = null }) => ({
       id,
       name,
       type: hidden ? "hidden" : typeof value === "boolean" ? "boolean" : "text",
       value: value === undefined ? null : String(value),
-      generate: generate ? classes(generate) : null,
+      generate,
     }),
   },
   create_folder: {
@@ -240,7 +198,7 @@ export const changes = {
       "Create a personal folder. Refused if a folder with exactly this name exists. While the result of creating or renaming another folder is unknown, this is refused as change-pending. Try again after a minute.",
     schema: v.strictObject({
       name: about(
-        text(200),
+        itemName,
         "A slash nests the folder below another one in Bitwarden's apps, such as Work/Mail below Work.",
       ),
       snapshot,
@@ -254,7 +212,7 @@ export const changes = {
       "Rename one personal folder. Its items stay in it. Only this folder's name changes: Bitwarden's apps show a folder named Work/Mail below one named Work, so after renaming Work, rename each such folder too if it should stay below. Refused if another folder has exactly the new name. While the result of creating or renaming another folder is unknown, this is refused as change-pending. Try again after a minute. The earlier name is kept for one year. While the folder exists, list_item_history shows it for the folder's ID.",
     schema: v.strictObject({
       id: folder,
-      name: about(text(200), "The complete new name, such as Work/Mail for a nested folder."),
+      name: about(itemName, "The complete new name, such as Work/Mail for a nested folder."),
       snapshot,
     }),
     hints: { destructiveHint: true, idempotentHint: true },
@@ -336,20 +294,13 @@ export const changes = {
       values: v.pipe(
         targets({
           ...target,
-          value: v.optional(v.nullable(text(5000))),
-          generate: v.optional(
-            about(secretPolicy, `Rules for the generated value. ${secretGuide}`),
-          ),
+          value: v.optional(v.nullable(longText)),
+          generate: v.optional(about(generated, `Rules for the generated value. ${secretGuide}`)),
         }),
         v.check((list) =>
-          list.every(
-            ({ field, value, generate }) =>
-              (value === undefined) !== (generate === undefined) &&
-              (generate === undefined ||
-                field === "custom" ||
-                (field === "password" && (generate.length ?? 8) >= 8)),
-          ),
+          list.every(({ value, generate }) => (value === undefined) !== (generate === undefined)),
         ),
+        assigned,
         v.description(valuesGuide),
       ),
       overwrite: v.optional(
@@ -363,12 +314,7 @@ export const changes = {
     hints: { destructiveHint: true, idempotentHint: false },
     args: ({ id, values, overwrite = false }) => ({
       id,
-      values: values.map(({ field, name = null, value = null, generate }) => ({
-        field,
-        name,
-        value,
-        generate: generate ? classes(generate) : null,
-      })),
+      values: values.map((entry) => ({ name: null, value: null, generate: null, ...entry })),
       overwrite,
     }),
   },
@@ -381,16 +327,11 @@ export const changes = {
         id: item,
         add: v.optional(
           about(
-            v.pipe(v.array(text(2000)), v.maxLength(20)),
+            siteUris(20),
             "Each address to add, starting with https:// or http:// and without a username or password in it. Pass add, remove or both.",
           ),
         ),
-        remove: v.optional(
-          about(
-            v.pipe(v.array(text(2000)), v.maxLength(20)),
-            "Each URI exactly as get_item shows it.",
-          ),
-        ),
+        remove: v.optional(about(savedUris, "Each URI exactly as get_item shows it.")),
         snapshot,
       }),
       v.check(({ add = [], remove = [] }) => add.length + remove.length > 0),

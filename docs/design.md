@@ -542,7 +542,9 @@ Vault runs the search, not the tool. One request reads the account once.
 The WASM module opens one item at a time, reduces it to what an item read shows,
 and passes only that to the [search](../crates/recludat-core/src/search.rs).
 Only matching items and the values that matched leave the module. The tool and
-Vault check the request against the [same schema](../workers/filter.mjs).
+Vault check the request against the [same schema](../workers/filter.mjs). For a
+change, the tool builds its arguments from the [parts](../workers/requests.mjs)
+of the request that Vault then checks.
 
 Memory, not CPU time, is the reason for the limit of 2,000 items. In a local
 test in Node on 2027-01-02, without network time, each synthetic item had

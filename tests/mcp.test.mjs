@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { generateKeyPair } from "jose";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import * as v from "valibot";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { changeTool } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
+import { changeRequest } from "../workers/requests.mjs";
 import { compare } from "./setup.mjs";
 import { register } from "./account.mjs";
 import { repeatCipher } from "./fixtures.mjs";
@@ -638,7 +640,9 @@ test("Each change tool sends one closed, typed request without a password", asyn
     ["restore_item", { id }, "restore", { id }],
   ]) {
     assert.deepEqual(await changeTool(name, { ...args, snapshot }, target), reply);
-    assert.deepEqual(sent.pop(), { op, snapshot, args: expected });
+    const passed = sent.pop();
+    assert.deepEqual(passed, { op, snapshot, args: expected });
+    assert.deepEqual(v.parse(changeRequest, passed), passed);
     // Each call needs the state that the client has read.
     await assert.rejects(changeTool(name, args, target));
     await assert.rejects(changeTool(name, { ...args, snapshot, extra: true }, target));
@@ -646,7 +650,11 @@ test("Each change tool sends one closed, typed request without a password", asyn
   for (const password of ["chosen", { value: "chosen" }, { length: 7 }, { length: 129 }])
     await assert.rejects(changeTool("create_login", { name: "A", password, snapshot }, target));
   for (const uri of ["shop.example.test", "androidapp://example", "https://user@example.test/"])
-    await assert.rejects(changeTool("create_login", { name: "A", uris: [uri], snapshot }, target));
+    for (const [name, args] of [
+      ["create_login", { name: "A", uris: [uri] }],
+      ["edit_item_uris", { id, add: [uri] }],
+    ])
+      await assert.rejects(changeTool(name, { ...args, snapshot }, target));
   const card = { number: "1" };
   for (const content of [
     {},

@@ -78,7 +78,7 @@ if (
       path.includes("/auth-models.ts") ||
       path.includes("/transport.ts") ||
       path.includes("/__fixtures__/") ||
-      (path.startsWith("workers/") && path !== "workers/wire.mjs"),
+      (path.startsWith("workers/") && !["workers/wire.mjs", "workers/schemas.mjs"].includes(path)),
   ) ||
   /WebAssembly|masterPasswordHash/u.test(readFileSync(".build/provider-sync.mjs", "utf8"))
 ) {

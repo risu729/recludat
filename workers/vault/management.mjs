@@ -1,31 +1,9 @@
 // Only the named management binding supplies a connection. Neither Pateat
 // actions nor raw field selectors are part of this protocol.
 import * as v from "valibot";
-import { searchFilter } from "../filter.mjs";
 import { openProvider, scanLimit } from "../provider.mjs";
-import { check, concealed, exact, fingerprint } from "../wire.mjs";
-
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
-
-function validateRequest(request) {
-  const { op, snapshot, offset } = request;
-  check(snapshot === null || (typeof snapshot === "string" && /^[a-f0-9]{64}$/u.test(snapshot)));
-  if (op === "item") {
-    exact(request, ["op", "snapshot", "id", "totp"]);
-    check(typeof request.id === "string" && uuid.test(request.id));
-    check(typeof request.totp === "boolean");
-    return;
-  }
-  if (op === "search") {
-    exact(request, ["op", "snapshot", "offset", "filter"]);
-    v.parse(searchFilter, request.filter);
-  } else {
-    exact(request, ["op", "snapshot", "offset"]);
-    check(op === "folders");
-  }
-  check(Number.isSafeInteger(offset) && offset >= 0 && offset < 10000);
-  check(offset === 0 || snapshot !== null);
-}
+import { accountRead } from "../requests.mjs";
+import { check, concealed, fingerprint } from "../wire.mjs";
 
 function makeReply(snapshot, request, data, { items, scanned, unopened }) {
   // Count omissions in the entire verified envelope before slicing or
@@ -95,8 +73,7 @@ export async function readWith(
   clock = Date.now,
 ) {
   try {
-    const read = structuredClone(request);
-    validateRequest(read);
+    const read = v.parse(accountRead, request);
     const { data, enrollment } = state;
     const snapshot = await snapshotOf(state);
     check(read.snapshot === null || read.snapshot === snapshot, "stale snapshot");

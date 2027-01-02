@@ -1,6 +1,7 @@
 // The account of one session: the access-token read, the refresh grant and the fixed changes at
 // the end of this file. Its fetch runs in workerd. Do not import the extension's
 // password transport here, only the exchange that both share.
+import * as v from "valibot";
 import { bitwardenEndpoints } from "../packages/provider/src/environment.ts";
 import {
   cipherDto,
@@ -11,6 +12,7 @@ import {
   tokenClaims,
 } from "../packages/provider/src/account-response.ts";
 import { exchange, ExchangeError } from "../packages/provider/src/http.ts";
+import { digest, uuid } from "../workers/schemas.mjs";
 import { check, concealed, exact, step, unavailable } from "../workers/wire.mjs";
 import { protocolHeaders, PROVIDER_RESPONSE_LIMIT } from "./provider-protocol.mjs";
 import { admitProviderSession, prepareAccount, sessionTokens } from "./provider-session.mjs";
@@ -115,7 +117,6 @@ async function renew(session, identityUrl, transport) {
   });
 }
 
-const itemId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const states = { archive: "archive", unarchive: "unarchive", trash: "delete", restore: "restore" };
 const newKeys = "type folderId favorite reprompt key name notes data encryptedByKeyId";
 // Each kind of new item, with its type and the property of its content.
@@ -159,8 +160,8 @@ function route(change, userId) {
     exact(change.body, ["name"]);
     return ["POST", "/folders", change.body];
   }
-  check(typeof id === "string" && itemId.test(id));
-  check(typeof change.base === "string" && /^[0-9a-f]{64}$/u.test(change.base));
+  check(v.is(uuid, id));
+  check(v.is(digest, change.base));
   if (op === "update") {
     exact(change, ["op", "id", "base", "body"]);
     closed(change.body, updateKeys);
@@ -168,7 +169,7 @@ function route(change, userId) {
   }
   if (op === "move") {
     exact(change, ["op", "id", "base", "folderId"]);
-    check(change.folderId === null || itemId.test(change.folderId));
+    check(change.folderId === null || v.is(uuid, change.folderId));
     return ["PUT", "/ciphers/move", { ids: [id], folderId: change.folderId }];
   }
   if (op === "rename-folder") {
@@ -180,7 +181,7 @@ function route(change, userId) {
     // The provider sets both values, also the one that shall stay.
     exact(change, ["op", "id", "base", "favorite", "folderId"]);
     const { favorite, folderId } = change;
-    check(typeof favorite === "boolean" && (folderId === null || itemId.test(folderId)));
+    check(typeof favorite === "boolean" && (folderId === null || v.is(uuid, folderId)));
     return ["PUT", "/ciphers/" + id + "/partial", { folderId, favorite }];
   }
   exact(change, ["op", "id", "base"]);

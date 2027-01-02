@@ -1,158 +1,15 @@
 // One typed change of the personal vault for the MCP Worker. Each call names
 // the snapshot of the client's last read, encrypts here, is sent once and is
 // judged by a fresh read. Errors never say more than a fixed reason.
+import * as v from "valibot";
 import { contentOf, digestOf, foldersOf } from "../cipher.mjs";
 import { encryptChange } from "../provider.mjs";
 import { log } from "../log.mjs";
-import { generation } from "../ticket.mjs";
-import { accountTypes, contents, slotNames } from "../values.mjs";
-import { check, exact, fingerprint } from "../wire.mjs";
+import { changeRequest } from "../requests.mjs";
+import { accountTypes } from "../values.mjs";
+import { fingerprint } from "../wire.mjs";
 import { lostMs } from "./journal.mjs";
 import { snapshotOf } from "./management.mjs";
-
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
-
-function isId(value) {
-  return typeof value === "string" && uuid.test(value);
-}
-
-function isText(value, max, min = 0) {
-  return (
-    typeof value === "string" &&
-    value.length >= min &&
-    value.length <= max &&
-    value.isWellFormed() &&
-    !value.includes("\0")
-  );
-}
-
-function isWebUri(value) {
-  if (!isText(value, 2000, 1)) return false;
-  const url = URL.parse(value);
-  return (
-    /^https?:$/u.test(url?.protocol) && Boolean(url.hostname) && !url.username && !url.password
-  );
-}
-
-function isPolicy(value, min = 8) {
-  exact(value, ["length", "uppercase", "lowercase", "digits", "symbols"]);
-  const { length, ...classes } = value;
-  const chosen = Object.values(classes);
-  return (
-    Number.isInteger(length) &&
-    length >= min &&
-    length <= 128 &&
-    chosen.every((used) => typeof used === "boolean") &&
-    chosen.includes(true)
-  );
-}
-
-function isTarget({ field, name }) {
-  if (!slotNames.includes(field)) return false;
-  return field === "custom" ? isText(name, 200, 1) : name === null;
-}
-
-// Each target at most once, so that the order of a list has no meaning.
-function areTargets(list) {
-  const seen = new Set(list.map(({ field, name }) => JSON.stringify([field, name])));
-  return list.length > 0 && list.length <= 20 && seen.size === list.length && list.every(isTarget);
-}
-
-function isNamed(entry) {
-  exact(entry, ["field", "name"]);
-  return isTarget(entry);
-}
-
-function isVersion(value) {
-  generation(value);
-  return true;
-}
-
-// A hidden custom field can also hold a short PIN.
-const isGenerated = (field, policy) =>
-  field === "password" ? isPolicy(policy) : field === "custom" && isPolicy(policy, 4);
-
-function isAssignment(entry) {
-  exact(entry, ["field", "name", "value", "generate"]);
-  // The WASM module sees whether a custom field is hidden, and refuses otherwise.
-  if (entry.generate !== null)
-    return entry.value === null && isGenerated(entry.field, entry.generate);
-  return entry.value === null || isText(entry.value, 5000, 1);
-}
-
-function areUris(value) {
-  return Array.isArray(value) && value.length <= 20 && value.every((uri) => isText(uri, 2000, 1));
-}
-
-// One kind with its properties, such as { card: { number } }. An SSH key
-// without any is a new one to generate.
-function isContent(value) {
-  const [[kind, values], ...more] = Object.entries(value);
-  const names = Object.keys(values);
-  return (
-    more.length === 0 &&
-    Object.hasOwn(contents, kind) &&
-    typeof values === "object" &&
-    !Array.isArray(values) &&
-    (names.length > 0 || kind === "sshKey") &&
-    names.every((name) => contents[kind].includes(name) && isText(values[name], 5000, 1))
-  );
-}
-
-const item = { id: isId };
-const fields = {
-  "create-login": {
-    name: (value) => isText(value, 200, 1),
-    username: (value) => value === null || isText(value, 320, 1),
-    uris: (value) => Array.isArray(value) && value.length <= 10 && value.every(isWebUri),
-    notes: (value) => value === null || isText(value, 5000, 1),
-    folderId: (value) => value === null || isId(value),
-    password: isPolicy,
-  },
-  "create-note": {
-    name: (value) => isText(value, 200, 1),
-    notes: (value) => isText(value, 5000, 1),
-    folderId: (value) => value === null || isId(value),
-  },
-  "create-item": {
-    name: (value) => isText(value, 200, 1),
-    notes: (value) => value === null || isText(value, 5000, 1),
-    folderId: (value) => value === null || isId(value),
-    content: isContent,
-  },
-  "create-folder": { name: (value) => isText(value, 200, 1) },
-  "rename-folder": { ...item, name: (value) => isText(value, 200, 1) },
-  "delete-folder": item,
-  "add-field": {
-    ...item,
-    name: (value) => isText(value, 200, 1),
-    type: (value) => ["text", "boolean", "hidden"].includes(value),
-    value: (value) => value === null || isText(value, 2000),
-    generate: (value) => value === null || isGenerated("custom", value),
-  },
-  move: { ...item, folderId: (value) => value === null || isId(value) },
-  favorite: { ...item, favorite: (value) => typeof value === "boolean" },
-  archive: item,
-  unarchive: item,
-  trash: item,
-  restore: item,
-  "set-values": {
-    ...item,
-    values: (value) => Array.isArray(value) && value.every(isAssignment) && areTargets(value),
-    overwrite: (value) => typeof value === "boolean",
-  },
-  "edit-uris": {
-    ...item,
-    add: (value) => areUris(value) && value.every(isWebUri),
-    remove: areUris,
-  },
-  "restore-values": {
-    ...item,
-    version: isVersion,
-    targets: (value) => Array.isArray(value) && value.every(isNamed) && areTargets(value),
-  },
-  "restore-uris": { ...item, version: isVersion },
-};
 
 // These keep a copy of the whole item before they replace anything.
 const kept = ["set-values", "edit-uris", "restore-values", "restore-uris"];
@@ -160,21 +17,6 @@ const kept = ["set-values", "edit-uris", "restore-values", "restore-uris"];
 const copied = [...kept, "rename-folder"];
 // Each of these needs a name that no other folder has.
 const naming = ["create-folder", "rename-folder"];
-
-function validate(request) {
-  const { op, snapshot, args } = request;
-  exact(request, ["op", "snapshot", "args"]);
-  check(typeof op === "string" && Object.hasOwn(fields, op));
-  check(typeof snapshot === "string" && /^[0-9a-f]{64}$/u.test(snapshot));
-  const rules = fields[op];
-  exact(args, Object.keys(rules));
-  check(Object.entries(rules).every(([name, valid]) => valid(args[name]) === true));
-  if (args.type === "boolean") check(args.value === "true" || args.value === "false");
-  if (op === "add-field") {
-    check((args.value === null) !== (args.generate === null));
-    check(args.generate === null || args.type === "hidden");
-  }
-}
 
 // How each operation shows in the encrypted account. `rest` leaves out what
 // the operation itself may change. Everything else must stay the same.
@@ -651,14 +493,11 @@ export async function settleChanges({ account, ...deps }, clock = Date.now) {
 /** Makes one change. `account` lets nothing else happen meanwhile. */
 export async function changeAccount({ account, ...deps }, input, clock = Date.now) {
   const { store, journal } = deps;
-  const request = structuredClone(input);
-  try {
-    validate(request);
-  } catch {
-    return outcome("refused", null, null, "invalid-request");
-  }
+  const parsed = v.safeParse(changeRequest, input);
+  if (!parsed.success) return outcome("refused", null, null, "invalid-request");
+  const request = parsed.output;
   const { op, args, snapshot } = request;
-  const intent = await fingerprint(JSON.stringify(canonicalArgs(op, args)));
+  const intent = await intentOf(request);
   const progress = { recorded: false, sent: false };
   try {
     return await account.change((access) =>
@@ -679,8 +518,10 @@ export async function changeAccount({ account, ...deps }, input, clock = Date.no
   }
 }
 
-function canonicalArgs(op, args) {
-  return [op, ...Object.keys(fields[op]).map((name) => [name, ordered(args[name])])];
+/** What the journal knows a change by. A release must not change it, or it sends a repeated call again. */
+export async function intentOf({ op, args }) {
+  const values = Object.entries(args).map(([name, value]) => [name, ordered(value)]);
+  return await fingerprint(JSON.stringify([op, ...values]));
 }
 
 function ordered(value) {
