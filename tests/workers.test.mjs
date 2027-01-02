@@ -39,7 +39,7 @@ function suite({ stamp, account, record, ciphertext }) {
 }
 
 for (const scenario of ["revocation", "interrupted", "offline", "before-publication"]) {
-  test(`Built Workers and private service bindings: ${scenario}`, () =>
+  test(`Workers and private service bindings: ${scenario}`, () =>
     compare("uri-passkey", async ({ prepared, enrollment, local }) => {
       const mock = await setupSnapshot(prepared, enrollment);
       const mf = suite(mock);
@@ -114,7 +114,7 @@ for (const scenario of ["revocation", "interrupted", "offline", "before-publicat
     }));
 }
 
-test("Built Workers publish 129 encrypted items and serve three ordered pages", () =>
+test("Workers publish 129 encrypted items and serve three ordered pages", () =>
   compare("uri-totp", async ({ prepared, enrollment, local }) => {
     const data = repeatCipher(prepared);
     const mock = await setupSnapshot(data, enrollment);

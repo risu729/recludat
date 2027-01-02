@@ -19,8 +19,4 @@ export class Refresh extends WorkerEntrypoint {
   }
 }
 
-export default {
-  fetch() {
-    return new Response(null, { status: 404 });
-  },
-};
+export { default } from "../../workers/sync/index.mjs";
