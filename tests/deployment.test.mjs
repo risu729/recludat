@@ -97,13 +97,17 @@ function fixture(change, target = "sync") {
           : {
               id,
               bindings: [
-                {
-                  type: "service",
-                  name: worker === "vault" ? "PROVIDER" : "INGEST",
-                  service: worker === "vault" ? "recludat-sync" : "recludat-vault",
-                  entrypoint: worker === "vault" ? "Refresh" : "SyncIngress",
-                  environment: "production",
-                },
+                ...(worker === "vault"
+                  ? [
+                      {
+                        type: "service",
+                        name: "PROVIDER",
+                        service: "recludat-sync",
+                        entrypoint: "Refresh",
+                        environment: "production",
+                      },
+                    ]
+                  : []),
                 ...callers[worker](),
                 ...keys.map(secret),
               ],
@@ -175,19 +179,42 @@ test("Before and after release, private services and SQLite exports must match t
       v.bindings[0].service = "other";
     },
     (v) => {
-      v.exports.SyncState.state = "expecting-transfer";
+      v.exports.VaultState.state = "expecting-transfer";
     },
     (v) => {
-      v.exports.SyncState.storage = "kv";
+      v.exports.VaultState.storage = "kv";
     },
   ]) {
     const { request } = fixture((body, path) => {
       if (path === "/versions/latest") alter(body.result);
-    });
+    }, "vault");
     await assert.rejects(
       checkDeployment(account, "synthetic", host, request),
-      /configuration for sync/u,
+      /configuration for vault/u,
     );
+  }
+});
+
+test("A released version has nothing of the comparison harness", async () => {
+  const release = { version: id, deployment: deployment.id };
+  const all = { ids, vault: release, sync: release, mcp: release };
+  const ingest = { type: "service", name: "INGEST", service: "recludat-vault" };
+  for (const [worker, alter, before] of [
+    ["sync", (v) => v.bindings.push({ ...ingest, entrypoint: "SyncIngress" }), true],
+    ["sync", (v) => v.bindings.push({ ...ingest, name: "SOURCE" }), false],
+    ["vault", (v) => v.bindings.push({ ...ingest, name: "CONTROL" }), false],
+    ["vault", (v) => Object.assign(v.exports, { SyncIngress: { type: "worker" } }), true],
+    ["vault", (v) => Object.assign(v.exports, { Pateat: { type: "worker" } }), true],
+  ]) {
+    const { request } = fixture((body, path) => {
+      if (path === "/versions/latest") alter(body.result);
+    }, worker);
+    const refused = { message: "Unverified Worker configuration for " + worker };
+    await assert.rejects(checkDeployment(account, "synthetic", host, request, all), refused);
+    // The version that the release replaces may still have it.
+    const replaced = checkDeployment(account, "synthetic", host, request);
+    if (before) await replaced;
+    else await assert.rejects(replaced, refused);
   }
 });
 

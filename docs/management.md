@@ -434,13 +434,16 @@ password or hidden field where possible.
    deployed version of any of the three Workers without the bindings that
    identify callers. The released version must have them. To take them out
    again, release a change of these checks and of the bindings together. A plain
-   revert stops at the first check. The variable `KOGANE_WORKER_IDS` of the
-   GitHub `production` environment lists the Workers that may ask for a
-   [login](design.md#logins-for-kogane), separated by commas. It comes from the
-   owner's infrastructure repository. Without it nobody can ask. A change takes
-   effect with the next release. Each item also names its Workers and what they
-   get, in the field `kogane`, which takes effect with the next sync.
-   `LUSTRET_WORKER_ID` names the Worker that hosts
+   revert stops at the first check. That check also accepts the former
+   entrypoints of the comparison tests, which are Sync's `INGEST` binding and
+   Vault's `SyncIngress` and `Pateat`. The released version must not have them,
+   and a plain revert of their removal stops there too. The variable
+   `KOGANE_WORKER_IDS` of the GitHub `production` environment lists the Workers
+   that may ask for a [login](design.md#logins-for-kogane), separated by commas.
+   It comes from the owner's infrastructure repository. Without it nobody can
+   ask. A change takes effect with the next release. Each item also names its
+   Workers and what they get, in the field `kogane`, which takes effect with the
+   next sync. `LUSTRET_WORKER_ID` names the Worker that hosts
    [managed browsers](design.md#managed-pateat) in the same way as the list. The
    checks also stop at any custom domain on Vault or Sync and at any other than
    the protected host on MCP. No Worker has a schedule. `cf` keeps one that a

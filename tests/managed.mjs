@@ -3,7 +3,8 @@ import { openSnapshot } from "../.build/bw_client.js";
 import { createRecludatBackend } from "pateat/apps/extension/src/vault/recludat";
 import { createDefaultSettings } from "@pateat/contracts";
 import { createClient, initSync } from "../packages/client/src/index.ts";
-import { exchange, publish } from "../workers/vault/operations.mjs";
+import { exchange } from "../workers/vault/operations.mjs";
+import { publish } from "./harness/publish.mjs";
 import { fingerprint } from "../workers/wire.mjs";
 import { now, origin, page, snapshot } from "./fixtures.mjs";
 

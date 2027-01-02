@@ -172,7 +172,8 @@ jobs:
             echo "Main moved to ${current_sha}. Skipping release." \
               >> "${GITHUB_STEP_SUMMARY}"
           fi
-      # Sync uses a named entrypoint on Vault. Publish Vault first.
+      # The check after each upload covers the Workers up to that one, in the
+      # order Vault, Sync, MCP. Keep the order of the uploads.
       - name: Verify all three Workers before uploading a version
         if: ${{ steps.current.outputs.release == 'true' }}
         env:

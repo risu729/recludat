@@ -26,6 +26,31 @@ if (regexInputs.length !== 1 || regexInputs[0] !== regexEntry) {
   throw new Error("The isolated regex Worker must remain self-contained");
 }
 
+// The lower-level owner unlock that only the comparison uses.
+const owner = await compareBundle("tests/harness/owner.mjs", "owner", "browser");
+if (
+  owner.length !== 2 ||
+  !owner.includes("tests/harness/owner.mjs") ||
+  !owner.includes("workers/wire.mjs")
+)
+  throw new Error("Unexpected owner page dependency");
+const unlock = await compareBundle("tests/harness/unlock-worker.mjs", "unlock-worker", "browser");
+if (
+  !unlock.some((path) => path.includes("@bitwarden/sdk-internal/")) ||
+  unlock.some(
+    (path) =>
+      path.includes("__fixtures__") ||
+      path.includes("/transport.ts") ||
+      path.startsWith("packages/client/") ||
+      (path.startsWith("workers/") && path !== "workers/wire.mjs"),
+  )
+) {
+  throw new Error("Unexpected unlock Worker dependency");
+}
+// Worker builds with entrypoints that the production build must not have.
+for (const name of ["vault", "sync"])
+  await compareBundle(`tests/harness/${name}.mjs`, "harness-" + name);
+
 // Compile only the checked-in test entrypoints. Never pick up a stale bundle.
 await compareBundle("tests/owner-page.mjs", "owner-page", "browser");
 const tests = [];

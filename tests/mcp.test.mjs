@@ -11,7 +11,7 @@ import { search } from "../workers/vault/search.mjs";
 import { compare } from "./setup.mjs";
 import { setupSnapshot } from "./managed.mjs";
 import { repeatCipher } from "./fixtures.mjs";
-import { output, fixture, service, text } from "./runtime.mjs";
+import { fixture, harness, output, service, text } from "./runtime.mjs";
 import { callers, network, relay, signer, tester } from "./signer.mjs";
 import { changeTools, checkAnnotations, readTools } from "./vaultwarden-changes.mjs";
 
@@ -491,16 +491,18 @@ async function instance(record, ciphertext) {
           },
         },
       }),
-      output(
-        "vault",
-        {
+      {
+        ...harness("vault", {
           CONTROL: service("authority", "Control"),
           MANAGEMENT_CONNECTION: text(record.connectionId),
+          PROVIDER: {
+            ...service("recludat-sync", "Refresh"),
+            props: { consumer: "recludat-vault", scope: "source-v1" },
+          },
           ...callers.vault,
-        },
-        "recludat-vault",
-        network(),
-      ),
+        }),
+        dev: network(),
+      },
       output("sync", callers.sync, "recludat-sync", network()),
       signer(),
       fixture("authority", readFileSync("tests/control.mjs", "utf8"), {

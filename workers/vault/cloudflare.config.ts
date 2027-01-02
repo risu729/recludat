@@ -27,8 +27,6 @@ export default defineConfig({
     // compatibility date may turn them on together with the logs.
     observability: { enabled: true, traces: { enabled: false } },
     exports: {
-      SyncIngress: exports.worker(),
-      Pateat: exports.worker(),
       Management: exports.worker(),
       Changes: exports.worker(),
       Enrollment: exports.worker(),

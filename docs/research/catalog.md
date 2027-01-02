@@ -74,8 +74,9 @@ process RSS median increased by 9,928 KiB. Publication remained a full check.
 The [regression test](../../tests/pagination.test.mjs) observes the actual
 records submitted to the SDK for a 129-item snapshot. It also changes a valid ID
 outside the first page and checks that both the first page and a field in it are
-refused. The [Workers test](../../tests/workers.test.mjs) uses the built Workers
-and named service bindings for the same page sizes.
+refused. The [Workers test](../../tests/workers.test.mjs) uses bundles of the
+same modules with the comparison entrypoints, and named service bindings, for
+the same page sizes.
 
 These measurements exclude network and storage latency. The process loads
 the synthetic test tools as well as the SDK. Its RSS cannot predict the

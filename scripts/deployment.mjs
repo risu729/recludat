@@ -73,26 +73,29 @@ export function privateShape(worker, version, installed, ids) {
   const vault = worker === "vault";
   if (!vault && worker !== "sync") return false;
   const state = version?.exports?.[vault ? "VaultState" : "SyncState"];
-  const bindings = version?.bindings;
+  // The version that a release replaces can still have what only the comparison
+  // harness used. The released version cannot.
+  const bindings = version?.bindings?.filter?.((b) => ids || vault || b?.name !== "INGEST");
   return (
     state?.type === "durable-object" &&
     state.storage === "sqlite" &&
     (state.state === undefined || state.state === "created") &&
+    !(ids && ["SyncIngress", "Pateat"].some((name) => Object.hasOwn(version.exports, name))) &&
     ready(bindings, installed ? contract[worker] : []) &&
-    bindings.length === (installed ? 2 : 1) + callerBindings(worker, bindings, ids) &&
-    bindings.some(
-      (b) =>
-        b.type === "service" &&
-        b.name === (vault ? "PROVIDER" : "INGEST") &&
-        b.service === (vault ? "recludat-sync" : "recludat-vault") &&
-        b.entrypoint === (vault ? "Refresh" : "SyncIngress") &&
-        b.environment === "production" &&
-        (b.props === undefined ||
-          (vault &&
-            b.props?.consumer === "recludat-vault" &&
-            b.props.scope === "source-v1" &&
-            Object.keys(b.props).length === 2)),
-    )
+    bindings.length === Number(installed) + Number(vault) + callerBindings(worker, bindings, ids) &&
+    (!vault ||
+      bindings.some(
+        (b) =>
+          b.type === "service" &&
+          b.name === "PROVIDER" &&
+          b.service === "recludat-sync" &&
+          b.entrypoint === "Refresh" &&
+          b.environment === "production" &&
+          (b.props === undefined ||
+            (b.props?.consumer === "recludat-vault" &&
+              b.props.scope === "source-v1" &&
+              Object.keys(b.props).length === 2)),
+      ))
   );
 }
 

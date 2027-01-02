@@ -7,7 +7,7 @@ import { AccountStore } from "../state.mjs";
 import { account, relay, stage, pull, confirm, lost, submit, replace, owner } from "./session.mjs";
 import { VersionStore } from "./versions.mjs";
 import { operations as changeOperations } from "../values.mjs";
-import { check, envelopeBytes, exact, identifier, stampOf } from "../wire.mjs";
+import { check } from "../wire.mjs";
 
 const sourceOperations = [
   "pull",
@@ -114,22 +114,6 @@ export class Refresh extends WorkerEntrypoint {
   async open(token) {
     authorized(this.ctx.props, "recludat-vault", "source-v1");
     return forward(stateOf(this.ctx.exports).open("source-v1", token), sourceOperations);
-  }
-  async refresh(connectionId) {
-    try {
-      if (this.ctx.props?.scope || this.env.PROTECTION_KEY) return false;
-      identifier(connectionId);
-      // Begin marks the old generation stale before reading from the source.
-      if ((await this.env.INGEST.begin(connectionId)) !== true) return false;
-      const update = await this.env.SOURCE.readEncrypted(connectionId);
-      exact(update, ["snapshotId", "keyGeneration", "ciphertext"]);
-      const stamp = stampOf(update);
-      envelopeBytes(update.ciphertext);
-      return (await this.env.INGEST.publish(connectionId, stamp, update.ciphertext)) === true;
-    } catch (error) {
-      log("refresh failed", { error });
-      return false;
-    }
   }
 }
 

@@ -8,27 +8,6 @@ if (
 ) {
   throw new Error("Unexpected dependency in the standalone client");
 }
-// The lower-level unlock comparison stays local to the test harness.
-const owner = await bundle("enrollment/owner.mjs", "owner", "browser");
-if (
-  owner.length !== 2 ||
-  !owner.includes("enrollment/owner.mjs") ||
-  !owner.includes("workers/wire.mjs")
-)
-  throw new Error("Unexpected owner page dependency");
-const unlock = await bundle("enrollment/unlock-worker.mjs", "unlock-worker", "browser");
-if (
-  !unlock.some((path) => path.includes("@bitwarden/sdk-internal/")) ||
-  unlock.some(
-    (path) =>
-      path.includes("__fixtures__") ||
-      path.includes("/transport.ts") ||
-      path.startsWith("packages/client/") ||
-      (path.startsWith("workers/") && path !== "workers/wire.mjs"),
-  )
-) {
-  throw new Error("Unexpected unlock Worker dependency");
-}
 // Bundle the provider's browser code independently. Only a disposable
 // Worker may load the browser SDK or the password authentication transport.
 const launcher = await bundle("enrollment/provider.mjs", "provider", "browser");

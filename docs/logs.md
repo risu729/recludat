@@ -36,7 +36,6 @@ the operation took, including its wait for others.
 | `waited for a turn` | Vault | `ahead`, `ms` | An operation on the account waited a second or longer, because they take turns. A scan that joined the read of a waiting one writes no line |
 | `connection not activated` | Vault | `error` | The last step of the enrollment failed |
 | `kept version not discarded` | Vault | `error` | A version that no change needs stays until it expires |
-| `refresh not started`, `refresh not stored`, `refresh failed` | Vault, Sync | `error` | Only in the [comparison harness](research/managed-comparison.md) |
 | `provider read` | Sync | `ms`, `error` | A read of the account from the provider. A [managed browser](design.md#one-provider-read-for-5-seconds) often needs none |
 | `provider change` | Sync | `operation`, `answer`, `ms`, `error` | A change sent to the provider. `answer` is a result of [`sendChange`](../enrollment/provider-sync.mjs) |
 | `provider refused or failed` | Sync | `status`, `sent`, `error` | The status with which the provider refused a change, or what failed |

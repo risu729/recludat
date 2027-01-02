@@ -29,7 +29,7 @@ browser profile, user-provided connection ID or URL cannot do so. Access
 validates the owner at the edge. The Worker validates the signature, issuer,
 owner, audience and expiry independently. It accepts a dedicated browser
 audience for enrollment and a different audience for MCP. The managed
-extension needs its own authenticated transport to Pateat's entrypoint.
+extension needs its own authenticated transport to the `Browser` entrypoint.
 
 Vault and Sync also identify the calling Worker by a
 [token from Cloudflare](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/).
@@ -217,9 +217,11 @@ protected account and freshness checks as management. A
 [host module](../workers/vault/host.mjs) turns them into the calls below. The
 `Browser` entrypoint gives them to one Worker, the host of the managed browsers
 in [Lustret](https://github.com/risu729/lustret). The setting
-`LUSTRET_WORKER_ID` names it, and without the setting nobody gets an answer. The
-`Pateat` entrypoint requires the isolated comparison authority and answers
-nothing in production. Neither MCP may supply a session or obtain a catalog.
+`LUSTRET_WORKER_ID` names it, and without the setting nobody gets an answer.
+Neither MCP may supply a session or obtain a catalog. The comparison tests mount
+entrypoints of their own around the same modules
+([tests/harness](../tests/harness)). No production build has them, and a release
+that did would fail its verification.
 
 The host authenticates the launch before it calls Vault:
 
