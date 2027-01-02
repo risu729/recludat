@@ -77,7 +77,7 @@ run = "playwright install {% if usage.with_deps %}--with-deps{% endif %} --no-sh
 
 [tasks."test:rust"]
 description = "Test the crates without the SDK: the wire protocol and the rules for values."
-run = "cargo test --locked -p credential-client -p recludat-core"
+run = "cargo test --locked -p credential-client -p recludat-core -p wire-types --features wire-types/ts-export"
 
 [tasks."test:provider"]
 description = "Check and test the provider package."

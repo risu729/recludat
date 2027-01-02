@@ -4,7 +4,7 @@ use bitwarden_vault::generate_totp;
 use chrono::DateTime;
 use recludat_core::error::Denied;
 use serde::Serialize;
-use serde_json::{Value, json};
+use wire_types::Outcome;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,10 +37,11 @@ pub(crate) fn current_code(value: &str, now_ms: f64) -> Result<CurrentCode, Deni
     })
 }
 
-pub(super) fn code_value(value: &str, now_ms: f64) -> Result<Value, Denied> {
+pub(super) fn code_value(value: &str, now_ms: f64) -> Result<Outcome, Denied> {
     let otp = current_code(value, now_ms)?;
-    Ok(json!({
-        "kind": "otp", "value": otp.value, "period": otp.period,
-        "validUntilMs": otp.valid_until_ms,
-    }))
+    Ok(Outcome::Otp {
+        value: otp.value,
+        period: otp.period,
+        valid_until_ms: otp.valid_until_ms.try_into().map_err(|_| Denied)?,
+    })
 }
