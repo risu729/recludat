@@ -147,7 +147,7 @@ async function authorize(
   const request = {
     ...derived.data,
     email,
-    device: { identifier: deviceIdentifier, name: "Recludat Chrome" },
+    device: { identifier: deviceIdentifier, name: "Recludat" },
   };
 
   // At most one explicit answer per ceremony. No silent retries, fallback

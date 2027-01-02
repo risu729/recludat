@@ -33,22 +33,35 @@ export class VersionStore {
    * `source` the version that it restores, or null.
    */
   async save({ id, userId, itemId, item, op, written, source = null }) {
+    check(!item.organizationId);
+    const row = await this.seal({
+      id,
+      userId,
+      itemId,
+      savedAt: Date.now(),
+      item,
+      op,
+      written,
+      source,
+    });
+    check(this.#insert("INSERT", row) > 0);
+    return row.saved;
+  }
+  async seal({ id, userId, itemId, savedAt, item, op, written, source }) {
     generation(id);
     owned(userId, itemId);
-    check(item.id.toLowerCase() === itemId && !item.organizationId);
-    const row = { id, user: userId, item: itemId, saved: Date.now() };
+    check(item.id.toLowerCase() === itemId && Number.isSafeInteger(savedAt));
+    const row = { id, user: userId, item: itemId, saved: savedAt };
     const value = { item: JSON.stringify(item), op, written, source };
-    const body = await protect(this.#key, this.#purpose(row), value, maxVersion);
-    const { rowsWritten } = this.#sql.exec(
-      "INSERT INTO version VALUES (?,?,?,?,?)",
-      row.id,
-      row.user,
-      row.item,
-      row.saved,
-      body,
-    );
-    check(rowsWritten > 0);
-    return row.saved;
+    return { ...row, body: await protect(this.#key, this.#purpose(row), value, maxVersion) };
+  }
+  #insert(statement, { id, user, item, saved, body }) {
+    const row = [id, user, item, saved, body];
+    return this.#sql.exec(statement + " INTO version VALUES (?,?,?,?,?)", ...row).rowsWritten;
+  }
+  /** Takes a sealed version of a former Worker, unless it is here already. */
+  adopt(row) {
+    this.#insert("INSERT OR IGNORE", row);
   }
   /** Drop the copy for a write which the provider certainly did not apply. */
   discard(userId, itemId, id) {

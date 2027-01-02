@@ -472,27 +472,38 @@ The owner connects the account there once more. The saved history moves, which
 is the kept item versions and the change records. Only the present Workers can
 open these rows, because each one is protected with a key that nobody can read.
 
-1. Create the empty Worker `recludat` and let the production token edit it. Keep
-   it until the move ends, because another one would have another ID.
-2. The last release of the present Workers has the entrypoint `Export`, which is
-   no longer in the code on main. It gives the history only to `recludat`, whose
-   ID that release read from Cloudflare. The caller proves itself with a token,
-   as on every other entrypoint. It gets the number of rows, each version with
-   the encrypted item, its note and the time, and each change record. It gets no
-   key, login or provider session. What no longer opens is null in its row, and
-   the [logs](logs.md) have the reason.
-3. Deploy `recludat` next to them and copy the rows. It protects them with its
-   own key and compares the numbers before and after.
-4. Add a field `recludat` with the
+1. Create the empty Worker `recludat` and let the production token edit it. The
+   last release of the former Workers knows its ID, so keep it until the move
+   ends. That release has the entrypoint `Export`, which is no longer in the
+   code on main. It gives the history only to `recludat`, which proves itself
+   with a token. It gives no key, login or provider session.
+2. Release `recludat`. No route or caller points to it yet.
+3. Add a field `recludat` with the
    [alias of the Worker](design.md#logins-for-workers) next to each field
-   `kogane`, which has its ID. Then move the callers. The present Workers read
-   only `kogane` and keep answering until the last one has moved. After that,
-   remove the old fields.
-5. Settle what is still `unknown`: a minute after the last change, call a
-   changing tool of the old MCP Worker with an outdated `snapshot`. It reads the
-   account, settles the open changes and refuses the call. Then copy again from
-   the beginning. This copy replaces the rows of the first one by ID and deletes
-   those that are gone, because a change that was not applied takes its rows
-   with it. It never touches rows that `recludat` wrote itself, and never
-   replaces a value with null.
-6. Revoke the account on the old owner page and delete the three Workers.
+   `kogane`, which has its ID. The former Workers read only `kogane`.
+4. Settle what the former Workers still hold as `unknown`: a minute after the
+   last change, call a changing tool with an outdated `snapshot`. It reads the
+   account, settles the open changes and refuses the call. This is the last
+   moment for it, because afterwards no tool reaches them.
+5. Move the route of the host to `recludat`. Then connect the account on its
+   owner page. The device list of the account shows the new session as
+   `Recludat` and the former one as `Recludat Chrome`. Until the account is
+   connected, the tools do not work. Logins for Workers and managed browsers go
+   on, because they still use the former Workers.
+6. Opening the owner page [copies the history](../workers/vault/former.mjs),
+   also before the account is connected. Each row is protected with the new key
+   and keeps its ID and time. After a failure, opening the page again continues.
+   This can take several visits, because Cloudflare allows
+   [32 Worker invocations](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/#limits)
+   in one request. The [log line](logs.md) `former history` without an `error`
+   has the numbers of the whole copy. They must match the rows of the former
+   Workers. If `unreadable` is not 0, find out why before going on. The next
+   visit then reads everything again. Deleting the saved history on the page
+   also ends the copy.
+7. Move the callers one after the other, first one that can be tested without a
+   person. The former Workers keep answering until the last one has moved.
+8. Only after a complete copy, and once the owner has accepted the loss of any
+   row that stays unreadable, release without the bindings `FORMER` and
+   `FORMER_TOKEN` and the code that uses them. Then end the former session in
+   the device list of the account, delete the three Workers with their data, and
+   remove the fields `kogane`.

@@ -48,6 +48,11 @@ export class Receipts {
   insert({ id, user, sent, target, body }) {
     this.#sql.exec("INSERT INTO receipt VALUES (?,?,?,?,?)", id, user, sent, target, body);
   }
+  /** Takes a sealed record of a former Worker, unless it is here already. */
+  adopt({ id, user, sent, target, body }) {
+    const row = [id, user, sent, target, body];
+    this.#sql.exec("INSERT OR IGNORE INTO receipt VALUES (?,?,?,?,?)", ...row);
+  }
   // Never bring back a row that was deleted in the meantime.
   update({ id, target, body }) {
     this.#sql.exec("UPDATE receipt SET target=?,protected=? WHERE id=?", target, body, id);

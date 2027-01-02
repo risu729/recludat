@@ -102,7 +102,7 @@ export async function relayProvider(input, options) {
         {
           connectionId,
           ...rest,
-          device: { identifier: deviceIdentifier, name: "Recludat Chrome" },
+          device: { identifier: deviceIdentifier, name: "Recludat" },
           ...(twoFactor
             ? {
                 twoFactor: { provider: twoFactor.provider, token: twoFactor.code, remember: false },

@@ -13,6 +13,7 @@ import { operations as changeOperations } from "../values.mjs";
 import { Account } from "../vault/account.mjs";
 import { changeAccount } from "../vault/changes.mjs";
 import { readHistory, readItem } from "../vault/history.mjs";
+import { takeOver } from "../vault/former.mjs";
 import { createHost, hostOperations } from "../vault/host.mjs";
 import { Journal } from "../vault/journal.mjs";
 import { collect, loginRequest, readLogin, sign, signRequest } from "../vault/login.mjs";
@@ -58,8 +59,28 @@ export class Vault extends DurableObject {
       journal: this.#journal,
       versions: this.#versions,
       receipts: this.#receipts,
+      takeOver: () => this.#takeOver(),
       fetch: globalThis.fetch.bind(globalThis),
     });
+  }
+  // The history of the three former Workers. Two open pages share one copy. A failure
+  // is in the logs, and the page shows what is here.
+  #taking;
+  #takeOver() {
+    const { FORMER, FORMER_TOKEN } = this.env;
+    if (!FORMER) return;
+    const open = async () => FORMER.open(await FORMER_TOKEN.getToken());
+    const kept = { storage: this.ctx.storage, versions: this.#versions, receipts: this.#receipts };
+    this.#taking ??= (async () => {
+      try {
+        if (await takeOver({ ...kept, open })) await this.#expireKept();
+      } catch {
+        // The next opened page continues.
+      } finally {
+        this.#taking = undefined;
+      }
+    })();
+    return this.#taking;
   }
   async #signedIn(jwt, application) {
     const status = await authorize(jwt, this.env, application);
