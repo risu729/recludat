@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { fixture, service, text } from "./runtime.mjs";
+import { text } from "./runtime.mjs";
 
 // Cloudflare signs these tokens only for deployed Workers. This signer stands
 // in for it with a synthetic key and synthetic IDs.
 export const account = "a".repeat(32);
-export const mcp = "b".repeat(32);
-export const vault = "c".repeat(32);
 export const lustret = "f".repeat(32);
 export const collectors = ["d".repeat(32), "e".repeat(32)];
 export const issuer = "https://oidc.cloudflare.com/accounts/" + account;
@@ -38,7 +36,7 @@ export async function issue(
     .sign(signer);
 }
 
-// Answers the only request that Vault makes without a connected account.
+// Answers the only request that the object makes without a connected account.
 export function signingKeys(request) {
   assert.equal(request.url, keysAddress);
   assert.equal(request.headers.get("authorization"), null);
@@ -48,42 +46,11 @@ export const network = (handler = signingKeys) => ({
   outboundService: { type: "fetcher", handler },
 });
 
-const source = `import { WorkerEntrypoint } from "cloudflare:workers";
-export class Signer extends WorkerEntrypoint {
-  async getToken() {
-    const { audience, worker } = this.ctx.props;
-    return await (await fetch("https://signer.invalid/" + worker + "/" + audience)).text();
-  }
-}
-export default { fetch() { return new Response(null, { status: 404 }); } };`;
-export function signer(claims = {}) {
-  const worker = fixture("signer", source, {});
-  worker.config.exports = { Signer: { type: "worker" } };
-  worker.dev = network(async (request) => {
-    const [, id, ...audience] = new URL(request.url).pathname.split("/");
-    const name = audience.join("/");
-    return new Response(await issue(name, id, claims[name]?.()));
-  });
-  return worker;
-}
-
-const token = (audience, worker) => ({
-  ...service("signer", "Signer"),
-  props: { audience, worker },
-});
-// Bindings that replace the ones of the build.
+/** The settings that name the callers. */
 export const callers = {
-  mcp: {
-    READ_TOKEN: token("recludat-vault/read-v1", mcp),
-    WRITE_TOKEN: token("recludat-vault/write-v1", mcp),
-    ENROLL_TOKEN: token("recludat-vault/enroll-v1", mcp),
-  },
-  vault: {
-    ACCOUNT_ID: text(account),
-    MCP_WORKER_ID: text(mcp),
-    LUSTRET_WORKER_ID: text(lustret),
-    KOGANE_WORKER_IDS: text(collectors.join(",")),
-  },
+  ACCOUNT_ID: text(account),
+  LUSTRET_WORKER_ID: text(lustret),
+  KOGANE_WORKER_IDS: text(collectors.join(",")),
 };
 
 // Calls one method of an entrypoint or, with `state`, of the object itself. The proxy

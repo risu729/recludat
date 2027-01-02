@@ -1,9 +1,9 @@
 # Recludat
 
 Recludat gives a trusted, managed browser access to a connected vault while
-keeping the master password in the owner's enrollment browser. A private Worker
-holds the connection and opens items. A second Worker provides an
-owner enrollment page for Bitwarden cloud or the owner's
+keeping the master password in the owner's enrollment browser. One Cloudflare
+Worker holds the connection and opens items. It provides an owner enrollment
+page for Bitwarden cloud or the owner's
 [Vaultwarden server](docs/management.md#a-vaultwarden-server) and MCP tools
 behind separate Cloudflare Access applications. The local
 [Pateat](https://github.com/risu729/pateat) backend remains independent.
@@ -91,19 +91,19 @@ on Linux when browser system libraries are missing.
 The [owner browser](enrollment/page/index.html) uses the
 [registration client](enrollment/registration.mjs) and the pinned SDK in
 an isolated Worker. Its static files are assembled under
-`workers/mcp/public/enroll`. There is no implicit provider account, login,
+`workers/recludat/public/enroll`. There is no implicit provider account, login,
 public route or automatic registration.
 
-[Vault](workers/vault/cloudflare.config.ts) and
-[MCP](workers/mcp/cloudflare.config.ts) build under
-`workers/*/.cloudflare/output`. Tests load the actual output into Miniflare.
+[The Worker](workers/recludat/cloudflare.config.ts) builds under
+`workers/recludat/.cloudflare/output`. Tests load the actual output into
+Miniflare.
 A separate Vaultwarden test uses an ephemeral container with no external
 network or host ports. No provider or Cloudflare credential is needed for
 these tests or the deployment dry runs.
 
 ## Deployment
 
-Pull requests validate both builds and run CodeQL. They reuse the Rust
+Pull requests validate the build and run CodeQL. They reuse the Rust
 dependencies that a check on main compiled. Nothing deploys from main until
 [one Worker](https://github.com/risu729/recludat/issues/162) replaces the three
 deployed ones, which keep their last release. See
@@ -112,6 +112,6 @@ deployed ones, which keep their last release. See
 ## License
 
 Independent original code is [MIT](LICENSE-MIT.txt). The provider,
-Vault, owner unlock integration, Pateat integration and combinations
+the Worker, owner unlock integration, Pateat integration and combinations
 that include the GPL components are [GPL-3.0-only](LICENSE-GPL-3.0.txt). See
 [Licensing](LICENSING.md) before redistributing source or binaries.

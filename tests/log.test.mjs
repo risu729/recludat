@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { known, log, reported, timed } from "../workers/log.mjs";
+import { known, log, timed } from "../workers/log.mjs";
 import { check, concealed, dataOf, reasonOf, step, unavailable } from "../workers/wire.mjs";
 
 const secret = "synthetic-secret";
@@ -60,11 +60,11 @@ test("A timed operation writes one line, passes on its end and names only known 
     ["log", { message: "change", operation: "move", status: "done" }],
   );
   const error = unavailable("not connected");
-  const operations = reported("enrollment", { revoke: (id) => Promise.reject(id && error) });
-  assert.equal(await thrown(() => operations.revoke(secret)), error);
+  const revoke = () => timed("owner request", { operation: "revoke" }, () => Promise.reject(error));
+  assert.equal(await thrown(revoke), error);
   const [failed, { ms: time, ...rest }] = written.pop();
   assert.ok(failed === "error" && time >= 0);
-  assert.deepEqual(rest, { message: "enrollment", operation: "revoke", error: "not connected" });
+  assert.deepEqual(rest, { message: "owner request", operation: "revoke", error: "not connected" });
   assert.deepEqual(written, []);
   assert.deepEqual([known("move", ["move"]), known(secret, ["move"])], ["move", "other"]);
 });

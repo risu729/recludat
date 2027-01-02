@@ -1,14 +1,14 @@
 // Only the isolated owner page owns this disposable Worker.
-// A master password stays local. The grant verifier and bearer tokens
-// are also visible to the private relay when explicitly using hosted mode.
+// The master password stays here. In hosted mode Recludat signs in with the
+// verifier, keeps the tokens to itself and sends the encrypted account.
 import * as sdk from "@bitwarden/sdk-internal/index.js";
 import * as v from "valibot";
-import { uuid } from "../packages/provider/src/account-response.ts";
+import { same, uuid } from "../packages/provider/src/account-response.ts";
 import { derivePasswordAuthentication } from "../packages/provider/src/auth-crypto.ts";
 import { bitwardenEmail } from "../packages/provider/src/email.ts";
 import { createLocalCryptoSession } from "../packages/provider/src/local-crypto.ts";
 import { createBitwardenTransport } from "../packages/provider/src/transport.ts";
-import { check, exact, serverEnvironment } from "../workers/wire.mjs";
+import { check, exact, fingerprint, serverEnvironment } from "../workers/wire.mjs";
 import {
   checkSize,
   enrollmentFetch,
@@ -85,7 +85,7 @@ function hostedTransport() {
       }),
     sendEmailLoginCode: ({ email, masterPasswordHash, deviceIdentifier }) =>
       exchange({ op: "send-email", email, masterPasswordHash, deviceIdentifier }),
-    sync: ({ accessToken }) => exchange({ op: "sync", accessToken }),
+    sync: () => exchange({ op: "sync" }),
   };
 }
 
@@ -228,6 +228,15 @@ async function enroll({ input, hosted }) {
       });
   check(transport.ok);
   const authenticated = await authorize(transport.data, binding, password);
+  if (hosted) {
+    const { data: prepared } = await transport.data.sync();
+    const { profile: server, email } = prepared.binding;
+    check(same(server, profile) && email === binding.email);
+    const { userKey, metadata } = await unlock(prepared, password);
+    const { securityVersion } = metadata;
+    prepared.minimumSecurityVersion = securityVersion;
+    return { userKey, securityVersion, digest: await fingerprint(JSON.stringify(prepared)) };
+  }
   const tokens = sessionTokens(authenticated.tokens, binding, Date.now());
   check(tokens.refreshToken);
   const synced = await transport.data.sync({ connectionId, accessToken: tokens.accessToken });

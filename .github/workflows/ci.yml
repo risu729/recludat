@@ -57,23 +57,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           # Test the declarations that only the production build uses.
           CLOUDFLARE_ACCOUNT_ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-          MCP_WORKER_ID: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
           LUSTRET_WORKER_ID: ffffffffffffffffffffffffffffffff
           KOGANE_WORKER_IDS: dddddddddddddddddddddddddddddddd
-      - name: Validate the Vault Worker
+      - name: Validate the Worker
         uses: risu729/wrangler-deploy-action@v4.2.0
         with:
           mode: dry-run
-          working-directory: workers/vault
-          worker: recludat-vault
-          build-mode: production
-          production-strategy: versions
-      - name: Validate the MCP Worker
-        uses: risu729/wrangler-deploy-action@v4.2.0
-        with:
-          mode: dry-run
-          working-directory: workers/mcp
-          worker: recludat-mcp
+          working-directory: workers/recludat
+          worker: recludat
           build-mode: production
           production-strategy: versions
       - name: Save the compiled Rust dependencies

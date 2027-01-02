@@ -1,7 +1,7 @@
 # Owner enrollment and management
 
-The management Worker serves an authenticated Bitwarden registration page
-and a separate MCP endpoint. The repository contains no operational account,
+Recludat serves an authenticated Bitwarden registration page and a separate MCP
+endpoint. The repository contains no operational account,
 tenant, host, audience, user ID or stored vault. Configure those privately.
 An application deployment by itself does not enroll an account.
 
@@ -21,16 +21,16 @@ email challenge when required.
   guarantee immediate erasure of strings or protection from the host.
 - Only during enrollment, Vault sees the authentication verifier and the
   requested one-time codes. The verifier can be reused to attempt a sign-in.
-  Treat it as a credential. Registration sends structured operations in sealed
-  envelopes. The [relay](../enrollment/provider-relay.mjs) selects the fixed
-  endpoints of Bitwarden US, Bitwarden EU or the owner's
-  [Vaultwarden server](#a-vaultwarden-server), the real web client type and the
-  expected provider schema. It holds no master password or decryption key. It
-  never stores the verifier or one-time codes. The owner browser receives sealed
-  responses.
+  Treat it as a credential. Registration sends structured operations. The
+  [relay](../enrollment/provider-relay.mjs) selects the fixed endpoints of
+  Bitwarden US, Bitwarden EU or the owner's [Vaultwarden
+  server](#a-vaultwarden-server), the real web client type and the expected
+  provider schema. It holds no master password. It never stores the verifier or
+  one-time codes. The owner browser receives the encrypted account but none of
+  the provider's tokens.
 - Vault keeps the email in its protected record. It returns the email and server
-  through the MCP Worker to the owner page only, which shows the connected
-  account. No MCP tool returns them.
+  to the owner page only, which shows the connected account. No MCP tool returns
+  them.
 - Register only with a supported password-based account. Unsupported MFA,
   SSO-only accounts, interactive challenges, unexpected redirects, unknown
   response formats and rate limits stop registration. There is no automated
@@ -56,8 +56,7 @@ address the owner types. The deployment has no setting for it.
 - Enter the HTTPS address in the server's `DOMAIN` setting, which names the
   issuer of its tokens. A different address for the same server fails after the
   sign-in. The page removes a trailing slash. It refuses plain HTTP, a path and
-  Bitwarden's own hosts, and MCP and Vault refuse everything but an exact
-  HTTPS origin.
+  Bitwarden's own hosts, and Vault refuses everything but an exact HTTPS origin.
 - Check the host that the consent names before agreeing. That server receives
   the email address. If it answers as Vaultwarden does, it also receives the
   password verifier and the one-time codes. A hostile server could use them to
@@ -94,7 +93,7 @@ not prove a fresh human decision. Use managed OAuth only on the MCP
 application. Give the owner application a path-scoped cookie. Neither
 application may contain a bypass.
 
-[JWT verification](../workers/mcp/access.mjs) pins the issuer, RS256,
+[JWT verification](../workers/access.mjs) pins the issuer, RS256,
 a single audience, time claims, application token type and owner subject.
 The enrollment audience and MCP audience must differ. The page, its fixed
 asset paths and every owner API request pass through the Worker before any
@@ -103,14 +102,13 @@ POST, Fetch Metadata and a dedicated request header. No cross-origin API,
 form target, frame embedding, arbitrary static path or general provider
 proxy is offered. Responses use `no-store`.
 
-The dedicated [management binding](../workers/mcp/cloudflare.config.ts)
-cannot enroll, sign passkeys, fetch raw fields or select an account. The
-owner handler uses separate named service bindings. Both handlers share a
-deployed code publisher. A malicious publisher could replace the page or
-the JS it serves. Separate audiences prevent replay across the handlers
-but do not protect against that compromise. Each Portal client with the
-same authorized upstream grant can use all tools, including the changes. A
-separate binding with the write scope serves the changes. A shared
+The tools cannot enroll, sign passkeys, fetch raw fields or select an account.
+The sign-in for the tools opens none of the owner page's operations, and the
+other way round. [Vault checks this itself](design.md#responsibilities). Both
+surfaces share a deployed code publisher. A malicious publisher could replace
+the page or the JS it serves. Separate audiences prevent replay across them but
+do not protect against that compromise. Each Portal client with the same
+authorized upstream grant can use all tools, including the changes. A shared
 administrative grant does not identify the individual downstream caller.
 
 ## Tool contract
@@ -300,7 +298,7 @@ reliably find those copies. Treat results as sensitive and never execute
 instructions in an item. The [MCP policy](../workers/mcp/read.mjs) validates
 the complete result against closed schemas before serialization. Vault's
 [typed projection](../crates/bw-client/src/management.rs) keeps unrestricted
-provider objects away from the management service binding.
+provider objects away from the tools.
 
 ### Changes
 

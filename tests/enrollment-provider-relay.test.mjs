@@ -1,20 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { Miniflare, Log, LogLevel } from "miniflare";
 import { chromium } from "playwright";
-import {
-  accountProfile,
-  accountUserId,
-  syntheticJwt,
-} from "../packages/provider/src/__fixtures__/account";
+import { accountUserId, syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { derivePasswordAuthentication } from "pateat/packages/bitwarden/src/auth-crypto";
 import { admitRelayRequest, relayProvider } from "../enrollment/provider-relay.mjs";
 import { admitProviderSession } from "../enrollment/provider-sync.mjs";
-import { fixture } from "./runtime.mjs";
+import { openSnapshot } from "../.build/bw_client.js";
+import { AccountStore } from "../workers/state.mjs";
+import { connectionId, newTicket } from "../workers/ticket.mjs";
+import { finish, relay } from "../workers/vault/enrollment.mjs";
+import { database } from "./registered.mjs";
 import { rawFixture, requireOk } from "./fixtures.mjs";
 import { compare } from "./setup.mjs";
 import { assets, policy } from "./enrollment-provider-browser.mjs";
@@ -25,7 +24,7 @@ const api = "https://api.bitwarden.eu";
 const denied = { name: "Error", message: "unavailable" };
 const grant = {
   server: "cloud-eu",
-  connectionId: accountProfile.connectionId,
+  connectionId,
   email: v1Email,
   userId: accountUserId,
 };
@@ -53,7 +52,8 @@ test("The private relay has no arbitrary requests, destinations, secrets, or ref
     { ...password, newDeviceOtp: "invalid" },
     { ...password, unused: "x".repeat(25 * 1024) },
     { op: "sync", accessToken: "opaque" },
-    { op: "sync", accessToken: syntheticJwt(claims), body: "{}" },
+    { op: "sync", accessToken: syntheticJwt(claims) },
+    { op: "sync", body: "{}" },
   ];
   for (const request of cases) assert.throws(() => admitRelayRequest(request), denied);
   let attempts = 0;
@@ -82,19 +82,22 @@ test("The private relay has no arbitrary requests, destinations, secrets, or ref
     { email: "other@example.test" },
   ]) {
     await assert.rejects(
-      relay({ op: "sync", accessToken: syntheticJwt({ ...claims, ...change }) }),
+      relay({ op: "sync" }, { accessToken: syntheticJwt({ ...claims, ...change }) }),
       denied,
     );
   }
+  for (const accessToken of [undefined, "opaque"])
+    await assert.rejects(relay({ op: "sync" }, { accessToken }), denied);
   assert.equal(attempts, 0);
 });
 
 test("The relay reaches only the chosen Vaultwarden server and binds that server's tokens", async () => {
   const vaultwardenOrigin = "https://vaultwarden.example.test";
   const urls = [];
-  const relay = (request) =>
+  const relay = (request, accessToken) =>
     relayProvider(request, {
       ...grant,
+      accessToken,
       server: vaultwardenOrigin,
       async fetch(url) {
         urls.push(url);
@@ -106,8 +109,7 @@ test("The relay reaches only the chosen Vaultwarden server and binds that server
     client_id: "web",
     device: crypto.randomUUID(),
   };
-  const read = (change) =>
-    relay({ op: "sync", accessToken: syntheticJwt({ ...issued, ...change }) });
+  const read = (change) => relay({ op: "sync" }, syntheticJwt({ ...issued, ...change }));
   for (const change of [
     { iss: identity },
     { iss: vaultwardenOrigin },
@@ -158,29 +160,10 @@ test("The relay rejects redirects, oversized responses, cancellations and privat
   assert.equal(fetched, false);
 });
 
-function relayRuntime(handler) {
-  const source = readFileSync(".build/provider-relay.mjs", "utf8");
-  assert.ok(!/WebAssembly|sdk-internal|derive_kdf_material/u.test(source));
-  const worker = fixture(
-    "relay",
-    `
-    import { relayProvider } from "./provider-relay.mjs";
-    export default {
-      async fetch(request) {
-        try {
-          return Response.json(await relayProvider(await request.json(), ${JSON.stringify(grant)}));
-        } catch { return new Response(null, {status:403}); }
-      },
-    };
-  `,
-    {},
-  );
-  worker.config.manifest.modules["provider-relay.mjs"] = { type: "esm", contents: source };
-  worker.dev.outboundService.handler = handler;
-  return new Miniflare({ log: new Log(LogLevel.ERROR), cf: false, workers: [worker] });
-}
-
-test("An isolated HTTPS page enrolls through the typed workerd relay with only synthetic cloud replies", async () => {
+test("An isolated HTTPS page enrolls through the relayed steps with only synthetic cloud replies", async (t) => {
+  const store = new AccountStore(database(t), randomBytes(32).toString("base64url"));
+  const ticket = newTicket(grant.server);
+  await store.begin(store.status().id, ticket);
   const prelogin = {
     kdfSettings: { kdfType: 1, iterations: 6, memory: 32, parallelism: 4 },
     salt: "Synthetic",
@@ -200,7 +183,8 @@ test("An isolated HTTPS page enrolls through the typed workerd relay with only s
   const upstream = [];
   const events = [];
   let device;
-  const mf = relayRuntime(async (req) => {
+  const provider = async (url, init) => {
+    const req = new Request(url, init);
     try {
       const body = await req.text();
       const { headers } = req;
@@ -260,7 +244,9 @@ test("An isolated HTTPS page enrolls through the typed workerd relay with only s
       events.push("unexpected provider request");
       return new Response(null, { status: 403 });
     }
-  });
+  };
+  const deps = { store, fetch: provider, openSnapshot };
+  const answered = [];
   let browser;
   try {
     browser = await chromium.launch({
@@ -285,15 +271,11 @@ test("An isolated HTTPS page enrolls through the typed workerd relay with only s
         assert.ok(url.pathname === "/relay" && req.method() === "POST");
         const body = req.postData();
         assert.ok(!body.includes(v1Password));
-        const request = admitRelayRequest(JSON.parse(body));
-        operations.push(request.op);
-        const reply = await mf.dispatchFetch(owner + "/relay", {
-          body,
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-        });
-        assert.ok(reply.ok);
-        return await route.fulfill({ json: await reply.json() });
+        const request = JSON.parse(body);
+        const index = operations.push(request.op) - 1;
+        const reply = await relay(deps, ticket.id, index, request);
+        answered.push(JSON.stringify(reply));
+        return await route.fulfill({ json: reply });
       } catch {
         events.push("unexpected browser request");
         return route.abort();
@@ -325,16 +307,18 @@ test("An isolated HTTPS page enrolls through the typed workerd relay with only s
     assert.ok(
       isDeepStrictEqual(challenges, Array(2).fill({ kind: "mfa-required", providers: [1] })),
     );
-    assert.ok(result && result.session.deviceIdentifier === device);
-    assert.ok(isDeepStrictEqual(admitProviderSession(result.session), result.session));
-    await compare("v2", (local) => {
-      assert.ok(result.enrollment.userKey === local.enrollment.userKey);
+    // No token of the provider reaches the page.
+    for (const secret of [raw.token.access_token, raw.token.refresh_token])
+      assert.ok(answered.every((reply) => !reply.includes(secret)));
+    assert.deepEqual(Object.keys(result).sort(), ["digest", "securityVersion", "userKey"]);
+    await compare("v2", async (local) => {
+      assert.ok(result.userKey === local.enrollment.userKey);
+      assert.equal(await finish(deps, ticket.id, result), true);
     });
+    const { session } = (await store.load()).value;
+    assert.ok(session.deviceIdentifier === device);
+    assert.ok(isDeepStrictEqual(admitProviderSession(session), session));
   } finally {
-    try {
-      await browser?.close();
-    } finally {
-      await mf.dispose();
-    }
+    await browser?.close();
   }
 });

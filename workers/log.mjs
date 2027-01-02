@@ -32,12 +32,3 @@ export async function timed(message, fields, run, outcome = () => ({})) {
 
 /** How a change ended, for its line. */
 export const outcomeOf = ({ status, reason }) => (reason ? { status, reason } : { status });
-
-/** The same operations, each of which writes such a line with its name. */
-export function reported(message, operations) {
-  const wrap = ([operation, run]) => [
-    operation,
-    (...args) => timed(message, { operation }, () => run(...args)),
-  ];
-  return Object.fromEntries(Object.entries(operations).map(wrap));
-}

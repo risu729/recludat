@@ -8,7 +8,7 @@ export async function bundle(source, name, platform = "neutral", alias, extraPlu
     outfile: `.build/${name}.mjs`,
     target: "es2024",
     platform,
-    ...(name === "mcp" ? { conditions: ["workerd"] } : {}),
+    ...(name === "recludat" ? { conditions: ["workerd"] } : {}),
     mainFields: ["module", "main"],
     format: "esm",
     bundle: true,

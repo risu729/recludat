@@ -1,7 +1,8 @@
 import { check, exact, serverEnvironment } from "./wire.mjs";
 
 export const connectionId = "primary";
-const lifetime = 240000;
+// The owner has this long for the whole sign-in.
+const lifetime = 240_000;
 export function generation(id) {
   check(
     typeof id === "string" &&
@@ -23,16 +24,4 @@ export function live(ticket, id) {
       ticket.expiresAt > now &&
       ticket.expiresAt <= now + lifetime + 5000,
   );
-}
-export function binding(ticket, purpose) {
-  live(ticket, ticket.id);
-  check(typeof purpose === "string" && /^(?:stage|(?:relay|response)-[0-6])$/u.test(purpose));
-  return JSON.stringify([
-    "enroll-v1",
-    connectionId,
-    ticket.server,
-    ticket.id,
-    ticket.expiresAt,
-    purpose,
-  ]);
 }

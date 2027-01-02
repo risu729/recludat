@@ -60,7 +60,8 @@ export async function enrollProvider(input, options = {}) {
             waiting = false;
             return;
           }
-          exact(result, ["enrollment", "prepared", "session"]);
+          const unlocked = ["userKey", "securityVersion", "digest"];
+          exact(result, hosted ? unlocked : ["enrollment", "prepared", "session"]);
           resolve(result);
         } catch {
           abort();

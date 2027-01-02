@@ -1,7 +1,7 @@
 // Items and folders as the provider held them just before Recludat replaced a
 // value, with what was written. The old item stays encrypted with the account key
 // inside the protection of the row.
-import { protectVersion, unprotectVersion } from "../protection.mjs";
+import { maxVersion, protect, unprotect } from "../protection.mjs";
 import { retention } from "../retention.mjs";
 import { generation } from "../ticket.mjs";
 import { check, exact } from "../wire.mjs";
@@ -38,7 +38,7 @@ export class VersionStore {
     check(item.id.toLowerCase() === itemId && !item.organizationId);
     const row = { id, user: userId, item: itemId, saved: Date.now() };
     const value = { item: JSON.stringify(item), op, written, source };
-    const body = await protectVersion(this.#key, this.#purpose(row), value);
+    const body = await protect(this.#key, this.#purpose(row), value, maxVersion);
     const { rowsWritten } = this.#sql.exec(
       "INSERT INTO version VALUES (?,?,?,?,?)",
       row.id,
@@ -57,7 +57,7 @@ export class VersionStore {
     this.#sql.exec("DELETE FROM version WHERE id=? AND user=? AND item=?", id, userId, itemId);
   }
   async #open({ body, ...row }) {
-    const value = await unprotectVersion(this.#key, this.#purpose(row), body);
+    const value = await unprotect(this.#key, this.#purpose(row), body);
     exact(value, ["item", "op", "written", "source"]);
     return { ...value, id: row.id, savedAt: row.saved, item: JSON.parse(value.item) };
   }

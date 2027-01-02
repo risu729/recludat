@@ -11,96 +11,67 @@ const dev = {
     },
   },
 };
+const secrets = [
+  "PROTECTION_KEY",
+  "MCP_HOST",
+  "ACCESS_ISSUER",
+  "ACCESS_AUDIENCE",
+  "ENROLL_AUDIENCE",
+  "OWNER_SUBJECT",
+];
 const service = (worker, exportName) => ({ type: "worker", worker, exportName });
 const text = (value) => ({ type: "text", value });
-const oidc = (audience) => ({ type: "oidc-token", audience });
 
-function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
-  const path = resolve(`workers/${worker}/.cloudflare/output/v1/workers/default`);
+/** The Worker as built, with synthetic values for its settings. */
+function output(bindings, name = "recludat", runtime = dev) {
+  const path = resolve("workers/recludat/.cloudflare/output/v1/workers/default");
   const config = JSON.parse(readFileSync(path + "/worker.config.json", "utf8"));
-  assert.equal(config.name, "recludat-" + worker);
+  assert.equal(config.name, "recludat");
   assert.equal(config.workersDev, false);
   assert.equal(config.previewUrls, false);
   assert.equal(config.compatibilityDate, compatibilityDate);
   // Logs, but no traces.
   assert.deepEqual(config.observability, {
     enabled: true,
-    ...(worker === "mcp" ? { redactQueryString: true } : {}),
+    redactQueryString: true,
     traces: { enabled: false },
   });
   // Requests to the server that the owner names stay public ones.
-  assert.deepEqual(
-    config.compatibilityFlags ?? [],
-    worker === "vault" ? ["global_fetch_strictly_public"] : [],
-  );
+  assert.deepEqual(config.compatibilityFlags, ["global_fetch_strictly_public"]);
   // No build declares a host.
   assert.equal(config.routes, undefined);
   assert.equal(config.domains, undefined);
   const none = "0".repeat(32);
-  const {
-    CLOUDFLARE_ACCOUNT_ID = none,
-    MCP_WORKER_ID = none,
-    LUSTRET_WORKER_ID,
-    KOGANE_WORKER_IDS,
-  } = process.env;
+  const { CLOUDFLARE_ACCOUNT_ID = none, LUSTRET_WORKER_ID, KOGANE_WORKER_IDS } = process.env;
   // Check the release contract before substituting synthetic local bindings.
   // The private protocol fixtures run without any connected owner account.
   const env = { ...config.env };
-  const required =
-    worker === "mcp"
-      ? ["MCP_HOST", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE", "OWNER_SUBJECT"]
-      : ["PROTECTION_KEY"];
-  for (const key of required) {
+  for (const key of secrets) {
     assert.deepEqual(env[key], { type: "secret" });
     delete env[key];
   }
-  assert.deepEqual(
-    env,
-    worker === "mcp"
-      ? {
-          ASSETS: { type: "assets" },
-          OWNER: {
-            ...service("recludat-vault", "Enrollment"),
-            props: { consumer: "recludat-owner", scope: "enroll-v1" },
-          },
-          MANAGEMENT: {
-            ...service("recludat-vault", "Management"),
-            props: { consumer: "recludat-mcp", scope: "read-v1" },
-          },
-          CHANGES: {
-            ...service("recludat-vault", "Changes"),
-            props: { consumer: "recludat-mcp", scope: "write-v1" },
-          },
-          READ_TOKEN: oidc("recludat-vault/read-v1"),
-          WRITE_TOKEN: oidc("recludat-vault/write-v1"),
-          ENROLL_TOKEN: oidc("recludat-vault/enroll-v1"),
-        }
-      : {
-          ACCOUNT_ID: text(CLOUDFLARE_ACCOUNT_ID),
-          MCP_WORKER_ID: text(MCP_WORKER_ID),
-          LUSTRET_WORKER_ID: text(LUSTRET_WORKER_ID || none),
-          KOGANE_WORKER_IDS: text(KOGANE_WORKER_IDS || none),
-        },
-  );
+  assert.deepEqual(env, {
+    ASSETS: { type: "assets" },
+    ACCOUNT_ID: text(CLOUDFLARE_ACCOUNT_ID),
+    LUSTRET_WORKER_ID: text(LUSTRET_WORKER_ID || none),
+    KOGANE_WORKER_IDS: text(KOGANE_WORKER_IDS || none),
+  });
   assert.equal(config.triggers, undefined);
-  if (worker === "mcp") {
-    assert.deepEqual(config.assets, { htmlHandling: "none", runWorkerFirst: true });
-    assert.deepEqual(readdirSync(path + "/assets"), ["enroll"]);
-    assert.deepEqual(readdirSync(path + "/assets/enroll").sort(), [
-      "index.html",
-      "index.mjs",
-      "provider-worker.mjs",
-      "provider.wasm",
-      "style.css",
-    ]);
-  } else {
-    const entrypoints = ["Management", "Changes", "Enrollment", "Browser", "KoganeLogin"];
-    // Exact, so that an entrypoint for a test cannot slip in.
-    assert.deepEqual(config.exports, {
-      ...Object.fromEntries(entrypoints.map((name) => [name, { type: "worker" }])),
-      VaultState: { type: "durable-object", storage: "sqlite" },
-    });
-  }
+  assert.deepEqual(config.assets, { htmlHandling: "none", runWorkerFirst: true });
+  assert.deepEqual(readdirSync(path + "/assets"), ["enroll"]);
+  assert.deepEqual(readdirSync(path + "/assets/enroll").sort(), [
+    "index.html",
+    "index.mjs",
+    "provider-worker.mjs",
+    "provider.wasm",
+    "style.css",
+  ]);
+  // Exact, so that an entrypoint for a test cannot slip in.
+  assert.deepEqual(config.exports, {
+    Browser: { type: "worker" },
+    KoganeLogin: { type: "worker" },
+    Vault: { type: "durable-object", storage: "sqlite" },
+  });
   const modulesRoot = path + "/bundle";
   const { mainModule } = config.manifest;
   const modules = {
@@ -110,16 +81,14 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
     assert.equal(module.type, "wasm");
     modules[file] = { type: "wasm", contents: readFileSync(modulesRoot + "/" + file) };
   }
-  assert.equal(Object.keys(modules).length, worker === "vault" ? 2 : 1);
+  assert.equal(Object.keys(modules).length, 2);
   return {
     config: {
       name,
       compatibilityDate,
       compatibilityFlags: config.compatibilityFlags,
       manifest: { modulesRoot, modules, mainModule },
-      ...(config.assets
-        ? { assets: { ...config.assets, directory: path + "/assets", hasUserWorker: true } }
-        : {}),
+      assets: { ...config.assets, directory: path + "/assets", hasUserWorker: true },
       env: { ...env, ...bindings },
       exports: config.exports,
     },

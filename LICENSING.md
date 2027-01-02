@@ -5,21 +5,21 @@ Copyright (c) 2026 Recludat contributors.
 Original independent Recludat code and documentation are available under the
 [MIT License](LICENSE-MIT.txt). This includes the standalone
 `crates/credential-client` library, its [npm client](packages/client), the rules
-for values in `crates/recludat-core`, the independent MCP server, the standalone
-page UI and the generic state, transport protection and binding code. The MIT
+for values in `crates/recludat-core`, the MCP tools in `workers/mcp`, the
+standalone page UI and the generic state, protection and caller code. The MIT
 grant for earlier versions of Sync remains in place.
 
 The [npm provider](packages/provider) including the code migrated from
-Pateat, the Bitwarden provider in `crates/bw-client`, the Vault application,
+Pateat, the Bitwarden provider in `crates/bw-client`, the application in
+`workers/vault` and `workers/recludat`,
 the Pateat adapter, the registration and provider integrations in
 `enrollment/`, `workers/vault/enrollment.mjs` and their combined programs,
 integration tests and associated build instructions are available under the
 [GNU General Public License, version 3 only](LICENSE-GPL-3.0.txt).
-The Vault bundle imports provider code from this repository. Distribute
-that combined bundle and the complete owner application, including the
-browser SDK, under GPL-3.0-only. The independent MCP server does not
-import those components. Keep the applicable terms for each artifact
-when conveying the static files alongside the server.
+The Worker `recludat` is one bundle with the provider code of this repository.
+Distribute it and the complete owner application, including the browser SDK,
+under GPL-3.0-only. This includes the MCP tools and the router in it, whose own
+sources stay under MIT.
 The covered programs link the GPLv3 edition of the
 [Bitwarden SDK](https://github.com/bitwarden/sdk-internal), at the revision in
 [Cargo.toml](Cargo.toml), or incorporate

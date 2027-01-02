@@ -11,6 +11,21 @@ readiness.
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 - [Managed username comparisons, December 21](managed-comparison.md)
 
+## January 2, 2027 · One Worker
+
+The Worker for the tools and the owner page and the one with the account
+[became one](../design.md#responsibilities). The
+[full HTTPS test](../../tests/owner-connection.test.mjs) enrolls, reads, changes
+and revokes through the one built Worker with a simulated provider. It now also
+checks that no token of the provider reaches the page. The
+[caller test](../../tests/caller.test.mjs) asks the Durable Object directly,
+past the router and the entrypoints. Every method refused a missing proof, the
+sign-in of the other Access application, a token of another Worker and one for
+another audience, and wrote one line for each refusal. An account of 12 MB also
+came through to the page. This code was not deployed. The first release still
+has to show that `global_fetch_strictly_public` reaches the signing keys of
+Access and a server in the own zone.
+
 ## January 2, 2027 · One Durable Object
 
 Sync and Vault [became one](../design.md#responsibilities). The
@@ -350,13 +365,13 @@ a hostname, inspect production logging or establish live memory limits.
   [MCP](../../tests/mcp.test.mjs) checked strict field projection, linked
   values, explicit current codes, unsupported markers, URL credentials,
   pagination, invalid schemas and service binding selection.
-- [Response protection](../../tests/response-packet.test.mjs) exercised
-  2, 4 and 16 MiB synthetic messages between local workerd and Chrome.
-  In a separate one-process measurement, encryption at 16 MiB increased
-  peak process RSS by about 121 MiB over a warmed empty response. This
-  includes synthetic input generation and measures neither isolate memory
-  nor a full upstream exchange. Treat 16 MiB as a wire limit. Test small
-  inputs first and measure realistic peak usage at the edge.
+- [Response protection](https://github.com/risu729/recludat/blob/2bda4524494b1a9cade2c018b754330e78ff2a4c/tests/response-packet.test.mjs)
+  exercised 2, 4 and 16 MiB synthetic messages between local workerd and Chrome.
+  In a separate one-process measurement, encryption at 16 MiB increased peak
+  process RSS by about 121 MiB over a warmed empty response. This includes
+  synthetic input generation and measures neither isolate memory nor a full
+  upstream exchange. Treat 16 MiB as a wire limit. Test small inputs first and
+  measure realistic peak usage at the edge.
 
 ## December 21 JST · Vaultwarden edits through both MCP revisions
 

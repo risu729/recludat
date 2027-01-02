@@ -22,7 +22,7 @@ export class Receipts {
     return JSON.stringify(["receipt-v1", id, user, sent]);
   }
   async #open({ body, ...row }) {
-    const value = await unprotect(this.#key, "vault", this.#purpose(row), body);
+    const value = await unprotect(this.#key, this.#purpose(row), body);
     exact(value, names);
     check(value.target === row.target);
     return value;
@@ -34,7 +34,7 @@ export class Receipts {
     check(uuid.test(user) && Number.isSafeInteger(sent));
     exact(value, names);
     const row = { id, user, sent, target: value.target };
-    return { ...row, body: await protect(this.#key, "vault", this.#purpose(row), value) };
+    return { ...row, body: await protect(this.#key, this.#purpose(row), value) };
   }
   /** The row with its result, or null if the owner has deleted it. */
   async settle(id, result) {

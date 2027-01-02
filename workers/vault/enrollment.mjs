@@ -1,14 +1,13 @@
 // The owner's sign-in at the provider. Each step is one relayed request, and the last
-// one connects the account. AccountStore protects the small state between them. No
-// grant verifier or one-time code is persisted.
-import { same, tokenClaims } from "../../packages/provider/src/account-response.ts";
+// one connects the account. The record keeps the small state between them, with the
+// provider's tokens, which never reach the browser. No password verifier or one-time
+// code is stored.
+import { tokenClaims } from "../../packages/provider/src/account-response.ts";
 import { admitRelayRequest, relayProvider } from "../../enrollment/provider-relay.mjs";
 import { prepareAccount, sessionTokens } from "../../enrollment/provider-session.mjs";
 import { admitProviderSession } from "../../enrollment/provider-sync.mjs";
-import { unseal } from "../protection.mjs";
-import { sealResponse } from "../response-packet.mjs";
-import { binding, connectionId, live } from "../ticket.mjs";
-import { check, concealed, exact, fingerprint, serverEnvironment, step } from "../wire.mjs";
+import { connectionId, live } from "../ticket.mjs";
+import { check, concealed, fingerprint, serverEnvironment, step } from "../wire.mjs";
 import { firstState } from "./account.mjs";
 
 async function guarded(run) {
@@ -34,7 +33,7 @@ export async function accountLabelOf(store) {
 
 async function pending(store, id) {
   const prior = await store.load();
-  check(prior.phase === "pending" && prior.id === id && prior.value.privateKey);
+  check(prior.phase === "pending" && prior.id === id && !prior.value.busy);
   live(prior.value.ticket, id);
   return prior;
 }
@@ -64,7 +63,7 @@ function validateStep(flow, request) {
   }
 }
 
-async function accepted(ticket, request, outcome) {
+function accepted(ticket, request, outcome) {
   const { email, deviceIdentifier } = request;
   const tokens = sessionTokens(
     outcome.tokens,
@@ -77,8 +76,7 @@ async function accepted(ticket, request, outcome) {
     Date.now(),
   );
   check(tokens.refreshToken);
-  // Nothing here needs the grant's tokens until the owner sends the unlocked
-  // account. An older account still needs its numeric KDF settings.
+  // An older account still needs the numeric KDF settings of this answer.
   const legacy = {};
   for (const field of ["Kdf", "KdfIterations", "KdfMemory", "KdfParallelism"]) {
     const value = outcome.encryptedAccount[field];
@@ -93,19 +91,17 @@ async function accepted(ticket, request, outcome) {
     deviceIdentifier,
     legacy,
     userId: tokenClaims(tokens.accessToken, 0).sub.toLowerCase(),
-    expiresAt: tokens.expiresAt,
-    access: await fingerprint(tokens.accessToken),
-    refresh: await fingerprint(tokens.refreshToken),
+    tokens,
   };
 }
 
-async function mapped(ticket, flow, request, sync) {
-  const { email, userId, deviceIdentifier, expiresAt, access, refresh, legacy } = flow;
+async function mapped(ticket, flow, sync) {
+  const { email, userId, deviceIdentifier, tokens, legacy } = flow;
   const prepared = prepareAccount(
     { profile: profile(ticket), email, userId },
     {
       kind: "authenticated",
-      tokens: { accessToken: request.accessToken, tokenType: "Bearer", expiresIn: 1 },
+      tokens: { accessToken: tokens.accessToken, tokenType: "Bearer", expiresIn: 1 },
       encryptedAccount: legacy,
     },
     sync,
@@ -116,66 +112,48 @@ async function mapped(ticket, flow, request, sync) {
   const digests = [await fingerprint(JSON.stringify(prepared))];
   if (accountVersion === "v2")
     digests.push(await fingerprint(JSON.stringify({ ...prepared, minimumSecurityVersion: 2 })));
-  return {
-    step: "stage",
-    email,
-    deviceIdentifier,
-    expiresAt,
-    access,
-    refresh,
-    userId,
-    accountVersion,
-    kdf: prepared.kdf,
-    digests,
-  };
+  const { binding, kdf } = prepared;
+  // The owner's browser opens the account key with the password from this alone.
+  const next = { step: "stage", deviceIdentifier, tokens, binding, kdf, digests };
+  return { answer: prepared, next };
 }
 
+// What the browser gets, and the state for the next step.
 async function advance(ticket, flow, request, result) {
-  if (request.op === "prelogin") return { step: "password", email: request.email };
-  if (request.op === "sync") return mapped(ticket, flow, request, result);
-  if (request.op === "send-email") {
+  const { op, deviceIdentifier } = request;
+  if (op === "prelogin")
+    return { answer: result, next: { step: "password", email: request.email } };
+  if (op === "sync") return await mapped(ticket, flow, result);
+  if (op === "send-email") {
     check(result.kind === "sent");
-    return { ...flow, emailSent: true };
+    return { answer: result, next: { ...flow, emailSent: true } };
   }
-  const { deviceIdentifier } = request;
   if (result.kind === "mfa-required") {
-    check(!flow.providers && result.supportedProviders.length > 0);
-    return { ...flow, step: "mfa", deviceIdentifier, providers: result.supportedProviders };
+    const { supportedProviders: providers } = result;
+    check(!flow.providers && providers.length > 0);
+    return { answer: result, next: { ...flow, step: "mfa", deviceIdentifier, providers } };
   }
   if (result.kind === "new-device-verification-required") {
     check(!flow.needsDevice && !result.invalidOtp);
-    return {
-      ...flow,
-      step: "new-device",
-      deviceIdentifier,
-      needsDevice: true,
-      ...(request.twoFactor ? { provider: request.twoFactor.provider } : {}),
-    };
+    const { provider } = request.twoFactor ?? {};
+    const next = { ...flow, step: "new-device", deviceIdentifier, needsDevice: true };
+    return { answer: result, next: provider === undefined ? next : { ...next, provider } };
   }
   check(result.kind === "authenticated");
-  return accepted(ticket, request, result);
+  return { answer: { kind: result.kind }, next: accepted(ticket, request, result) };
 }
 
-export async function relay({ store, fetch }, id, index, payload) {
+export async function relay({ store, fetch }, id, index, input) {
   return guarded(async () => {
     const prior = await pending(store, id);
-    const { ticket, privateKey, next = 0, flow = { step: "prelogin" } } = prior.value;
+    const { ticket, next = 0, flow = { step: "prelogin" } } = prior.value;
     check(Number.isSafeInteger(index) && index >= 0 && index < 7 && index === next);
-    const packet = await unseal(privateKey, "vault", binding(ticket, "relay-" + index), payload);
-    exact(packet, ["request", "replyKey"]);
-    const request = admitRelayRequest(packet.request);
+    const request = admitRelayRequest(input);
     validateStep(flow, request);
-    if (request.op === "sync") {
-      check(
-        flow.expiresAt > Date.now() && (await fingerprint(request.accessToken)) === flow.access,
-      );
-    }
-    const context = binding(ticket, "response-" + index);
-    // Validate the recipient with the same closed codec before any side effect.
-    await sealResponse(packet.replyKey, context, null);
+    if (request.op === "sync") check(flow.tokens.expiresAt > Date.now());
 
-    // The durable reservation discards the private key. If the attempt
-    // dies here or delivery fails, no actor can replay this provider call.
+    // The durable reservation comes first. If the attempt dies here or delivery
+    // fails, nobody can repeat this provider call.
     const claim = await store.swap(prior, "pending", { ticket, busy: true });
     live(ticket, id);
     const options = {
@@ -183,60 +161,46 @@ export async function relay({ store, fetch }, id, index, payload) {
       connectionId,
       email: flow.email,
       userId: flow.userId,
+      accessToken: flow.tokens?.accessToken,
       fetch,
     };
     const result = await step(request.op, () => relayProvider(request, options));
-    const progress = await advance(ticket, flow, request, result);
-    const response = await sealResponse(packet.replyKey, context, result);
+    const { answer, next: progress } = await advance(ticket, flow, request, result);
     live(ticket, id);
-    await store.swap(claim, "pending", { ticket, privateKey, next: index + 1, flow: progress });
-    return response;
+    await store.swap(claim, "pending", { ticket, next: index + 1, flow: progress });
+    return answer;
   });
 }
 
-function webSession(input) {
-  const session = admitProviderSession(input);
-  check(session.profile.connectionId === connectionId);
-  check(tokenClaims(session.accessToken, 0).client_id === "web");
-  return session;
+// The session and the key of the account, both for the same user.
+function connectionOf({ tokens, deviceIdentifier, binding, kdf }, userKey, securityVersion) {
+  const { userId, email, accountVersion, profile: server } = binding;
+  const session = admitProviderSession({
+    ...binding,
+    ...tokens,
+    deviceIdentifier,
+    kdf,
+    minimumSecurityVersion: securityVersion,
+  });
+  check(session.expiresAt > Date.now());
+  const metadata = { userId, connectionId, accountVersion, securityVersion };
+  return { session, enrollment: { metadata, email, profile: server, userKey } };
 }
 
-function validDigest(digest) {
-  check(typeof digest === "string" && /^[a-f0-9]{64}$/u.test(digest));
-}
-
-function admitUnlocked(enrollment, ticket) {
-  exact(enrollment, ["metadata", "email", "profile", "userKey"]);
-  const { metadata, userKey } = enrollment;
-  exact(metadata, ["userId", "connectionId", "accountVersion", "securityVersion"]);
-  check(same(enrollment.profile, profile(ticket)) && metadata.connectionId === connectionId);
-  check(typeof enrollment.email === "string" && enrollment.email.length <= 320);
-  check(typeof userKey === "string" && userKey.length > 0 && userKey.length <= 4096);
-  check(
-    ["v1", "v2"].includes(metadata.accountVersion) && [1, 2].includes(metadata.securityVersion),
-  );
-}
-
-/** Connects the account that the owner has unlocked in the browser. */
-export async function finish({ store, fetch, openSnapshot }, id, payload) {
+/**
+ * Connects the account whose key the owner has opened in the browser. `digest` names
+ * the content that the browser verified, with its signed security version.
+ */
+export async function finish({ store, fetch, openSnapshot }, id, unlocked) {
   return guarded(async () => {
     const prior = await pending(store, id);
-    const { ticket, privateKey, flow } = prior.value;
+    const { ticket, flow } = prior.value;
     check(flow?.step === "stage");
-    const packet = await unseal(privateKey, "vault", binding(ticket, "stage"), payload);
-    exact(packet, ["session", "enrollment", "digest"]);
-    const { digest, enrollment } = packet;
-    validDigest(digest);
-    admitUnlocked(enrollment, ticket);
-    const session = webSession(packet.session);
-    check(same(session.profile, profile(ticket)) && session.email === flow.email);
-    check(session.userId === flow.userId && session.deviceIdentifier === flow.deviceIdentifier);
-    check(session.accountVersion === flow.accountVersion && same(session.kdf, flow.kdf));
-    check(digest === flow.digests[session.minimumSecurityVersion - 1]);
-    check((await fingerprint(session.accessToken)) === flow.access);
-    check((await fingerprint(session.refreshToken)) === flow.refresh);
-    session.expiresAt = Math.min(session.expiresAt, flow.expiresAt);
-    check(session.expiresAt > Date.now());
+    const { userKey, securityVersion, digest } = unlocked;
+    check(typeof userKey === "string" && userKey.length > 0 && userKey.length <= 4096);
+    check([1, 2].includes(securityVersion));
+    check(typeof digest === "string" && digest === flow.digests[securityVersion - 1]);
+    const { session, enrollment } = connectionOf(flow, userKey, securityVersion);
 
     // From here on nobody can send this step again. Only the call that got this far
     // may clean up, so a replay cannot end a connection that succeeded.

@@ -1,59 +1,68 @@
 # Recludat design
 
 A managed browser needs to sign in without receiving the owner's Bitwarden
-master password. The management Worker offers five read tools, seventeen tools
-that each make one typed change and a separate
-[owner registration page](management.md). Register only in a trusted
-browser outside AI control. A browser MCP operates the managed browser.
-It receives no vault RPC or enrollment UI. Only the private Worker that hosts
-the browser does. See the [verification record](research/README.md) for tests
-and remaining limits.
+master password. Recludat offers five read tools, seventeen tools that each make
+one typed change and a separate [owner registration page](management.md).
+Register only in a trusted browser outside AI control. A browser MCP operates
+the managed browser. It receives no vault RPC or enrollment UI. Only the private
+Worker that hosts the browser does. See the [verification
+record](research/README.md) for tests and remaining limits.
 
 ## Responsibilities
 
 | Component | Authority | Constraints |
 | --- | --- | --- |
 | Owner enrollment page | Open the existing user symmetric key (USK) inside the owner's browser | Separate authenticated session outside AI control, recording and browser snapshots |
-| Vault | Provider authentication and refresh, a fixed list of changes, decryption of one account, answers to authorized requests | No public endpoint. Returns no key, provider token, seed or full record |
+| Vault, the Durable Object | Provider authentication and refresh, a fixed list of changes, decryption of one account, answers to authorized requests | Checks every caller itself. Returns no key, provider token, seed or full record. Only the owner page gets the encrypted account, once during enrollment |
 | Pateat in a managed browser | Enumerate the entire connected catalog and use selected logins, cards and identities | Enforce browser, account, item, site and field choices in the trusted extension |
-| Recludat MCP | Search, get visible item data and enumerate folders | Owner Access application, explicit disclosure rules and a separate binding for changes |
+| Recludat MCP | Search, get visible item data and enumerate folders | Owner Access application, explicit disclosure rules and a closed list of changes |
 | Browser MCP | Browser operations | Cannot choose a vault role, proxy arbitrary RPC or fetch the catalog |
 
-Vault runs as a private Worker. The management Worker exposes only
-the authenticated `/mcp` and `/enroll` surfaces. Never publish a development
-or preview subdomain. Named
-[service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
-and their fixed properties select each caller's capabilities. An argument,
-browser profile, user-provided connection ID or URL cannot do so. Access
-validates the owner at the edge. The Worker validates the signature, issuer,
-owner, audience and expiry independently. It accepts a dedicated browser
-audience for enrollment and a different audience for MCP. The managed
-extension needs its own authenticated transport to the `Browser` entrypoint.
+One Worker, `recludat`, holds all of this. Its [router](../workers/http.mjs)
+serves only the authenticated `/mcp` and `/enroll` surfaces. Never publish a
+development or preview subdomain. Everything that lasts is in one Durable Object
+of the class `Vault`. Until 2027-01-02 there were three Workers. Sync held the
+provider session and Vault the user key, each under a key of its own, and a
+third one served the tools and the page. All three were changed by the same
+deployment, so the split protected little. It needed two revisions that had to
+agree, tokens between the Workers and a second round trip for each read. The
+owner approved [the plan](https://github.com/risu729/recludat/issues/159) that
+joins them.
 
-Vault has one Durable Object with everything that lasts. Until 2027-01-02 a
-second Worker, Sync, held the provider session under a key of its own, and Vault
-held the user key. Both keys had to be changed by the same deployment, so the
-split protected little. It needed two revisions that had to agree, a token
-between the Workers and a second round trip for each read. The owner approved
-[the plan](https://github.com/risu729/recludat/issues/159) that joins them, and
-later puts the MCP Worker into the same one.
+The object can be reached by other code than the router, for example by another
+Worker with a binding to it. It therefore authenticates every caller itself,
+before it touches the account, and each public method takes the proof for that.
+What the router or an entrypoint has checked counts for nothing there. An
+argument, browser profile, user-provided connection ID or URL cannot select a
+permission.
 
-Vault identifies the calling Worker by a
-[token from Cloudflare](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/).
-The caller has one binding for each permission, and each token is valid for five
-minutes. Every public method of the Durable Object takes the token and, before
-it touches the account, [checks](../workers/caller.mjs) the signature, the
-issuer, the exact audience and the ID of the Worker. It accepts only a deployed
-Worker. The entrypoints pass the token on and prove nothing by themselves,
-because other code could reach the object too. Each operation on an account
-still checks the current enrollment. The audiences are `read-v1`, `write-v1`,
-`enroll-v1`, `browser-v1` and `kogane-login-v1`. Without a valid token there is
-no answer, also while Cloudflare's signing keys cannot be read. The owner page
-is then unavailable too, and the owner can end the session at the provider
-instead. Vault keeps the keys for up to an hour to bridge a short failure.
-Before the token was required, a
+| Methods | Proof |
+| --- | --- |
+| `read`, `change` | The owner's sign-in to the Access application of the tools |
+| `owner` | The owner's sign-in to the Access application of the owner page |
+| `browser` | The token of the Worker in `LUSTRET_WORKER_ID`, for the audience `recludat/browser-v1` |
+| `login`, `assertion` | The token of a Worker in `KOGANE_WORKER_IDS`, for the audience `recludat/kogane-login-v1` |
+
+Access signs the owner in at the edge and adds a token to each request. The
+[check](../workers/access.mjs) of that token verifies the signature, issuer,
+owner, audience and expiry. The router makes it before it parses anything, and
+the object makes it again. A token for one of the two applications opens nothing
+of the other.
+
+Another Worker is identified by a
+[token from Cloudflare](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/),
+which is valid for five minutes. The object [checks](../workers/caller.mjs) the
+signature, the issuer, the exact audience and the ID of the Worker. It accepts
+only a deployed Worker. The properties of a
+[service binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
+are settings and prove nothing. Before the token was required, a
 [trial](research/README.md#december-25--tokens-that-identify-a-worker) tested it
 on the deployed Workers.
+
+Without a valid proof there is no answer, also while the signing keys of Access
+or Cloudflare cannot be read. The owner page is then unavailable too, and the
+owner can end the session at the provider instead. Recludat keeps the keys in
+memory for some time to bridge a short failure.
 
 Lustret's browsers run near Japan. The object therefore has the
 [location hint](https://developers.cloudflare.com/durable-objects/reference/data-location/#provide-a-location-hint)
@@ -68,10 +77,9 @@ never edited. An older release refuses a database of a newer one.
 Callers get the same answer to every failure. The reason goes only to the
 [logs](logs.md), which hold no value of the vault.
 
-Two bindings come from outside this repository.
-[Lustret](#managed-pateat) opens `Browser`, for the audience `browser-v1`. The
-Workers of [Kogane](#logins-for-kogane) send the token with their call, for the
-audience `kogane-login-v1`.
+Two bindings come from outside this repository. [Lustret](#managed-pateat) opens
+`Browser`, and the Workers of [Kogane](#logins-for-kogane) open `KoganeLogin`.
+Both send the token with their call.
 
 Rust and WebAssembly do not hide secrets from their hosts. Trust includes the
 enrollment page and its publisher, the managed transport, Pateat, Vault and
@@ -93,40 +101,40 @@ apply even though no MCP tool returns a saved password.
 ## Enrollment and freshness
 
 One installation has one connected account. The enrollment flow in
-[registration.mjs](../enrollment/registration.mjs) is separate from Pateat.
-The [lower-level unlock test](../tests/enrollment.test.mjs) retains the
-standalone owner comparison. The
-[full HTTPS test](../tests/owner-connection.test.mjs) exercises the Worker
-builds, browser and encrypted durable state with a simulated provider.
+[registration.mjs](../enrollment/registration.mjs) is separate from Pateat. The
+[lower-level unlock test](../tests/enrollment.test.mjs) retains the standalone
+owner comparison. The [full HTTPS test](../tests/owner-connection.test.mjs)
+exercises the built Worker, browser and encrypted durable state with a simulated
+provider.
 
 1. Issue a fresh four-minute challenge for the server that the owner selects: a
    region of Bitwarden's cloud or the exact HTTPS origin of a
    [Vaultwarden server](management.md#a-vaultwarden-server). The ticket holds
-   that server, and nothing changes it later. Bind all requests to the same
-   connection, grant ID, step and expiry. Vault creates a P-256 recipient and
-   keeps its private part protected. The
-   [protection profiles](../workers/protection.mjs) use the maintained JOSE
-   library, ECDH-ES and A256GCM for delivery, and direct A256GCM at rest.
-   Recipient encryption alone cannot establish the sender's identity. The owner
-   application, its publisher and the authenticated bindings are trusted.
-   Reserve each step durably before a provider request.
-2. Derive the verifier and open the user symmetric key in a disposable
-   Worker in the owner's browser. The approved hosted flow relays the
-   verifier and any one-time codes through Vault during sign-in. Neither
-   is stored. The plaintext password never enters a server request. A
-   password verifier can authorize a login. This is an explicit trust in
-   Vault. The browser then seals the provider session and the user key for it in
-   one message. The user ID, email, account version, connection, server and
-   initial record digest must agree. Reject a changed digest
-   during activation even when the change would be allowed later.
+   that server, and nothing changes it later. Each request names the attempt and
+   its step. The object gives no step twice and reserves each one durably before
+   a provider request.
+2. Derive the verifier and open the user symmetric key in a disposable Worker in
+   the owner's browser. The approved hosted flow relays the verifier and any
+   one-time codes through Vault during sign-in. Neither is stored. The plaintext
+   password never enters a server request. A password verifier can authorize a
+   login. This is an explicit trust in Vault. Vault keeps the provider's tokens
+   to itself, in the protected record of the attempt. The browser gets the
+   account as the provider encrypted it, without the tokens, and sends back the
+   user key, the signed security version and a digest of what it has verified.
+   The digest must be one that Vault has computed from its own answer. Reject
+   changed content during activation even when the change would be allowed
+   later. These messages have no encryption of their own besides HTTPS. Until
+   2027-01-02 they did, because another Worker stood between the page and Vault.
 3. One SQLite Durable Object holds the account as one protected record: the
    session, the user key, the digest of the last content and the snapshot ID.
-   Every step replaces it with one conditional write, so a delayed step loses
-   against a later one. The last step reads the account from the provider with
-   the new session, verifies every item with the SDK, and only then connects it.
-   If anything fails there, it clears the attempt. An unfinished attempt expires
-   after four minutes. The database keeps no full snapshot. It does keep the
-   encrypted [earlier states](#replacing-values) of items that Recludat changed.
+   [WebCrypto](../workers/protection.mjs) seals it with A256GCM and a random IV,
+   for exactly this place, generation and state. Every step replaces it with one
+   conditional write, so a delayed step loses against a later one. The last step
+   reads the account from the provider with the new session, verifies every item
+   with the SDK, and only then connects it. If anything fails there, it clears
+   the attempt. An unfinished attempt expires after four minutes. The database
+   keeps no full snapshot. It does keep the encrypted
+   [earlier states](#replacing-values) of items that Recludat changed.
 4. Ordinary edits flow into reads automatically.
    [One module](../workers/vault/account.mjs) asks the provider for the account.
    It obtains the complete account directly over HTTPS on each read, which only
@@ -177,7 +185,7 @@ connection.
 
 | Hypothetical exposure | Consequence and response |
 | --- | --- |
-| Management Worker or enrollment publisher | Assume exposure of all permitted reads and unwanted use of the typed changes. A changed publisher could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
+| Recludat's Worker, or a credential that can deploy it | Assume exposure of the whole vault and of the provider session. A changed Worker could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
 | Listed Worker of Kogane | It could use what the items release to it, and act in the accounts that it signs in to. Remove its ID from those items and from the list, end its sessions at the sites and look for passkeys added there, and replace the released passwords. |
 | Lustret's Worker, or a credential that can deploy it | It could read the whole catalog and every password, current TOTP code and passkey assertion in it, every card with its number and security code, and the phone number and custom fields of every identity. Vault cannot tell an invented launch from a real one. Unset `LUSTRET_WORKER_ID`, release, replace every login in the vault and have the cards reissued. |
 | Site cookie, Chrome or site TLS termination | Revoke affected site sessions and assess any values visible while filling. |
@@ -494,13 +502,13 @@ publishes both packages at one semantic version through GitHub OIDC.
 ## Recludat MCP and changes
 
 The [management contract](management.md#tool-contract) implements five read
-tools and seventeen changes. The MCP Worker owns policy. Each binding serves one
-purpose, and the read binding cannot change anything. No client can read
-passwords, hidden values, earlier ones of either, TOTP seeds, full card numbers,
-security codes or private keys. It sees that they exist, with their
-[length and kinds of characters](management.md#hidden-values). Cards show only
-the [first six and last four digits](management.md#card-numbers). Notes, URL
-queries, identity documents and other ordinary values can contain sensitive
+tools and seventeen changes. The [tools](../workers/mcp) own the policy. Reads
+and changes are separate methods of Vault, and `read` cannot change anything. No
+client can read passwords, hidden values, earlier ones of either, TOTP seeds,
+full card numbers, security codes or private keys. It sees that they exist, with
+their [length and kinds of characters](management.md#hidden-values). Cards show
+only the [first six and last four digits](management.md#card-numbers). Notes,
+URL queries, identity documents and other ordinary values can contain sensitive
 data. Never search a secret as a yes/no oracle.
 
 The owner chose on 2026-12-24 to describe them. Before, a hidden field left no
@@ -511,10 +519,10 @@ a field that is a URL with credentials. An item read returns the item together
 with the newest kept versions from one fetch of the account, so both belong to
 the same snapshot.
 
-Vault runs the search, not the MCP Worker. One request reads the account once
+Vault runs the search, not the tool. One request reads the account once
 and opens its items once. The WASM module first reduces each item to what an
 item read shows, and the [search](../workers/vault/search.mjs) sees only that.
-Only matching items and the values that matched leave Vault. The MCP Worker and
+Only matching items and the values that matched leave Vault. The tool and
 Vault check the request against the [same schema](../workers/filter.mjs). In a
 local test in Node, a search of 371 synthetic logins took about 0.1 seconds and
 one of 2,000 about 0.7 seconds, without network time. The limit of 2,000 bounds
@@ -543,8 +551,7 @@ personal items only.
 | Set or clear values, restore values from a version | `PUT /ciphers/{id}` | See [replacing values](#replacing-values) |
 | Add and remove URIs, restore the URIs of a version | `PUT /ciphers/{id}` | A URI to remove is not visible in the item |
 
-1. **Authorize.** The MCP Worker uses the `CHANGES` binding with the properties
-   `recludat-mcp` and `write-v1` and a token for that audience. A request names
+1. **Authorize.** The tool passes on the owner's sign-in. A request names
    one operation, its typed values and the snapshot of the client's last read or
    change. A different current snapshot stops it, and the refusal does not
    return the current one. The client has to read again. One call can therefore
@@ -784,10 +791,11 @@ to offer the read tool `list_changes`, also through the MCP Portal.
   revision date does not identify one. Not every change advances the date. A
   record may have been deleted or have expired. `client` is always `unknown`,
   because all MCP clients behind the Portal share one grant.
-- **Access.** Records are read through the read binding and only while an
-  account is connected. They are listed for that account's user ID, so a new
-  enrollment of the same account shows them again. Any client that can read the
-  vault can read all of them. Listing contacts no provider and changes nothing.
+- **Access.** Records are read like items, with the owner's sign-in, and only
+  while an account is connected. They are listed for that account's user ID, so
+  a new enrollment of the same account shows them again. Any client that can
+  read the vault can read all of them. Listing contacts no provider and changes
+  nothing.
 - **Deletion.** An alarm deletes a record after one year. The owner page deletes
   all records together with the kept item versions.
 
