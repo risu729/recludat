@@ -501,6 +501,38 @@ test("Search reads what get_item shows and ignores every hidden or secret value"
     }
   }));
 
+test("A search withholds a field with URL credentials or an authenticator key but finds its name", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const user = ["owner", "needle"].join(":") + "@";
+    const nothing = { length: null, characters: null };
+    const key = { length: 31, characters: ["lowercase", "uppercase", "symbols"] };
+    for (const [value, hidden] of [
+      ["https://" + user + "link.example.test/", nothing],
+      // These hosts are not valid, so not every parser sees the credentials.
+      ["https:/" + user + "xn--a.test/", nothing],
+      ["https:\\\\" + user + "xn--a.test/", nothing],
+      ["otpauth://totp/needle?secret=AB", key],
+    ]) {
+      const data = structuredClone(prepared);
+      data.ciphers[0].fields = [
+        { name: seal(enrollment, "Link"), type: 0, linkedId: null, value: seal(enrollment, value) },
+      ];
+      const api = await service(data, enrollment);
+      const search = async (input) =>
+        (await readTool("search_items", input, api.read, clock)).items;
+      for (const input of [
+        { query: "needle" },
+        { query: "owner" },
+        { fields: [{ name: "link", value: "needle" }] },
+        { fields: [{ name: "link", match: "missing" }] },
+      ])
+        assert.deepEqual(await search(input), [], value);
+      const [row, ...others] = await search({ fields: [{ name: "link" }] });
+      assert.equal(others.length, 0);
+      assert.deepEqual(row.fields, [{ type: "text", name: "Link", hidden }]);
+    }
+  }));
+
 test("One unusual item does not stop a search of the others", () =>
   compare("v1", async ({ prepared, enrollment }) => {
     const encode = (text) => seal(enrollment, text);

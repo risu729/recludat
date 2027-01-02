@@ -10,7 +10,7 @@ import {
 } from "../packages/provider/src/passkeys/index.ts";
 import { concealed, dataOf, unavailable } from "./wire.mjs";
 
-// Opening items costs CPU time. One search opens at most this many.
+// Opening items costs memory and CPU time. One search opens at most this many.
 export const scanLimit = 2000;
 
 // This metadata comes exclusively from the verified envelope. Never accept
@@ -29,7 +29,7 @@ function managementRead({ encryptedMetadata: { folders, collections } }, selecti
       .filter((group) => group.hidePasswords === false)
       .map((group) => [group.id.toLowerCase(), group.organizationId.toLowerCase()]),
   );
-  if (op === "search") return { op, collections: permitted };
+  if (op === "search") return { op, collections: permitted, filter: selection.filter };
   return { op, collections: permitted, totp: selection.totp, nowMs: selection.nowMs };
 }
 
@@ -177,7 +177,8 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
   };
   const opened = await openSnapshot(JSON.stringify(args));
   try {
-    const { securityVersion, items } = JSON.parse(opened.describe());
+    // Only a search has the last two.
+    const { securityVersion, items, scanned, unopened } = JSON.parse(opened.describe());
     if (verifyManagement) {
       // Verify every supported cipher before activation. Never hand this
       // unrestricted verification handle to the management read path.
@@ -191,6 +192,8 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
     }
     return {
       items,
+      scanned,
+      unopened,
       securityVersion,
       uriContext: data.uriMatchContext,
       opened,

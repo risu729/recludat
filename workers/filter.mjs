@@ -1,14 +1,15 @@
 // The search request, as the MCP Worker accepts it and Vault checks it again.
 import * as v from "valibot";
-import { spellings } from "./spelling.mjs";
 
 const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
-// Text of marks alone, such as "-", would match everything.
+// The search leaves out marks, spaces and characters without a shape of their
+// own. Text of these alone, such as "-", would match everything.
+const searched = /[^\s\p{Pd}−~・(),、\p{Cf}\p{Variation_Selector}]/u;
 const words = v.pipe(
   v.string(),
   v.minLength(1),
   v.maxLength(256),
-  v.check((text) => spellings(text).every(Boolean)),
+  v.check((text) => text.isWellFormed() && searched.test(text.normalize("NFKC"))),
 );
 const oneOrMore = v.union([words, v.pipe(v.array(words), v.minLength(1), v.maxLength(10))]);
 const field = v.pipe(

@@ -3,9 +3,7 @@
 import * as v from "valibot";
 import { searchFilter } from "../filter.mjs";
 import { openProvider, scanLimit } from "../provider.mjs";
-import { shownField } from "../visible.mjs";
 import { check, concealed, exact, fingerprint } from "../wire.mjs";
-import { search } from "./search.mjs";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 
@@ -29,32 +27,40 @@ function validateRequest(request) {
   check(offset === 0 || snapshot !== null);
 }
 
-function makeReply(snapshot, request, data, items) {
+function makeReply(snapshot, request, data, { items, scanned, unopened }) {
   // Count omissions in the entire verified envelope before slicing or
   // filtering. A later omission must be visible even on an empty first page.
-  // Null stands for an item that does not open, known only once it was tried.
-  const unopened = items.filter((item) => item === null).length;
-  const unsupportedCount = data.unavailableItems.length + unopened;
+  // An item that does not open is known only once it was tried, in a search.
+  const unsupportedCount = data.unavailableItems.length + (request.op === "search" ? unopened : 0);
   if (request.op === "item") {
     check(items.length === 1 && items[0].id === request.id);
     check(request.totp || items[0].totp === null);
-    const [item] = items;
-    const fields = item.fields.map(shownField);
-    return { snapshot, unsupportedCount, item: { ...item, fields } };
+    return { snapshot, unsupportedCount, item: items[0] };
   }
   const { offset } = request;
   const source = request.op === "folders" ? data.encryptedMetadata.folders : data.ciphers;
   const total = source.length;
   check(offset < total || (offset === 0 && total === 0));
-  const scan = request.op === "search" ? scanLimit : 64;
-  check(items.length === Math.min(scan, total - offset));
-  for (const [index, item] of items.entries()) {
-    check(item === null || item.id === source[offset + index].id.toLowerCase());
-  }
   const page = { snapshot, unsupportedCount, offset, total };
-  if (request.op === "folders") return { ...page, items };
-  const { rows, scanned } = search(items, request.filter);
-  return { ...page, next: offset + scanned, items: rows };
+  if (request.op === "folders") {
+    check(items.length === Math.min(64, total - offset));
+    for (const [index, item] of items.entries()) {
+      check(item.id === source[offset + index].id.toLowerCase());
+    }
+    return { ...page, items };
+  }
+  // A search stops early only when its rows are full.
+  const size = Math.min(scanLimit, total - offset);
+  check(Number.isSafeInteger(scanned) && scanned <= size);
+  check(items.length === 0 ? scanned === size : scanned >= items.length);
+  check(Number.isSafeInteger(unopened) && unopened >= 0 && unopened <= size);
+  check(items.length <= (request.filter.limit ?? 100));
+  // The rows that the search kept, in the order of the scanned items.
+  const found = source.slice(offset, offset + scanned).map(({ id }) => id.toLowerCase());
+  const rows = new Set(items.map(({ id }) => id));
+  check(found.filter((id) => rows.has(id)).join() === [...rows].join());
+  check(rows.size === items.length);
+  return { ...page, next: offset + scanned, items };
 }
 
 function checkCode(code, now) {
@@ -82,11 +88,11 @@ export async function manage({ state, confirm, openSnapshot }, request, clock = 
     const selection =
       read.op === "item"
         ? { op: read.op, item: read.id, totp: read.totp, nowMs: read.totp ? clock() : 0 }
-        : { op: read.op, offset: read.offset };
+        : { op: read.op, offset: read.offset, filter: read.filter };
     const provider = await openProvider(openSnapshot, data, enrollment, selection);
     let reply;
     try {
-      reply = makeReply(snapshot, read, data, provider.items);
+      reply = makeReply(snapshot, read, data, provider);
     } finally {
       provider.close();
     }
