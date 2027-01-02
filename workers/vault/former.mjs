@@ -2,7 +2,7 @@
 // they can open their rows, so `recludat-vault` hands them out in pages ordered by
 // ID. This file, its bindings and its entry in `kv` go before that Worker does.
 // docs/management.md has the whole procedure.
-import { contentOf, digestOf } from "../cipher.mjs";
+import { contentOf } from "../cipher.mjs";
 import { timed } from "../log.mjs";
 import { check, unavailable } from "../wire.mjs";
 
@@ -24,12 +24,12 @@ async function answerOf(call) {
 }
 
 // A row that the former Workers could not open has null in place of its value.
-async function versionOf({ record, note, ...row }) {
+function versionOf({ record, note, ...row }) {
   if (record === null || note === null) return null;
   const { base, op, written, source } = note;
   const item = JSON.parse(record);
   // The note names the item that it belongs to.
-  if ((await digestOf(contentOf(item))) !== base) return null;
+  if (contentOf(item) !== base) return null;
   return { ...row, item, op, written, source };
 }
 
@@ -71,7 +71,7 @@ export function takeOver({ storage, versions, receipts, open }) {
   const run = async () => {
     using former = await answerOf(open());
     const version = async (row) => {
-      const value = await versionOf(row);
+      const value = versionOf(row);
       return value && (await versions.seal(value));
     };
     await copy("versions", (after) => former.versions(after), version, versions);

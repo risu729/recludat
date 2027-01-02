@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Log, LogLevel, Miniflare } from "miniflare";
-import { contentOf, digestOf } from "../workers/cipher.mjs";
+import { initSync } from "../.build/bw_client.js";
 import { giveUp, takeOver } from "../workers/vault/former.mjs";
 import { reasonOf } from "../workers/wire.mjs";
 import { Receipts } from "../workers/vault/receipts.mjs";
@@ -13,16 +14,21 @@ import { database } from "./registered.mjs";
 import { fixture, output, service, text } from "./runtime.mjs";
 import { callers, keysAddress, network, relay, signingKeys, tester } from "./signer.mjs";
 
+initSync({ module: new WebAssembly.Module(readFileSync(".build/bw_client_bg.wasm")) });
+
 const newKey = () => randomBytes(32).toString("base64url");
 const user = crypto.randomUUID();
 const byId = (rows) => rows.toSorted((left, right) => (left.id < right.id ? -1 : 1));
 
-async function version(index) {
+function version(index) {
   const id = crypto.randomUUID();
   const itemId = crypto.randomUUID();
-  const item = { id: itemId, organizationId: null, type: 1, name: "2.synthetic" + index };
+  // The former Workers hashed the properties with a value, in the order of their names.
+  const content = { id: itemId, name: "2.synthetic" + index, type: 1 };
+  const base = createHash("sha256").update(JSON.stringify(content)).digest("hex");
+  const item = { ...content, organizationId: null };
   const written = [{ field: "username", name: null }];
-  const note = { op: "set-values", base: await digestOf(contentOf(item)), written, source: null };
+  const note = { op: "set-values", base, written, source: null };
   const savedAt = Date.now() - 1000 * index;
   return { id, userId: user, itemId, savedAt, record: JSON.stringify(item), note };
 }
@@ -58,7 +64,7 @@ async function setup(t) {
     receipts: new Receipts(storage, newKey()),
   };
   const rows = {
-    versions: byId(await Promise.all(Array.from({ length: 23 }, (_, index) => version(index)))),
+    versions: byId(Array.from({ length: 23 }, (_, index) => version(index))),
     changes: byId(Array.from({ length: 101 }, (_, index) => change(index))),
   };
   const run = (source = former(rows)) => takeOver({ storage, ...kept, open: async () => source });
@@ -93,7 +99,7 @@ test("The saved history arrives whole, with its times, and once", async (t) => {
 
 test("An interrupted copy continues at its last page and leaves own rows alone", async (t) => {
   const { versions, receipts, rows, run } = await setup(t);
-  const own = { ...(await version(0)), op: "archive", written: [] };
+  const own = { ...version(0), op: "archive", written: [] };
   await versions.save({ ...own, item: JSON.parse(own.record) });
   const good = former(rows);
   const asked = [];
@@ -176,7 +182,7 @@ test("A former Worker that does not answer ends the attempt", async (t) => {
 });
 
 test("Opening the owner page copies the history inside the Worker and shows its size", async () => {
-  const rows = { versions: [await version(0), await version(1)], changes: [change(1)] };
+  const rows = { versions: [version(0), version(1)], changes: [change(1)] };
   const source = `import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 const rows = ${JSON.stringify(rows)};
 class Grant extends RpcTarget {
