@@ -30,7 +30,8 @@ const shape = {
   status: /^(?:\d{3}|[a-z-]{1,30})$/u,
   reason: code,
   answer: code,
-  worker: /^[a-z][a-z0-9-]{0,31}$/u,
+  // An alias and never an ID.
+  worker: /^(?![0-9a-f]{32}$)[a-z][a-z0-9-]{0,31}$/u,
   audience: /^(?:tools|enrollment|recludat\/[a-z0-9-]{1,30})$/u,
   sent: /^(?:true|false)$/u,
   ahead: /^\d{1,2}$/u,

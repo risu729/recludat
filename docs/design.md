@@ -398,9 +398,11 @@ may ask at all, as `vpass=<Worker ID>,chat=<Worker ID>`. It turns the verified
 ID into the alias for the items. A Worker that is deleted and created again has
 a new ID, and then only the setting changes. An alias has at most 32 lowercase
 letters, digits and hyphens and begins with a letter. It cannot be one of the
-five names above or look like an ID. A build with a wrong or repeated entry
-fails. Until 2027-01-02 the items had the IDs themselves, and nobody could read
-from an item which Worker it meant.
+five names above or look like an ID. Do not use the name of a released field
+either: with a Worker called `pin`, a comma instead of `+` in
+`vpass+username,pin+password` gives it the password. A build with a wrong or
+repeated entry fails. Until 2027-01-02 the items had the IDs themselves, and
+nobody could read from an item which Worker it meant.
 
 Two places outside the calling Worker must therefore allow it, the setting and
 the item. The setting stays because the change tools can also write the field.
@@ -460,13 +462,15 @@ plain value. It names no other item and no other Worker.
   reaches only the Workers that it can concern. One in the entry of another
   Worker, such as `chat+card=`, is ignored. One in the entry of the calling
   Worker, or in any wrong entry with its alias as a word, makes the whole answer
-  `unsupported`. So does text without a listed alias after the caller's entry,
-  such as `password` in `vpass+username,password`, because it may belong to the
-  release. Any other mistake that does not tell which Worker it means, such as
-  `vpas+password`, stops the answer only if that would be `none`. It then does
-  not look like a missing item. An alias that has left the list is such a
-  mistake too, so remove it from the items. A field that is hidden or occurs
-  twice is a mistake as a whole, and concerns a Worker if its alias is in it.
+  `unsupported`. So does text that is no entry of its own after the caller's
+  entry, such as `password` in `vpass+username,password`, because it may belong
+  to the release. In `chat+card=main vpass+password` the comma before a listed
+  alias is missing, which is a mistake for both Workers. Any other mistake that
+  does not tell which Worker it means, such as `vpas+password`, stops the answer
+  only if that would be `none`. It then does not look like a missing item. An
+  entry with an alias that is not listed yet, or no longer, counts the same. It
+  never stops the entries beside it. A field that is hidden or occurs twice is a
+  mistake as a whole, and concerns a Worker if its alias is in it.
 - An empty `recludat` field releases nothing and is no mistake, so clearing it
   takes a release back. If an item only may match the page, its mistakes are
   ignored, because they would stop every page. A correct entry for the caller
@@ -548,7 +552,7 @@ personal items only.
 | Change | Provider request | Refused when |
 | --- | --- | --- |
 | Create a login with a generated password | `POST /ciphers` | The folder does not exist |
-| Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible value is one that reads would hide, such as an authenticator seed, the field is a `kogane` field that [could not release anything](#logins-for-workers), or the update would lose data |
+| Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible value is one that reads would hide, such as an authenticator seed, the field is a `recludat` field that [could not release anything](#logins-for-workers), or the update would lose data |
 | Create a secure note | `POST /ciphers` | The folder does not exist |
 | Create a card, an identity, an SSH key, a bank account, a driver's license or a passport | `POST /ciphers` | The folder does not exist, a date, PIN or account type has a form that Bitwarden's apps cannot show or edit, the SDK cannot read the SSH key, or the server has not turned the type on |
 | Create a folder | `POST /folders` | The exact name exists |

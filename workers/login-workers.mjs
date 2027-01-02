@@ -11,7 +11,8 @@ export const mark = "recludat";
 const id = /^[0-9a-f]{32}$/u;
 const alias = /^[a-z][a-z0-9-]{0,31}$/u;
 // The same rule as in crates/recludat-core/src/release.rs.
-const isAlias = (text) => alias.test(text) && !id.test(text) && ![...parts, mark].includes(text);
+export const isAlias = (text) =>
+  alias.test(text) && !id.test(text) && ![...parts, mark].includes(text);
 
 /** The IDs by alias, from "<alias>=<Worker ID>,...". An empty text lists none. */
 export function loginWorkers(text) {

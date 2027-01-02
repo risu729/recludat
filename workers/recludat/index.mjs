@@ -143,8 +143,14 @@ export class Vault extends DurableObject {
       log("login request not valid", { operation });
       return { status: "refused" };
     }
+    let workers;
     try {
-      const workers = loginWorkers(this.env.LOGIN_WORKERS);
+      workers = loginWorkers(this.env.LOGIN_WORKERS);
+    } catch (error) {
+      log("login not answered", { operation, error });
+      return { status: "unavailable" };
+    }
+    try {
       const id = await this.#caller(token, "worker-login-v1", [...workers.values()]);
       if (!id) return { status: "refused" };
       const listed = [...workers.keys()];

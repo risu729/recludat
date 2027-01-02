@@ -8,7 +8,7 @@ import {
 import { mapLocalPasskeyCredentials } from "../../packages/provider/src/passkeys.ts";
 import { createBitwardenUriMatcher } from "../../packages/provider/src/uri.ts";
 import { openProvider, readField, signSelection } from "../provider.mjs";
-import { mark, parts } from "../login-workers.mjs";
+import { isAlias, mark, parts } from "../login-workers.mjs";
 import { connectionId } from "../ticket.mjs";
 import { check, exact } from "../wire.mjs";
 
@@ -90,9 +90,13 @@ async function custom(provider, item, name) {
 }
 
 // The names of what one entry of a mark releases, or undefined if the entry is
-// wrong. A name has the text that the mark gives it, or undefined.
-function namesOf(entry) {
+// wrong. A name has the text that the mark gives it, or undefined. A listed
+// alias that ends a part behind a space begins the next entry, whose comma is
+// missing, as in "chat+card=main vpass+password".
+function namesOf(entry, listed) {
   if (entry.length === 0) return undefined;
+  const joined = (part) => listed.includes(/[\s;]([a-z0-9-]+)$/u.exec(part)?.[1]);
+  if (entry.slice(0, -1).some(joined)) return undefined;
   const names = new Map();
   for (const part of entry) {
     const [name, ...text] = part.split("=");
@@ -115,18 +119,18 @@ const mentions = (text, alias) =>
 // What a mark says to one Worker. `names` is what it releases to it. `wrong`
 // tells of a mistake that concerns this Worker, and `unclear` of one that may
 // concern any. A mistake in the entry of another Worker is not its business,
-// unless this one's alias is in there, as after a forgotten comma. Text without a
-// listed alias belongs to the entry before it, because its comma may be part of a
-// release.
+// unless this one's alias is in there, as after a forgotten comma. Text that is no
+// entry of its own belongs to the one before it, because its comma may be part of
+// a release. An entry may name a Worker that is not listed yet, or no longer.
 function read(value, { alias, listed }) {
   let names;
   let unclear = false;
   let owner;
   for (const entry of value.split(",")) {
     const [name, ...rest] = entry.split("+").map((part) => part.trim());
+    const released = isAlias(name) ? namesOf(rest, listed) : undefined;
     const known = listed.includes(name);
-    if (known) owner = name;
-    const released = known ? namesOf(rest) : undefined;
+    if (known || released) owner = name;
     if (!released && (owner === alias || mentions(entry, alias))) return { wrong: true };
     if (name === alias) {
       if (names) return { wrong: true };

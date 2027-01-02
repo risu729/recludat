@@ -133,6 +133,9 @@ test("A mistake that names the asking Worker stops its answer", async () => {
     [released(other + "+username", worker + "+username", "password")],
     [released(withPassword(other) + " " + withPassword(worker))],
     [released(withPassword(other) + "\n" + withPassword(worker))],
+    [released(other + "+card=main " + withPassword(worker))],
+    [released(worker + "+username+card=main " + withPassword(other))],
+    [released(worker + "+pin\n" + withPassword(other))],
     [released(withPassword(worker)), released(withPassword(worker))],
     [released(withPassword(other)), released(withPassword(worker))],
     [hidden(field, withPassword(worker))],
@@ -181,6 +184,10 @@ test("A mistake that may be for any Worker counts only if nothing else answers",
     ["main", withPassword(worker)],
     [other + "+card=a", "b", withPassword(worker)],
     [withPassword(worker), other + "+card=a", "b"],
+    // A Worker that is not listed yet, or no longer, stops no other.
+    [withPassword(worker), "main+username"],
+    [withPassword(worker), "main+site=" + worker],
+    ["main+username", withPassword(worker)],
   ]) {
     const fields = [released(...ids)];
     assert.deepEqual(await ask([item({ fields })]), ok(login()));
@@ -417,7 +424,7 @@ test("Vault takes only options that a browser would answer for the page", () => 
   assert.equal(signRequest({ url: "http://bank.example.test/" }, site), undefined);
 });
 
-test("The setting names each Worker once, with an alias that no item can mistake", () => {
+test("The setting names each Worker once, with an alias that is no part of a release", () => {
   const [one, two] = ["a", "0"].map((digit) => digit.repeat(32));
   assert.deepEqual([...loginWorkers("")], []);
   assert.deepEqual(

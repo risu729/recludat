@@ -517,8 +517,11 @@ open these rows, because each one is protected with a key that nobody can read.
    [logs](logs.md) have the reason.
 3. Deploy `recludat` next to them and copy the rows. It protects them with its
    own key and compares the numbers before and after.
-4. Move the callers. The present Workers keep answering until the last one has
-   moved.
+4. Add a field `recludat` with the
+   [alias of the Worker](design.md#logins-for-workers) next to each field
+   `kogane`, which has its ID. Then move the callers. The present Workers read
+   only `kogane` and keep answering until the last one has moved. After that,
+   remove the old fields.
 5. Settle what is still `unknown`: a minute after the last change, call a
    changing tool of the old MCP Worker with an outdated `snapshot`. It reads the
    account, settles the open changes and refuses the call. Then copy again from

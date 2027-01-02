@@ -9,7 +9,11 @@ const { CLOUDFLARE_ACCOUNT_ID = none, LUSTRET_WORKER_ID, LOGIN_WORKERS = "" } = 
 const lustret = LUSTRET_WORKER_ID || none;
 if (!/^[0-9a-f]{32}$/u.test(lustret)) throw new Error("Invalid LUSTRET_WORKER_ID");
 // "<alias>=<Worker ID>", separated by commas. Without any, nobody can ask for a login.
-loginWorkers(LOGIN_WORKERS);
+try {
+  loginWorkers(LOGIN_WORKERS);
+} catch {
+  throw new Error("Invalid LOGIN_WORKERS");
+}
 
 export default defineConfig({
   worker: {
