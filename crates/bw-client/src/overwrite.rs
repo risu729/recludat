@@ -17,7 +17,7 @@ use ciborium::Value as Cbor;
 use js_sys::Function;
 use recludat_core::{
     error::{Denied, Refusal, Stop},
-    history,
+    history, release,
     secret::Policy,
     text::exact,
     uri,
@@ -578,6 +578,17 @@ pub(super) fn ssh_key(text: String) -> Option<SshKeyView> {
     import_key(text, None).ok().map(SshKeyView::from)
 }
 
+/// Whether the target is the field that releases the item to Workers. Its text
+/// is checked before it is saved, because a mistake would show only once a
+/// Worker signs in. An empty text takes the release back.
+fn is_mark(target: &Target) -> bool {
+    target.name.as_deref() == Some(release::MARK)
+}
+
+fn releases(text: &str) -> bool {
+    text.is_empty() || release::parse(text).is_some()
+}
+
 /// Replace values with ones from the caller, or with generated ones.
 pub(super) async fn set_values(
     client: &Client,
@@ -610,7 +621,8 @@ pub(super) async fn set_values(
             edit.write_key(key.ok_or(Refusal::UnsupportedValue)?, overwrite)?;
             continue;
         }
-        edit.write(&Target { field, name }, |kind, exists| {
+        let target = Target { field, name };
+        edit.write(&target, |kind, exists| {
             // An item read shows every other custom field.
             if generated && !matches!(kind, None | Some(FieldType::Hidden)) {
                 return Err(Refusal::UnsupportedField.into());
@@ -625,7 +637,11 @@ pub(super) async fn set_values(
                 (Slot::Totp, _) => current_code(text, now.timestamp_millis() as f64).is_ok(),
                 (_, Some(FieldType::Boolean)) => matches!(text, "true" | "false"),
                 // Reading back would hide a code key in visible text.
-                (_, Some(FieldType::Text)) => !uri::is_otp(text) && !seed(check, text)?,
+                (_, Some(FieldType::Text)) => {
+                    !uri::is_otp(text)
+                        && !seed(check, text)?
+                        && (!is_mark(&target) || releases(text))
+                }
                 _ => true,
             };
             valid
@@ -669,6 +685,12 @@ pub(super) async fn restore_values(
             // The owner may have hidden this field since then.
             if kind != from.kind {
                 return Err(Refusal::FieldTypeChanged.into());
+            }
+            if is_mark(target)
+                && kind == Some(FieldType::Text)
+                && !value.as_deref().is_none_or(releases)
+            {
+                return Err(Refusal::UnsupportedValue.into());
             }
             Ok(value)
         })?;

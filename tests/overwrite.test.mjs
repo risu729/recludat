@@ -506,6 +506,38 @@ test("A name that a hidden field shares never shows an old value", (t) =>
     assert.deepEqual((await history()).versions[0].written, [withheld]);
   }));
 
+test("A release to a Worker is checked before it is written or restored", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const worker = "0123456789abcdef0123456789abcdef";
+    const valid = worker + "+username+password+Pin+card=main";
+    const name = "kogane";
+    const account = await edit(t, "uri-totp", enrollment, (item, encrypt) => {
+      // Another client can still save a mistake.
+      const mistake = encrypt(worker);
+      item.fields.push({ type: types.text, name: encrypt(name), value: mistake, linkedId: null });
+    });
+    const { call, history, item, reveal, upstream } = account;
+    const write = async (value) =>
+      outcome(await call(...set([{ field: "custom", name, value }], true)));
+    for (const value of [worker, worker + "+password=x", "username", " "])
+      assert.deepEqual(await write(value), ["refused", "unsupported-value"]);
+    assert.deepEqual(upstream.requests, []);
+    // The Worker need not be in a list yet.
+    assert.deepEqual(await write(valid), ["done", null]);
+    assert.equal(reveal(item().fields.at(-1).value), valid);
+    const [first] = (await history()).versions;
+    assert.deepEqual(await write(null), ["done", null]);
+    const [second] = (await history()).versions;
+    const restore = async ({ version }) =>
+      outcome(await call("restore_item_values", { version, fields: [{ field: "custom", name }] }));
+    assert.deepEqual(await restore(first), ["refused", "unsupported-value"]);
+    assert.deepEqual(await restore(second), ["done", null]);
+    assert.equal(reveal(item().fields.at(-1).value), valid);
+    const [third] = (await history()).versions;
+    assert.deepEqual(await restore(third), ["done", null]);
+    assert.equal(item().fields.at(-1).value, null);
+  }));
+
 test("Restoring returns values without showing them and can itself be undone", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
     const { call, history, item, reveal } = await edit(t, "uri-totp", enrollment);
