@@ -60,7 +60,6 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
     env,
     worker === "sync"
       ? {
-          INGEST: service("recludat-vault", "SyncIngress"),
           ...known,
           VAULT_WORKER_ID: text(VAULT_WORKER_ID),
         }
@@ -111,11 +110,18 @@ function output(worker, bindings, name = "recludat-" + worker, runtime = dev) {
       "style.css",
     ]);
   } else {
-    assert.deepEqual(config.exports[worker === "vault" ? "VaultState" : "SyncState"], {
-      type: "durable-object",
-      storage: "sqlite",
+    const entrypoints = {
+      vault: ["Management", "Changes", "Enrollment", "Browser", "KoganeLogin"],
+      sync: ["Refresh", "Enrollment"],
+    }[worker];
+    // Exact, so that an entrypoint of the comparison harness cannot slip in.
+    assert.deepEqual(config.exports, {
+      ...Object.fromEntries(entrypoints.map((name) => [name, { type: "worker" }])),
+      [worker === "vault" ? "VaultState" : "SyncState"]: {
+        type: "durable-object",
+        storage: "sqlite",
+      },
     });
-    assert.deepEqual(config.exports.Enrollment, { type: "worker" });
   }
   const modulesRoot = path + "/bundle";
   const { mainModule } = config.manifest;
@@ -150,4 +156,26 @@ function fixture(name, source, env) {
   return { config: { name, compatibilityDate, manifest, env }, dev };
 }
 
-export { output, service, fixture, text };
+// The builds of tests/harness under the name of the Worker that they stand in for.
+// The checks of `output` cover the production builds alone.
+function harness(worker, bindings) {
+  const modulesRoot = resolve(".build");
+  const mainModule = "harness-" + worker + ".mjs";
+  const modules = {
+    [mainModule]: { type: "esm", contents: readFileSync(modulesRoot + "/" + mainModule, "utf8") },
+  };
+  const classes = { sync: ["Refresh"], vault: ["SyncIngress", "Pateat", "Management"] }[worker];
+  const exports = Object.fromEntries(classes.map((name) => [name, { type: "worker" }]));
+  if (worker === "vault") {
+    const wasm = "bw_client_bg.wasm";
+    modules[wasm] = { type: "wasm", contents: readFileSync(modulesRoot + "/" + wasm) };
+    exports.Changes = { type: "worker" };
+    exports.Enrollment = { type: "worker" };
+    exports.VaultState = { type: "durable-object", storage: "sqlite" };
+  }
+  const manifest = { modulesRoot, modules, mainModule };
+  const name = "recludat-" + worker;
+  return { config: { name, compatibilityDate, manifest, env: bindings, exports }, dev };
+}
+
+export { output, service, fixture, harness, text };

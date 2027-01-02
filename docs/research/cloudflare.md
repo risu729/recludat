@@ -77,8 +77,8 @@ These are single wall-clock samples. They do not measure CPU time, memory,
 cold-start frequency, concurrent load or a service-level objective.
 Different inputs, clocks and execution paths preclude a speedup claim
 against the [paired local trials](catalog.md). The
-[local Worker tests](../../tests/workers.test.mjs) exercise the built
-modules without a Cloudflare account.
+[local Worker tests](../../tests/workers.test.mjs) exercise the same
+modules in test bundles without a Cloudflare account.
 
 The instance, Workflow and all four test Workers were deleted. Individual
 lookups and the final inventory confirmed their absence. The two original

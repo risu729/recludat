@@ -28,7 +28,6 @@ export default defineConfig({
       ACCOUNT_ID: bindings.text(CLOUDFLARE_ACCOUNT_ID),
       MCP_WORKER_ID: bindings.text(MCP_WORKER_ID),
       VAULT_WORKER_ID: bindings.text(VAULT_WORKER_ID),
-      INGEST: bindings.worker({ worker: "recludat-vault", exportName: "SyncIngress" }),
     },
   },
 });

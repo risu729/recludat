@@ -11,9 +11,6 @@ import {
 import { openProvider, readField, signSelection } from "../provider.mjs";
 import { cipherFieldEvidence } from "../../packages/provider/src/field-evidence.ts";
 
-// CONTROL is a private, independent enrollment and revocation authority. This
-// release exercises its contract with an isolated test double only. Missing
-// bindings, incomplete publications and ambiguous freshness all deny access.
 export function validateRecord(record, connectionId) {
   check(record.active === true && record.connectionId === connectionId);
   check(record.enrollment.metadata.connectionId === connectionId);
@@ -34,18 +31,6 @@ export async function openVerified(openSnapshot, record, ciphertext, selection) 
     openProvider(openSnapshot, data, record.enrollment, selection),
   );
   return { provider, data };
-}
-
-// Only the already authorized ciphertext and generation can be staged. The
-// authority owns the atomic compare-and-publish and consumes the pending ticket.
-export async function publish(control, openSnapshot, connectionId, stamp, ciphertext) {
-  identifier(connectionId);
-  const pending = await control.pending(connectionId);
-  validateRecord(pending, connectionId);
-  sameStamp(stamp, pending);
-  const { provider } = await openVerified(openSnapshot, pending, ciphertext);
-  provider.close();
-  return (await control.commit(connectionId, stamp, pending.digest, ciphertext)) === true;
 }
 
 // A login's own fields, a card's, an identity's phone number and custom fields.

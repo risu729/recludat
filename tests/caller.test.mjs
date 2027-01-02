@@ -114,7 +114,6 @@ async function running({ claims, keys = signingKeys }, check) {
       signer(claims),
       fixture("tester", relay, {
         ...targets,
-        READ_BOTH: { ...service("both", "Management"), props: targets.READ.props },
         READ_NO_PROPS: service("recludat-vault", "Management"),
         WRITE_NO_PROPS: service("recludat-vault", "Changes"),
         ENROLL_VAULT_NO_PROPS: service("recludat-vault", "Enrollment"),
@@ -126,12 +125,6 @@ async function running({ claims, keys = signingKeys }, check) {
         LOGIN_OTHER: login({ consumer: "other", url: "https://bank.example.test/login" }),
         LOGIN_WRONG: login({ consumer: "kogane", url: "http://bank.example.test/login" }),
       }),
-      output(
-        "vault",
-        { PROTECTION_KEY: key(), CONTROL: service("tester"), ...callers.vault },
-        "both",
-        network(keys),
-      ),
     ],
   });
   try {
@@ -201,8 +194,6 @@ test("Each private entrypoint opens only for the Worker that may call it", () =>
   }));
 
 test("The exported classes have no other remote method", async () => {
-  // These do nothing in production, where their bindings do not exist.
-  const harness = { SyncIngress: ["begin", "publish"], Pateat: ["exchange"] };
   const open = ["constructor", "open"];
   const expected = {
     vault: {
@@ -212,14 +203,8 @@ test("The exported classes have no other remote method", async () => {
       KoganeLogin: ["assertion", "constructor", "login"],
       Management: open,
       VaultState: ["alarm", "assertion", "constructor", "login", "open"],
-      ...Object.fromEntries(
-        Object.entries(harness).map(([name, methods]) => [
-          name,
-          ["constructor", ...methods].sort(),
-        ]),
-      ),
     },
-    sync: { Enrollment: open, Refresh: [...open, "refresh"], SyncState: ["alarm", ...open] },
+    sync: { Enrollment: open, Refresh: open, SyncState: ["alarm", ...open] },
   };
   for (const [worker, classes] of Object.entries(expected)) {
     const mf = new Miniflare({
@@ -238,8 +223,6 @@ test("The exported classes have no other remote method", async () => {
 
 test("An accepted caller gets the operations of its scope only", () =>
   running({}, async ({ call }) => {
-    // The data of the local harness never replaces the token of a real account.
-    assert.ok(!accepted(await call({ target: "READ_BOTH", ...harmless.READ })));
     const status = await call({
       target: "ENROLL_VAULT",
       token: await issue("recludat-vault/enroll-v1", mcp),

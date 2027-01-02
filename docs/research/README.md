@@ -198,9 +198,9 @@ to retire before encoding. A separate race exposed a lost intermediate
 update when a second read restored the original bytes during verification.
 Tests now interleave another read at SDK open, confirmation and publication.
 They also drop a response, reject SDK admission, refresh an unchanged
-session and exercise the versioned and older private responses. The
-[owner test](../../tests/owner-connection.test.mjs) also checks that
-Pateat's existing binding cannot read an active registered account.
+session and exercise the versioned and older private responses. The owner
+test then also checked that Pateat's binding could not read an active
+registered account. Production no longer has that entrypoint.
 
 ## December 20 · Implementation comparison
 

@@ -1,7 +1,7 @@
 // Only for the separate, trusted owner page. Its host authenticates the grant
 // independently and compiles the pinned SDK module from a trusted asset.
 // No caller in a managed browser, Sync or a website receives this capability.
-import { check, fingerprint, identifier } from "../workers/wire.mjs";
+import { check, fingerprint, identifier } from "../../workers/wire.mjs";
 
 async function derive(input) {
   const worker = new Worker(new URL("./unlock-worker.mjs", import.meta.url), { type: "module" });
