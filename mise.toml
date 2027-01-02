@@ -77,9 +77,9 @@ description = "Install the Chromium build used for the extension test."
 usage = 'flag "--with-deps" help="Install Linux system dependencies as well."'
 run = "playwright install {% if usage.with_deps %}--with-deps{% endif %} --no-shell chromium"
 
-[tasks."test:client"]
-description = "Test the wire protocol of the standalone client."
-run = "cargo test --locked -p credential-client"
+[tasks."test:rust"]
+description = "Test the crates without the SDK: the wire protocol and the rules for values."
+run = "cargo test --locked -p credential-client -p recludat-core"
 
 [tasks."test:provider"]
 description = "Check and test the provider package."
@@ -95,8 +95,8 @@ depends = ["build", "reference"]
 run = "node scripts/test.mjs"
 
 [tasks.test]
-description = "Test the wire protocol, both clients, isolated Vaultwarden and Workers."
-depends = ["test:client", "test:provider", "test:workers"]
+description = "Test the Rust crates, both clients, isolated Vaultwarden and Workers."
+depends = ["test:rust", "test:provider", "test:workers"]
 
 [tasks."check:output"]
 description = "Validate the three prebuilt Workers without Cloudflare credentials."
