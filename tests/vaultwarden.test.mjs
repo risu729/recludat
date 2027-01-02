@@ -13,7 +13,6 @@ import {
   checkVaultwardenEnrollment,
   vaultwardenOrigin,
 } from "./enrollment-provider-vaultwarden.mjs";
-import { isTotpSeed } from "pateat/packages/bitwarden/src/totp";
 
 test("Vaultwarden preserves only the history supplied with a full replacement", async (t) => {
   const { input, target, read, put } = await personalItem(t);
@@ -135,7 +134,7 @@ test("Vaultwarden accepts synthetic creation, encrypted update and a new managed
   assert.equal(remote.items[0].id, created.id);
   for (const slot of ["login.username", "login.password", "login.totp-code"]) {
     const code = slot === "login.totp-code";
-    const actual = JSON.parse(await remote.opened.field(created.id, slot, code, now, isTotpSeed));
+    const actual = JSON.parse(await remote.opened.field(created.id, slot, code, now));
     assert.deepEqual(actual, localValue(local.items[0], data, slot, code));
   }
   // Keep the same client and extension instance across the generation change.

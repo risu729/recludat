@@ -18,19 +18,18 @@ use bitwarden_vault::{
 };
 use chrono::{DateTime, Utc};
 use ciborium::Value as Cbor;
-use js_sys::Function;
 use recludat_core::{
     error::{Denied, Refusal, Stop},
     folder, release,
     secret::Policy,
-    uri,
+    totp, uri,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
     overwrite::{self, Assignment, Target},
-    seed, verify,
+    verify,
 };
 
 #[derive(Clone, Copy, Deserialize)]
@@ -136,10 +135,10 @@ pub(super) enum Change {
 /// A value for a hidden custom field. One that happens to look like an
 /// authenticator key would later be taken for one and never be released to a
 /// Worker.
-pub(super) fn generate_secret(policy: &Policy, check: &Function) -> Result<String, Denied> {
+pub(super) fn generate_secret(policy: &Policy) -> Result<String, Denied> {
     loop {
         let value = policy.generate(&mut bitwarden_random::rng())?;
-        if !seed(check, &value)? {
+        if !totp::is_seed(&value) {
             return Ok(value);
         }
     }
@@ -358,7 +357,6 @@ impl Change {
         self,
         client: &Client,
         ciphers: Vec<Cipher>,
-        check: &Function,
     ) -> Result<Value, Stop> {
         match self {
             Self::CreateLogin {
@@ -473,7 +471,7 @@ impl Change {
                 let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| Denied)?;
                 let value = match (value, policy, r#type) {
                     (Some(value), None, _) => value,
-                    (None, Some(policy), NewField::Hidden) => generate_secret(&policy, check)?,
+                    (None, Some(policy), NewField::Hidden) => generate_secret(&policy)?,
                     _ => return Err(Denied.into()),
                 };
                 let field = FieldView {
@@ -486,13 +484,13 @@ impl Change {
                     },
                     linked_id: None,
                 };
-                add_field(client, cipher, field, check).await
+                add_field(client, cipher, field).await
             }
             Self::SetValues {
                 values,
                 overwrite,
                 now,
-            } => overwrite::set_values(client, ciphers, values, overwrite, now, check).await,
+            } => overwrite::set_values(client, ciphers, values, overwrite, now).await,
             Self::EditUris { add, remove, now } => {
                 overwrite::edit_uris(client, ciphers, add, remove, now).await
             }
@@ -589,16 +587,11 @@ pub(super) async fn edit_sealed(
     Ok(output)
 }
 
-async fn add_field(
-    client: &Client,
-    cipher: Cipher,
-    field: FieldView,
-    check: &Function,
-) -> Result<Value, Stop> {
+async fn add_field(client: &Client, cipher: Cipher, field: FieldView) -> Result<Value, Stop> {
     let value = field.value.as_deref().unwrap_or_default();
     // Reading back would hide such a value. It belongs in the login's own
     // authenticator key and never in visible text.
-    if matches!(field.r#type, FieldType::Text) && (uri::is_otp(value) || seed(check, value)?) {
+    if matches!(field.r#type, FieldType::Text) && (uri::is_otp(value) || totp::is_seed(value)) {
         return Err(Refusal::UnsupportedValue.into());
     }
     // Only a text field can release the item to Workers.

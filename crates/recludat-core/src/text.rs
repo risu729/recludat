@@ -11,6 +11,14 @@ pub fn trim(text: &str) -> &str {
     text.trim_matches(is_space)
 }
 
+/// At least one character, and only those of Base32 in either case.
+pub fn is_base32(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'2'..=b'7'))
+}
+
 /// A value from exactly the text that it is written as. Other spellings that
 /// the type would also read, such as `+1` or `01` for a number, give nothing.
 pub fn exact<T: FromStr + Display>(text: &str) -> Option<T> {

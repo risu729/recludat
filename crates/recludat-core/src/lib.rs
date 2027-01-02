@@ -8,4 +8,5 @@ pub mod history;
 pub mod release;
 pub mod secret;
 pub mod text;
+pub mod totp;
 pub mod uri;

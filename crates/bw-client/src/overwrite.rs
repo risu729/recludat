@@ -14,20 +14,19 @@ use bitwarden_vault::{
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use ciborium::Value as Cbor;
-use js_sys::Function;
 use recludat_core::{
     error::{Denied, Refusal, Stop},
     history, release,
     secret::Policy,
     text::exact,
-    uri,
+    totp, uri,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{
     change::{edit_sealed, generate_secret, item_key, key_id, list, property, sealed_content},
-    current_code, seed, verify,
+    current_code, verify,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -596,7 +595,6 @@ pub(super) async fn set_values(
     values: Vec<Assignment>,
     overwrite: bool,
     now: DateTime<Utc>,
-    check: &Function,
 ) -> Outcome<Value> {
     let mut edit = Edit::open(client, ciphers, now).await?;
     for Assignment {
@@ -613,7 +611,7 @@ pub(super) async fn set_values(
             Some(policy) if field == Slot::Password => {
                 Some(policy.generate(&mut bitwarden_random::rng())?)
             }
-            Some(policy) if field == Slot::Custom => Some(generate_secret(&policy, check)?),
+            Some(policy) if field == Slot::Custom => Some(generate_secret(&policy)?),
             Some(_) => return Err(Denied.into()),
         };
         if field == Slot::PrivateKey && name.is_none() {
@@ -639,7 +637,7 @@ pub(super) async fn set_values(
                 // Reading back would hide a code key in visible text.
                 (_, Some(FieldType::Text)) => {
                     !uri::is_otp(text)
-                        && !seed(check, text)?
+                        && !totp::is_seed(text)
                         && (!is_mark(&target) || releases(text))
                 }
                 _ => true,

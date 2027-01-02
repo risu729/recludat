@@ -50,7 +50,7 @@ function decodeBase32(text: string): Uint8Array {
 }
 
 /** Base32 characters with optional `=` padding, in either case. */
-const base32Key = /^[a-z2-7]+=*$/iu;
+const base32Key = /^[A-Za-z2-7]+=*$/u;
 /**
  * The fewest Base32 characters a bare or `steam://` key must have: 80 bits, RFC 4226's
  * minimum.
@@ -80,7 +80,7 @@ function isBareBase32Key(key: string): boolean {
   if (key.length - body.length > 6) return false;
   const groups = body.split(" ");
   if (
-    groups.some((group) => !/^[a-z2-7]+$/iu.test(group)) ||
+    groups.some((group) => !/^[A-Za-z2-7]+$/u.test(group)) ||
     (groups.length > 1 &&
       (groups.slice(0, -1).some((group) => group.length !== 4) || groups.at(-1)!.length > 4))
   )
@@ -88,7 +88,7 @@ function isBareBase32Key(key: string): boolean {
   const characters = groups.join("");
   return (
     characters.length >= minimumKeyLength &&
-    /[a-z]/iu.test(characters) &&
+    /[A-Za-z]/u.test(characters) &&
     /[2-7]/u.test(characters) &&
     (characters === characters.toUpperCase() || characters === characters.toLowerCase())
   );
@@ -108,6 +108,7 @@ function isBareBase32Key(key: string): boolean {
  * - a bare Base32 key as `isBareBase32Key` describes it, with at least one digit 2-7.
  *
  * So words and passphrases, sentences, PINs, digits alone and short codes are not keys.
+ * `is_seed` in crates/recludat-core has the same rules for the managed vault.
  */
 export function isTotpSeed(value: unknown): boolean {
   if (typeof value !== "string") return false;

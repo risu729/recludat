@@ -187,7 +187,7 @@ test("Packed provider separates public metadata, WebAuthn and the Vault WASM", a
   );
   const vault = await pkg.load("/vault");
   vault.initSync({ module: pkg.module });
-  await assert.rejects(vault.openSnapshot("{}", () => false));
+  await assert.rejects(vault.openSnapshot("{}"));
 
   // The extension-only loader resolves a local SDK asset with a bundler.
   pkg.link(sdk);

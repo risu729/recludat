@@ -13,8 +13,10 @@ use bitwarden_vault::{
     Cipher, CipherRepromptType, CipherType, CipherView, FieldType, VaultClientExt, generate_totp,
 };
 use chrono::DateTime;
-use js_sys::Function;
-use recludat_core::error::{Denied, Stop};
+use recludat_core::{
+    error::{Denied, Stop},
+    text, totp,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
@@ -62,22 +64,12 @@ fn failed(error: Denied) -> JsValue {
     JsValue::from_str(&error.to_string())
 }
 
-// Keep Pateat's TOTP classification, including its treatment of ambiguous
-// custom text. This callback lives inside the private, trusted host.
-fn seed(check: &Function, text: &str) -> Result<bool, Denied> {
-    check
-        .call1(&JsValue::UNDEFINED, &JsValue::from_str(text))
-        .map_err(|_| Denied)?
-        .as_bool()
-        .ok_or(Denied)
-}
-
-fn describe(item: &CipherView, check: &Function) -> Result<Value, Denied> {
+fn describe(item: &CipherView) -> Value {
     let login = item.login.as_ref();
     let mut fields = Vec::new();
     for f in item.fields.iter().flatten() {
         let code = matches!(f.r#type, FieldType::Text | FieldType::Hidden)
-            && seed(check, f.value.as_deref().unwrap_or_default())?;
+            && totp::is_seed(f.value.as_deref().unwrap_or_default());
         fields.push(json!({
             "type": f.r#type, "name": f.name, "linkedId": f.linked_id, "code": code
         }));
@@ -120,7 +112,7 @@ fn describe(item: &CipherView, check: &Function) -> Result<Value, Denied> {
             .filter(|slot| own_value(item, slot).is_some_and(present));
         entries.insert("filled".into(), filled.collect());
     }
-    Ok(described)
+    described
 }
 
 async fn verify(client: &Client, cipher: &Cipher) -> Result<CipherView, Denied> {
@@ -204,8 +196,8 @@ async fn unlock(
 /// Encrypt one change for the enrolled account. Returns ciphertext or the
 /// reason for refusing, and retains nothing.
 #[wasm_bindgen(js_name = prepareChange)]
-pub async fn prepare_change(input: &str, check: &Function) -> Result<String, JsValue> {
-    let result = match prepare(input, check).await {
+pub async fn prepare_change(input: &str) -> Result<String, JsValue> {
+    let result = match prepare(input).await {
         Ok(value) => value,
         Err(Stop::Refused(reason)) => json!({ "refused": reason.to_string() }),
         Err(Stop::Failed(error)) => return Err(failed(error)),
@@ -213,7 +205,7 @@ pub async fn prepare_change(input: &str, check: &Function) -> Result<String, JsV
     Ok(result.to_string())
 }
 
-async fn prepare(input: &str, check: &Function) -> Result<Value, Stop> {
+async fn prepare(input: &str) -> Result<Value, Stop> {
     let account: Account = serde_json::from_str(input).map_err(|_| Denied)?;
     // Changes stay inside the personal vault. No organization key is loaded.
     if account.management.is_some()
@@ -233,15 +225,15 @@ async fn prepare(input: &str, check: &Function) -> Result<Value, Stop> {
         account.minimum_security_version,
     )
     .await?;
-    change.prepare(&client, account.ciphers, check).await
+    change.prepare(&client, account.ciphers).await
 }
 
 #[wasm_bindgen(js_name = openSnapshot)]
-pub async fn open_snapshot(input: &str, check: &Function) -> Result<Snapshot, JsValue> {
-    open(input, check).await.map_err(failed)
+pub async fn open_snapshot(input: &str) -> Result<Snapshot, JsValue> {
+    open(input).await.map_err(failed)
 }
 
-async fn open(input: &str, check: &Function) -> Result<Snapshot, Denied> {
+async fn open(input: &str) -> Result<Snapshot, Denied> {
     let account: Account = serde_json::from_str(input).map_err(|_| Denied)?;
     if account.ciphers.len() > 10_000 || account.change.is_some() {
         return Err(Denied);
@@ -289,9 +281,9 @@ async fn open(input: &str, check: &Function) -> Result<Snapshot, Denied> {
             if !projected.insert(id) {
                 return Err(Denied);
             }
-            items.push(read.project(&view, &cipher, check)?);
+            items.push(read.project(&view, &cipher)?);
         } else {
-            items.push(describe(&view, check)?);
+            items.push(describe(&view));
             ciphers.insert(id, cipher);
         }
     }
@@ -323,14 +315,7 @@ impl Snapshot {
     /// One value of a login, a card or an identity, never of a secure note.
     /// Linked custom fields resolve to an authorized built-in in the host.
     /// A custom TOTP seed cannot be returned as text.
-    async fn read(
-        &self,
-        id: &str,
-        slot: &str,
-        code: bool,
-        now_ms: f64,
-        check: &Function,
-    ) -> Result<Value, Denied> {
+    async fn read(&self, id: &str, slot: &str, code: bool, now_ms: f64) -> Result<Value, Denied> {
         let item = self.active(id).await?;
         // Secure notes and newer types release nothing, nor does an item without
         // the content of its own type.
@@ -365,11 +350,11 @@ impl Snapshot {
                     FieldType::Text | FieldType::Hidden => {
                         // A field that was saved without a value reads as an empty one.
                         let value = field.value.as_deref().unwrap_or_default();
-                        if seed(check, value)? != code {
+                        if totp::is_seed(value) != code {
                             return Err(Denied);
                         }
                         if code {
-                            code_value(value.trim(), now_ms)?
+                            code_value(text::trim(value), now_ms)?
                         } else {
                             json!({"kind":"text", "value":value})
                         }
@@ -476,9 +461,8 @@ impl Snapshot {
         slot: &str,
         code: bool,
         now_ms: f64,
-        check: &Function,
     ) -> Result<String, JsValue> {
-        let value = self.read(id, slot, code, now_ms, check).await;
+        let value = self.read(id, slot, code, now_ms).await;
         value.map(|value| value.to_string()).map_err(failed)
     }
 }

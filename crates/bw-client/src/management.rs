@@ -9,12 +9,11 @@ use bitwarden_vault::{
     Cipher, CipherRepromptType, CipherType, CipherView, FieldType, Folder, FolderView,
     IdentityView, UriMatchType,
 };
-use js_sys::Function;
-use recludat_core::{card::CardNumber, error::Denied, hidden::Hidden, history, uri};
+use recludat_core::{card::CardNumber, error::Denied, hidden::Hidden, history, totp, uri};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{CurrentCode, current_code, seed};
+use super::{CurrentCode, current_code};
 
 /// Only the private host builds this input from the admitted envelope.
 /// A collection is mapped to its organization only if it allows disclosure.
@@ -485,12 +484,7 @@ impl Read {
         }
     }
 
-    pub(super) fn project(
-        &self,
-        item: &CipherView,
-        stored: &Cipher,
-        check: &Function,
-    ) -> Result<Value, Denied> {
+    pub(super) fn project(&self, item: &CipherView, stored: &Cipher) -> Result<Value, Denied> {
         let collections = match self {
             Self::Search { collections } | Self::Item { collections, .. } => collections,
             Self::Folders { .. } => return Err(Denied),
@@ -676,7 +670,7 @@ impl Read {
             let content = match (field.r#type, field.linked_id) {
                 (FieldType::Text, None) => {
                     let text = raw.unwrap_or_default();
-                    if uri::is_otp(text) || seed(check, text)? {
+                    if uri::is_otp(text) || totp::is_seed(text) {
                         Content::Hidden(conceal(raw))
                     } else {
                         Content::Value(FieldValue::Text(raw))

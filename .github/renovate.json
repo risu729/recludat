@@ -22,11 +22,10 @@
       "updateNotScheduled": false
     },
     {
-      "description": "wasm-bindgen, its CLI, js-sys and wasm-bindgen-futures must stay on the releases that match the wasm-bindgen version the Bitwarden SDK pins exactly, so they cannot move on their own. Move them by hand in the Bitwarden SDK update PR.",
+      "description": "wasm-bindgen, its CLI and wasm-bindgen-futures must stay on the releases that match the wasm-bindgen version the Bitwarden SDK pins exactly, so they cannot move on their own. Move them by hand in the Bitwarden SDK update PR.",
       "matchDepNames": [
         "wasm-bindgen",
         "wasm-bindgen-futures",
-        "js-sys",
         "github:wasm-bindgen/wasm-bindgen",
         "wasm-bindgen/wasm-bindgen"
       ],

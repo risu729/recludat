@@ -53,9 +53,7 @@ for (const name of cases) {
           (item.login?.uris ?? []).map((u) => ({ uri: u.uri, match: u.match ?? null })),
         );
         if (item.type !== 1 || meta.inactive) {
-          await assert.rejects(
-            remote.opened.field(item.id, "login.password", false, now, isTotpSeed),
-          );
+          await assert.rejects(remote.opened.field(item.id, "login.password", false, now));
           continue;
         }
         for (const secret of [
@@ -81,7 +79,7 @@ for (const name of cases) {
           const code =
             field === "login.totp-code" || (custom && isTotpSeed(item.fields[index].value));
           const localId = custom ? `custom.${snapshot}.${index}` : field;
-          const value = await remote.opened.field(item.id, field, code, now, isTotpSeed);
+          const value = await remote.opened.field(item.id, field, code, now);
           assert.deepEqual(JSON.parse(value), localValue(item, prepared, localId, code));
         }
       }
@@ -141,7 +139,7 @@ test("Reject an inconsistent encrypted snapshot and an invalid enrollment", () =
       "login.fido2Credentials",
       "custom.7",
     ]) {
-      await assert.rejects(remote.opened.field(id, field, false, now, isTotpSeed));
+      await assert.rejects(remote.opened.field(id, field, false, now));
     }
   }));
 test("A custom field saved without a value reads as an empty one", () =>
@@ -151,8 +149,7 @@ test("A custom field saved without a value reads as an empty one", () =>
     for (const field of cipher.fields) field.value = null;
     const remote = await restore(changed, enrollment);
     try {
-      const read = (index, code) =>
-        remote.opened.field(cipher.id, "custom." + index, code, now, isTotpSeed);
+      const read = (index, code) => remote.opened.field(cipher.id, "custom." + index, code, now);
       const named = [...cipher.fields.entries()].filter(([, { type }]) => type === 0 || type === 1);
       assert.ok(named.length > 0);
       for (const [index] of named) {
@@ -166,6 +163,6 @@ test("A custom field saved without a value reads as an empty one", () =>
 test("A custom field holding a seed releases only a code", () =>
   compare("custom-code", async ({ remote }) => {
     const id = remote.items[0].id;
-    await assert.rejects(remote.opened.field(id, "custom.0", false, now, isTotpSeed));
-    await assert.rejects(remote.opened.field(id, "custom.1", true, now, isTotpSeed));
+    await assert.rejects(remote.opened.field(id, "custom.0", false, now));
+    await assert.rejects(remote.opened.field(id, "custom.1", true, now));
   }));
