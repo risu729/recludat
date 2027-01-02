@@ -1,6 +1,6 @@
 // The lines that the Workers add to Workers Logs (docs/logs.md). Give them only
-// what Recludat made up itself: fixed names, times, numbers and the IDs of
-// Workers. Nothing that the vault holds, a caller sends or the provider answers
+// what Recludat made up itself: fixed names, times, numbers and the
+// aliases of Workers. Nothing that the vault holds, a caller sends or the provider answers
 // belongs here, and neither does an ID of an item.
 import { reasonOf } from "./wire.mjs";
 

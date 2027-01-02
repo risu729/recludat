@@ -7,6 +7,7 @@ import { text } from "./runtime.mjs";
 export const account = "a".repeat(32);
 export const lustret = "f".repeat(32);
 export const collectors = ["d".repeat(32), "e".repeat(32)];
+export const aliases = ["vpass", "chat-2"];
 export const issuer = "https://oidc.cloudflare.com/accounts/" + account;
 export const keysAddress = issuer + "/.well-known/jwks.json";
 const { privateKey, publicKey } = await generateKeyPair("ES256");
@@ -50,7 +51,7 @@ export const network = (handler = signingKeys) => ({
 export const callers = {
   ACCOUNT_ID: text(account),
   LUSTRET_WORKER_ID: text(lustret),
-  KOGANE_WORKER_IDS: text(collectors.join(",")),
+  LOGIN_WORKERS: text(aliases.map((alias, i) => alias + "=" + collectors[i]).join(",")),
 };
 
 // Calls one method of an entrypoint or, with `state`, of the object itself. The proxy
@@ -62,7 +63,7 @@ export const relay = `export default {
     const bound = state ? env[target].getByName("apac-ne") : env[target];
     try {
       const answer =
-        target === "BROWSER" || target === "BROWSER_NO_PROPS"
+        target === "BROWSER"
           ? await (await bound.open(token))[method](...args)
           : await bound[method](token, ...args);
       return Response.json({ answer: answer ?? null });

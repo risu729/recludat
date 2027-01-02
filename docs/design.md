@@ -41,7 +41,7 @@ permission.
 | `read`, `change` | The owner's sign-in to the Access application of the tools |
 | `owner` | The owner's sign-in to the Access application of the owner page |
 | `browser` | The token of the Worker in `LUSTRET_WORKER_ID`, for the audience `recludat/browser-v1` |
-| `login`, `assertion` | The token of a Worker in `KOGANE_WORKER_IDS`, for the audience `recludat/kogane-login-v1` |
+| `login`, `assertion` | The token of a Worker in `LOGIN_WORKERS`, for the audience `recludat/worker-login-v1` |
 
 Access signs the owner in at the edge and adds a token to each request. The
 [check](../workers/access.mjs) of that token verifies the signature, issuer,
@@ -55,7 +55,7 @@ which is valid for five minutes. The object [checks](../workers/caller.mjs) the
 signature, the issuer, the exact audience and the ID of the Worker. It accepts
 only a deployed Worker. The properties of a
 [service binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
-are settings and prove nothing. Before the token was required, a
+prove nothing, so Recludat does not read them. Before the token was required, a
 [trial](research/README.md#december-25--tokens-that-identify-a-worker) tested it
 on the deployed Workers.
 
@@ -77,9 +77,10 @@ never edited. An older release refuses a database of a newer one.
 Callers get the same answer to every failure. The reason goes only to the
 [logs](logs.md), which hold no value of the vault.
 
-Two bindings come from outside this repository. [Lustret](#managed-pateat) opens
-`Browser`, and the Workers of [Kogane](#logins-for-kogane) open `KoganeLogin`.
-Both send the token with their call.
+Two kinds of bindings come from outside this repository.
+[Lustret](#managed-pateat) opens `Browser`, and the Workers that [sign in by
+themselves](#logins-for-workers) open `WorkerLogin`. Both send the token with
+their call.
 
 Rust and WebAssembly do not hide secrets from their hosts. Trust includes the
 enrollment page and its publisher, the managed transport, Pateat, Vault and
@@ -186,7 +187,7 @@ connection.
 | Hypothetical exposure | Consequence and response |
 | --- | --- |
 | Recludat's Worker, or a credential that can deploy it | Assume exposure of the whole vault and of the provider session. A changed Worker could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
-| Listed Worker of Kogane | It could use what the items release to it, and act in the accounts that it signs in to. Remove its ID from those items and from the list, end its sessions at the sites and look for passkeys added there, and replace the released passwords. |
+| Worker in `LOGIN_WORKERS` | It could use what the items release to it, and act in the accounts that it signs in to. Remove its alias from those items and from the list, end its sessions at the sites and look for passkeys added there, and replace the released passwords. |
 | Lustret's Worker, or a credential that can deploy it | It could read the whole catalog and every password, current TOTP code and passkey assertion in it, every card with its number and security code, and the phone number and custom fields of every identity. Vault cannot tell an invented launch from a real one. Unset `LUSTRET_WORKER_ID`, release, replace every login in the vault and have the cards reissued. |
 | Site cookie, Chrome or site TLS termination | Revoke affected site sessions and assess any values visible while filling. |
 | Provider token | Revoke the provider connection. Review the upstream actions authorized by the token. |
@@ -255,8 +256,8 @@ provider. These end the reuse at once:
 - a later read, such as one of a tool, that found another state
 - a revocation of the enrollment
 
-Vault then reads from the provider, and the request fails if that read does.
-The tools, changes and [logins for Kogane](#logins-for-kogane) always read from
+Vault then reads from the provider, and the request fails if that read does. The
+tools, changes and [logins for Workers](#logins-for-workers) always read from
 the provider.
 
 ### Turns
@@ -351,24 +352,21 @@ decides which login answers a conditional request. It reads the other site's
 list and names the RP ID in `relatedRpId`. Vault refuses such an RP ID without
 that name. It does not read the list itself. Vault already relies on Pateat for
 the page's origin, so a false name gives nothing that a false origin would not.
-Kogane's Workers get neither kind.
+The Workers below get neither kind.
 
-## Logins for Kogane
+## Logins for Workers
 
-Kogane collects the owner's own account data with one Worker for each service.
-The owner decided on 2026-12-25 that these Workers may sign in with saved logins
-and passkeys, and that each item alone says which Worker gets what.
+Some of the owner's other Workers sign in to the owner's accounts without a
+person. Most of them collect account data for Kogane, one Worker for each
+service. The owner decided on 2026-12-25 that they may use saved logins and
+passkeys, and that each item alone says which Worker gets what. On 2026-12-28
+and 2027-01-02 the owner let a Worker outside Kogane use the same entrypoint,
+for a username and a one-time code and then for a password, and accepted that a
+mistake in an item's field could release more to it.
 
-On 2026-12-28 the owner decided that one Worker outside Kogane uses the same
-entrypoint, for a username and a one-time code, and accepted that a mistake in
-an item's field could release more to it. On 2027-01-02 the owner also released
-a password to it, for a service that asks for one. It is a caller like every
-other. The names with `kogane` stay for all of them, because they are in the
-bindings and in the owner's items. They do not tell who calls.
+The owner releases an item with a text field called `recludat`:
 
-The owner releases an item with a text field called `kogane`:
-
-| Part after the ID | What the Worker gets |
+| Part after the alias | What the Worker gets |
 | --- | --- |
 | `+username` | The username |
 | `+password` | The password |
@@ -377,8 +375,8 @@ The owner releases an item with a text field called `kogane`:
 | `+PIN` | The text or hidden field called `PIN` |
 | `+card=main` | The text `main`, as if it were a field called `card` |
 
-`<Worker ID>+username+password` releases a usual login, and
-`<Worker ID>+passkey` is enough to sign in with a passkey alone. A comma
+`vpass+username+password` releases a usual login to the Worker with the alias
+`vpass`, and `vpass+passkey` is enough to sign in with a passkey alone. A comma
 separates several Workers, and each gets only its own part.
 
 The form with `=` gives a Worker something that the service does not know, for
@@ -388,52 +386,65 @@ at the next `+` or `,`. Spaces around it do not count. A real field of the same
 name is not read. An empty text, a repeated name, or a text for one of the parts
 above, such as `+password=x`, is a mistake.
 
-Nothing else leaves the item, and an ID with nothing after it is a mistake. A
-field called `username`, `password`, `totp`, `passkey` or `kogane` cannot be
+Nothing else leaves the item, and an alias with nothing after it is a mistake. A
+field called `username`, `password`, `totp`, `passkey` or `recludat` cannot be
 released, nor one with `+`, `,`, `=` or a space at either end in its name. If
 the owner has several accounts at one service, each of their items carries the
-ID. A Worker that is deleted and created again has a new ID.
+alias.
 
-The token names the [calling Worker](../workers/caller.mjs). Two places outside
-that Worker must allow it: the setting `KOGANE_WORKER_IDS` lists the Workers
-that may ask at all, and the item names the Worker. The list stays because the
-change tools can also write the field. It does not stop them from releasing more
-to a Worker that is already listed. Besides `consumer`, which is `kogane`, the
-only property of the binding is the `url` of the sign-in page, as
-`new URL(url).href` writes it. It does not identify the caller and cannot reach
-an item that is not released to it.
+The token names the ID of the [calling Worker](../workers/caller.mjs). The
+setting [`LOGIN_WORKERS`](../workers/login-workers.mjs) lists the Workers that
+may ask at all, as `vpass=<Worker ID>,chat=<Worker ID>`. It turns the verified
+ID into the alias for the items. A Worker that is deleted and created again has
+a new ID, and then only the setting changes. An alias has at most 32 lowercase
+letters, digits and hyphens and begins with a letter. It cannot be one of the
+five names above or look like an ID. Do not use the name of a released field
+either: with a Worker called `pin`, a comma instead of `+` in
+`vpass+username,pin+password` gives it the password. A build with a wrong or
+repeated entry fails. Until 2027-01-02 the items had the IDs themselves, and
+nobody could read from an item which Worker it meant.
+
+Two places outside the calling Worker must therefore allow it, the setting and
+the item. The setting stays because the change tools can also write the field.
+It does not stop them from releasing more to a Worker that is already listed.
+
+Each call names the sign-in page as `{ url }`, as `new URL(url).href` writes it.
+The caller chooses it freely, so it is no permission. It cannot reach an item
+that is not released to the caller. One binding is enough for a Worker with
+several pages.
 
 [Vault chooses the items](../workers/vault/login.mjs). It opens only the logins
 of the personal vault and leaves out archived and deleted ones. The answer is a
 plain value. It names no other item and no other Worker.
 
-- `login(token)` gives `logins`, one for every item that matches the page and
-  releases more than a passkey. Each has `username`, `password` and `totp` only
-  if released, and always `fields`, an object of the released fields. `totp` has
-  the code as `value` and its end as `validUntilMs`. It can be over when the
-  answer arrives, so the Worker checks that and asks again. The Worker signs in
-  to each account. It can tell them apart by `username`, if every item releases
-  it. An address without a match rule of its own usually matches by domain. If a
-  service gives each account a host of its own, every page then gets the logins
-  of all these hosts. A text such as `+site=one` names the right one. With the
-  rule "Host" on its addresses, an item matches only its own host.
-- `assertion(token, options)` signs what the site asks for and gives `assertion`
-  with `credentialId`, `clientDataJSON`, `authenticatorData`, `signature` and
-  `userHandle`. The options are `challenge`, `rpId`, `allowCredentials`,
-  `userVerification` and `timeout`, with bytes as base64url. A `transports` list
-  may stay. The Worker leaves out everything else, because a conditional or
-  immediate request and unknown members are refused. The origin comes from
-  `url`, so a page on another origin gets nothing. Vault signs only if exactly
-  one released passkey fits. With an empty `allowCredentials` that must be a
-  discoverable one.
+- `login(token, { url })` gives `logins`, one for every item that matches the
+  page and releases more than a passkey. Each has `username`, `password` and
+  `totp` only if released, and always `fields`, an object of the released
+  fields. `totp` has the code as `value` and its end as `validUntilMs`. It can
+  be over when the answer arrives, so the Worker checks that and asks again. The
+  Worker signs in to each account. It can tell them apart by `username`, if
+  every item releases it. An address without a match rule of its own usually
+  matches by domain. If a service gives each account a host of its own, every
+  page then gets the logins of all these hosts. A text such as `+site=one` names
+  the right one. With the rule "Host" on its addresses, an item matches only its
+  own host.
+- `assertion(token, { url }, options)` signs what the site asks for and gives
+  `assertion` with `credentialId`, `clientDataJSON`, `authenticatorData`,
+  `signature` and `userHandle`. The options are `challenge`, `rpId`,
+  `allowCredentials`, `userVerification` and `timeout`, with bytes as base64url.
+  A `transports` list may stay. The Worker leaves out everything else, because a
+  conditional or immediate request and unknown members are refused. The origin
+  comes from `url`, so a page on another origin gets nothing. Vault signs only
+  if exactly one released passkey fits. With an empty `allowCredentials` that
+  must be a discoverable one.
 
 | Status | Meaning |
 | --- | --- |
 | `ok` | The answer has `logins` or `assertion`. |
 | `none` | No item matches the page and releases a login, or for `assertion` a passkey, to this Worker. |
 | `missing` | An item lacks what it releases. `field` names it. |
-| `unsupported` | The match cannot be decided, a value cannot be used, several passkeys fit, or the `kogane` field of an item is wrong. |
-| `refused` | The token, the Worker, the property or the options are wrong, or no released passkey fits the options. |
+| `unsupported` | The match cannot be decided, a value cannot be used, several passkeys fit, or the `recludat` field of an item is wrong. |
+| `refused` | The token, the Worker, the address or the options are wrong, or no released passkey fits the options. |
 | `disconnected` | Only a new enrollment by the owner helps. |
 | `unavailable` | Try again later. |
 
@@ -447,17 +458,20 @@ plain value. It names no other item and no other Worker.
 - A released field must occur once. One that looks like a seed for one-time
   codes is `unsupported`. So is an item with several passkeys, or one whose
   passkey counts its uses.
-- A mistake in the `kogane` field of an item that surely matches the page
+- A mistake in the `recludat` field of an item that surely matches the page
   reaches only the Workers that it can concern. One in the entry of another
-  Worker, such as `<other ID>+card=`, is ignored. One in the entry of the
-  calling Worker, or in any wrong entry with its ID, makes the whole answer
-  `unsupported`. So does text without a correct ID after the caller's entry,
-  such as `password` in `<Worker ID>+username,password`, because it may belong
-  to the release. Any other mistake that does not tell which Worker it means,
-  such as `main+password`, stops the answer only if that would be `none`. It
-  then does not look like a missing item. A field that is hidden or occurs twice
-  is a mistake as a whole, and names a Worker if its ID is in it.
-- An empty `kogane` field releases nothing and is no mistake, so clearing it
+  Worker, such as `chat+card=`, is ignored. One in the entry of the calling
+  Worker, or in any wrong entry with its alias as a word, makes the whole answer
+  `unsupported`. So does text that is no entry of its own after the caller's
+  entry, such as `password` in `vpass+username,password`, because it may belong
+  to the release. In `chat+card=main vpass+password` the comma before a listed
+  alias is missing, which is a mistake for both Workers. Any other mistake that
+  does not tell which Worker it means, such as `vpas+password`, stops the answer
+  only if that would be `none`. It then does not look like a missing item. An
+  entry with an alias that is not listed yet, or no longer, counts the same. It
+  never stops the entries beside it. A field that is hidden or occurs twice is a
+  mistake as a whole, and concerns a Worker if its alias is in it.
+- An empty `recludat` field releases nothing and is no mistake, so clearing it
   takes a release back. If an item only may match the page, its mistakes are
   ignored, because they would stop every page. A correct entry for the caller
   still counts there as a released item.
@@ -543,7 +557,7 @@ personal items only.
 | Change | Provider request | Refused when |
 | --- | --- | --- |
 | Create a login with a generated password | `POST /ciphers` | The folder does not exist |
-| Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible value is one that reads would hide, such as an authenticator seed, the field is a `kogane` field that [could not release anything](#logins-for-kogane), or the update would lose data |
+| Append a text, Boolean or hidden field | `PUT /ciphers/{id}` | The name is in use by any field, including a hidden or linked one, a visible value is one that reads would hide, such as an authenticator seed, the field is a `recludat` field that [could not release anything](#logins-for-workers), or the update would lose data |
 | Create a secure note | `POST /ciphers` | The folder does not exist |
 | Create a card, an identity, an SSH key, a bank account, a driver's license or a passport | `POST /ciphers` | The folder does not exist, a date, PIN or account type has a form that Bitwarden's apps cannot show or edit, the SDK cannot read the SSH key, or the server has not turned the type on |
 | Create a folder | `POST /folders` | The exact name exists |
@@ -666,8 +680,8 @@ these tools.
   a value back only into the field that it came from, and refuses if that
   field has become hidden or visible since. An authenticator seed in a
   visible text field is refused.
-- A text for the field `kogane` that does not have
-  [the form there](#logins-for-kogane) is refused, also when it is restored. So
+- A text for the field `recludat` that does not have
+  [the form there](#logins-for-workers) is refused, also when it is restored. So
   is a new field of this name that is hidden or a checkbox. Otherwise a mistake
   would show only when a Worker signs in. The Worker need not be listed yet, and
   clearing the field takes the release back. A hidden field of this name that

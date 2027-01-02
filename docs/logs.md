@@ -30,7 +30,7 @@ the operation took, including its wait for others.
 | `change stopped`, `answer of the change lost` | `operation`, `sent`, `error` | Why a change has a `status` such as `unknown`. `sent`, only on the first, tells whether the provider may have got it |
 | `history left out` | `error` | An item was read without its history |
 | `browser` | `operation`, `ms`, `error` | A request of [managed Pateat](design.md#managed-pateat) |
-| `login` | `operation`, `worker`, `status`, `ms`, `error` | A [login for Kogane](design.md#logins-for-kogane) and the ID of the Worker that got the answer |
+| `login` | `operation`, `worker`, `status`, `ms`, `error` | A [login for a Worker](design.md#logins-for-workers) and the alias of the Worker that got the answer |
 | `login request not valid`, `login not answered` | `operation`, `error` | The Worker got `refused` or `unavailable` |
 | `waited for a turn` | `ahead`, `ms` | A [provider read or change](design.md#turns) waited a second or longer. A request that joined a waiting read writes no line |
 | `provider read` | `ms`, `error` | A read of the account from the provider. A [managed browser](design.md#one-provider-read-for-5-seconds) often needs none |
@@ -54,11 +54,11 @@ time. `$metadata.requestId` joins it to the lines of Recludat.
 ## What is in them
 
 [The logger](../workers/log.mjs) gets only what Recludat made up itself: fixed
-names, times, numbers and the IDs of Workers. An operation that a caller names
-is written only if it is a known one. Of a foreign error only the name or the
-code stays, because its message can quote its input. No line has a value, name,
-username or address from the vault, an argument of a tool, a token, a key, the
-email of the account, or the ID of an item or folder.
+names, times, numbers and the aliases of Workers. An operation that a caller
+names is written only if it is a known one. Of a foreign error only the name or
+the code stays, because its message can quote its input. No line has a value,
+name, username or address from the vault, an argument of a tool, a token, a key,
+the email of the account, or the ID of an item or folder.
 
 Cloudflare's lines have the address and headers of a request, and for a call to
 the Durable Object or from another Worker the name of the method without its

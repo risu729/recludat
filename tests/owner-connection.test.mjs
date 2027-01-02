@@ -32,6 +32,7 @@ import { passkeyRecord } from "./records.mjs";
 import { compare } from "./setup.mjs";
 import { checkAssertion, request as options } from "./webauthn.mjs";
 import {
+  aliases,
   callers,
   collectors,
   issue as caller,
@@ -363,14 +364,8 @@ function cloud(base, { records, forwarding, vaultwarden }) {
       recludat,
       logs.worker,
       fixture("tester", relay, {
-        BROWSER: {
-          ...service("recludat", "Browser"),
-          props: { consumer: "lustret-runtime", scope: "browser-v1" },
-        },
-        LOGIN: {
-          ...service("recludat", "KoganeLogin"),
-          props: { consumer: "kogane", url: "https://synthetic.example.test/login" },
-        },
+        BROWSER: service("recludat", "Browser"),
+        LOGIN: service("recludat", "WorkerLogin"),
       }),
     ],
   });
@@ -769,7 +764,8 @@ test("The page connects an account of several megabytes", () => {
 test("A listed Worker gets the login released to it through the packaged Worker", async () => {
   const [worker, another] = collectors;
   const [username, password] = ["Synthetic name", "Synthetic secret"];
-  const mark = worker + "+username+password+totp," + another + "+passkey";
+  const [alias, second] = aliases;
+  const mark = alias + "+username+password+totp," + second + "+passkey";
   let record;
   await compare("uri-passkey", async ({ enrollment }) => {
     record = passkeyRecord(enrollment, { username, password, mark });
@@ -780,10 +776,11 @@ test("A listed Worker gets the login released to it through the packaged Worker"
     return sync;
   };
   const check = async ({ search, change, mf, ops, told }) => {
+    const url = "https://synthetic.example.test/login";
     const call = await testerOf(mf);
     const ask = async (id, method = "login", ...args) => {
-      const token = await caller("recludat/kogane-login-v1", id);
-      const { answer } = await call({ target: "LOGIN", token, method, args });
+      const token = await caller("recludat/worker-login-v1", id);
+      const { answer } = await call({ target: "LOGIN", token, method, args: [{ url }, ...args] });
       told.push(structuredClone(answer));
       const totp = answer.logins?.[0].totp;
       if (totp) {

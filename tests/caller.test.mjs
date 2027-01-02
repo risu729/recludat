@@ -36,7 +36,8 @@ const owned = [
   ["owner", enrollment, tools, { op: "saved" }],
 ];
 const browserAudience = "recludat/browser-v1";
-const loginAudience = "recludat/kogane-login-v1";
+const loginAudience = "recludat/worker-login-v1";
+const url = "https://bank.example.test/login";
 const direct = (method, token, ...args) => ({ target: "VAULT", state: true, method, token, args });
 // Lists the methods of each class that the Worker exports.
 function inspector() {
@@ -71,8 +72,6 @@ export default { fetch() {
 
 async function running({ keys = answers }, check) {
   const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-  const entry = (exportName, props) => ({ ...service("recludat", exportName), props });
-  const url = "https://bank.example.test/login";
   const built = output(
     { PROTECTION_KEY: text(key), ...accessBindings(), ...callers },
     "recludat",
@@ -87,15 +86,8 @@ async function running({ keys = answers }, check) {
       worker,
       fixture("tester", relay, {
         VAULT: { type: "durable-object", worker: "recludat", exportName: "Vault" },
-        BROWSER: entry("Browser", { consumer: "lustret-runtime", scope: "browser-v1" }),
-        BROWSER_NO_PROPS: entry("Browser"),
-        LOGIN: entry("KoganeLogin", { consumer: "kogane", url }),
-        LOGIN_NO_PROPS: entry("KoganeLogin"),
-        LOGIN_OTHER: entry("KoganeLogin", { consumer: "other", url }),
-        LOGIN_WRONG: entry("KoganeLogin", {
-          consumer: "kogane",
-          url: "http://bank.example.test/login",
-        }),
+        BROWSER: service("recludat", "Browser"),
+        LOGIN: service("recludat", "WorkerLogin"),
       }),
     ],
   });
@@ -191,8 +183,6 @@ test("The browser entrypoint opens only for the Worker that may call it", () =>
       await issue("recludat-vault/browser-v1", lustret),
     ])
       assert.ok(!(await ask(wrong)));
-    const unnamed = await call({ target: "BROWSER_NO_PROPS", token, method: "session" });
-    assert.ok(!accepted(unnamed));
     // A clock that runs slightly behind Cloudflare's must not refuse a new token.
     assert.ok(await ask(await issue(audience, lustret, { skew: 3 })));
     assert.deepEqual(await call({ target: "BROWSER", token, method: "session" }), { answer: null });
@@ -214,8 +204,8 @@ test("The exported classes have no other remote method", async () => {
     const answer = await mf.dispatchFetch("https://unit.invalid/");
     assert.deepEqual(await answer.json(), {
       Browser: ["constructor", "open"],
-      KoganeLogin: ["assertion", "constructor", "login"],
       Vault: ["alarm", "assertion", "browser", "change", "constructor", "login", "owner", "read"],
+      WorkerLogin: ["assertion", "constructor", "login"],
     });
   } finally {
     await mf.dispose();
@@ -244,10 +234,10 @@ test("The owner page's operations are a closed list", () =>
 const audience = loginAudience;
 test("Only a listed Worker can ask for a login, and it always gets an answer", () =>
   running({}, async ({ call }) => {
-    const ask = async (token, target = "LOGIN", rest = {}) =>
-      (await call({ target, token, method: "login", ...rest })).answer;
+    const ask = async (token, rest = {}) =>
+      (await call({ target: "LOGIN", token, method: "login", args: [{ url }], ...rest })).answer;
     const options = { challenge: "A".repeat(43), rpId: "example.test", allowCredentials: [] };
-    const passkey = { method: "assertion", args: [options] };
+    const passkey = { method: "assertion", args: [{ url }, options] };
     // No account is connected in this test.
     for (const worker of collectors)
       assert.deepEqual(await ask(await issue(audience, worker)), { status: "disconnected" });
@@ -268,18 +258,32 @@ test("Only a listed Worker can ask for a login, and it always gets an answer", (
       await tools(),
     ])
       for (const rest of [{}, passkey])
-        assert.deepEqual(await ask(wrong, "LOGIN", rest), { status: "refused" });
-    for (const target of ["LOGIN_NO_PROPS", "LOGIN_OTHER", "LOGIN_WRONG"])
-      for (const rest of [{}, passkey])
-        assert.deepEqual(await ask(token, target, rest), { status: "refused" });
-    assert.deepEqual(await ask(token, "LOGIN", passkey), { status: "disconnected" });
+        assert.deepEqual(await ask(wrong, rest), { status: "refused" });
+    // Each call names its page, in the usual form and with nothing else.
+    for (const input of [
+      undefined,
+      null,
+      url,
+      {},
+      { url: "http://bank.example.test/login" },
+      { url: "https://user@bank.example.test/login" },
+      { url, consumer: "other" },
+    ]) {
+      assert.deepEqual(await ask(token, { args: [input] }), { status: "refused" });
+      assert.deepEqual(await ask(token, { ...passkey, args: [input, options] }), {
+        status: "refused",
+      });
+    }
+    // One binding serves several pages.
+    const second = { args: [{ url: "https://chat.example.test/" }] };
+    assert.deepEqual(await ask(token, second), { status: "disconnected" });
+    assert.deepEqual(await ask(token, passkey), { status: "disconnected" });
     const elsewhere = { ...options, rpId: "other.test" };
-    for (const args of [[], [null], [elsewhere]])
-      assert.deepEqual(await ask(token, "LOGIN", { ...passkey, args }), { status: "refused" });
+    for (const args of [[{ url }], [{ url }, null], [{ url }, elsewhere]])
+      assert.deepEqual(await ask(token, { ...passkey, args }), { status: "refused" });
     // The object itself checks the token.
-    const input = { url: "https://bank.example.test/login" };
     const unlisted = await issue(audience, stranger);
-    const straight = async (jwt) => (await call(direct("login", jwt, input))).answer;
+    const straight = async (jwt) => (await call(direct("login", jwt, { url }))).answer;
     assert.deepEqual(await straight(token), { status: "disconnected" });
     assert.deepEqual(await straight(unlisted), { status: "refused" });
     // The token opens nothing else.
@@ -289,7 +293,7 @@ test("Only a listed Worker can ask for a login, and it always gets an answer", (
 test("Without the signing keys nothing opens, and a login is unavailable, not refused", () =>
   running({ keys: () => new Response(null, { status: 503 }) }, async ({ call }) => {
     const token = await issue(audience, collectors[0]);
-    const { answer } = await call({ target: "LOGIN", token, method: "login" });
+    const { answer } = await call({ target: "LOGIN", token, method: "login", args: [{ url }] });
     assert.deepEqual(answer, { status: "unavailable" });
     const host = await issue(browserAudience, lustret);
     assert.ok(!accepted(await call({ target: "BROWSER", token: host, method: "session" })));

@@ -1,15 +1,19 @@
 import { bindings, defineConfig, exports } from "cf/config";
 import * as entrypoint from "../../.build/recludat.mjs" with { type: "cf-worker" };
+import { loginWorkers } from "../login-workers.mjs";
 
 // The production release supplies the IDs. Other builds recognize no caller.
 const none = "0".repeat(32);
-const { CLOUDFLARE_ACCOUNT_ID = none, LUSTRET_WORKER_ID, KOGANE_WORKER_IDS } = process.env;
+const { CLOUDFLARE_ACCOUNT_ID = none, LUSTRET_WORKER_ID, LOGIN_WORKERS = "" } = process.env;
 // The Worker that hosts managed browsers. Without it no browser gets an answer.
 const lustret = LUSTRET_WORKER_ID || none;
 if (!/^[0-9a-f]{32}$/u.test(lustret)) throw new Error("Invalid LUSTRET_WORKER_ID");
-// Separated by commas. Without any, nobody can ask for a login.
-const kogane = KOGANE_WORKER_IDS || none;
-if (!/^[0-9a-f]{32}(?:,[0-9a-f]{32})*$/u.test(kogane)) throw new Error("Invalid KOGANE_WORKER_IDS");
+// "<alias>=<Worker ID>", separated by commas. Without any, nobody can ask for a login.
+try {
+  loginWorkers(LOGIN_WORKERS);
+} catch {
+  throw new Error("Invalid LOGIN_WORKERS");
+}
 
 export default defineConfig({
   worker: {
@@ -28,7 +32,7 @@ export default defineConfig({
     assets: { runWorkerFirst: true, htmlHandling: "none" },
     exports: {
       Browser: exports.worker(),
-      KoganeLogin: exports.worker(),
+      WorkerLogin: exports.worker(),
       Vault: exports.durableObject({ storage: "sqlite" }),
     },
     env: {
@@ -40,7 +44,7 @@ export default defineConfig({
       OWNER_SUBJECT: bindings.secret(),
       ACCOUNT_ID: bindings.text(CLOUDFLARE_ACCOUNT_ID),
       LUSTRET_WORKER_ID: bindings.text(lustret),
-      KOGANE_WORKER_IDS: bindings.text(kogane),
+      LOGIN_WORKERS: bindings.text(LOGIN_WORKERS),
       ASSETS: bindings.assets(),
     },
   },
