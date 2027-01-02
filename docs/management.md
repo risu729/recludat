@@ -355,7 +355,7 @@ newest first. Pass an item or folder ID as `id`, or omit it for all. Pass
 | `status` | `done`, `not-applied`, `conflict` or `unknown`. An `unknown` one is settled by a later change call or after a minute by itself, unless the account was revoked in between. |
 | `changedBy` | `recludat` for a `done` change if the provider accepted Recludat's request or its ciphertext was found, otherwise `unknown` |
 | `client` | Always `unknown` |
-| `revisionBefore`, `revisionAfter` | The provider's revision date that Recludat saw just before and just after the change. Null if there was none. `revisionAfter` is also null if the change is not `done` or if only a later call could settle it. |
+| `revisionBefore`, `revisionAfter` | The provider's revision date that Recludat saw just before and just after the change. Null if there was none. `revisionAfter` is also null if the change is not `done` or if it was settled only later. |
 
 Never infer an item's editor from its revision date. On Vaultwarden, moving or
 archiving an item or marking it as a favorite does not advance the date. An item
