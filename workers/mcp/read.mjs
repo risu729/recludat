@@ -1,15 +1,11 @@
 import * as v from "valibot";
 import { filterEntries, hasTerms, kinds, maxRows } from "../filter.mjs";
-import { newer, operations, secretNames, secrets, slotNames } from "../values.mjs";
+import { operations } from "../requests.mjs";
+import { digest as snapshot, ownId as version, uuid } from "../schemas.mjs";
+import { newer, secretNames, secrets, slotNames } from "../values.mjs";
 import { shownField, visibleField, visibleUri } from "../visible.mjs";
 import { check } from "../wire.mjs";
 
-const uuid = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/));
-const snapshot = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
-const version = v.pipe(
-  v.string(),
-  v.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
-);
 // What an agent reads about one argument.
 const about = (schema, text) => v.pipe(schema, v.description(text));
 const inputPage = {

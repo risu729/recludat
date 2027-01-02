@@ -3,14 +3,14 @@
 // both in the copy and in the item as it is now. Everything else is named,
 // with the length and kinds of characters that the copy's item read gives.
 // That a value was written never says whether it differed.
+import * as v from "valibot";
 import { openProvider } from "../provider.mjs";
-import { generation } from "../ticket.mjs";
+import { historyRead } from "../requests.mjs";
 import { secretNames, slots } from "../values.mjs";
-import { check, exact } from "../wire.mjs";
+import { check } from "../wire.mjs";
 import { log } from "../log.mjs";
 import { readWith, snapshotOf } from "./management.mjs";
 
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const operations = {
   "set-values": "set",
   "edit-uris": "set",
@@ -28,14 +28,6 @@ const groups = {
   7: "driversLicense",
   8: "passport",
 };
-
-function validate(request) {
-  exact(request, ["op", "snapshot", "id", "before"]);
-  const { op, snapshot, id, before } = request;
-  check(op === "history" && typeof id === "string" && uuid.test(id));
-  check(snapshot === null || (typeof snapshot === "string" && /^[0-9a-f]{64}$/u.test(snapshot)));
-  if (before !== null) generation(before);
-}
 
 // The value in the public view, or undefined if the view does not have it.
 function shown(view, { field, name }) {
@@ -129,8 +121,7 @@ async function keptVersions({ state, versions }, { id, before }) {
 
 /** `deps` is what `manage` takes, and the kept versions. */
 export async function readHistory(deps, input) {
-  const request = structuredClone(input);
-  validate(request);
+  const request = v.parse(historyRead, input);
   const { state, confirm, openSnapshot } = deps;
   const snapshot = await snapshotOf(state);
   check(request.snapshot === null || request.snapshot === snapshot, "stale snapshot");

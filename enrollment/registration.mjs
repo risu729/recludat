@@ -1,4 +1,6 @@
+import * as v from "valibot";
 import { enrollProvider } from "./provider.mjs";
+import { digest } from "../workers/schemas.mjs";
 import { connectionId, generation } from "../workers/ticket.mjs";
 import { accountLabel, check, exact, serverEnvironment } from "../workers/wire.mjs";
 
@@ -37,7 +39,7 @@ export async function registrationState() {
   const result = await call({ op: "state" });
   exact(result, ["state", "revision", "account"]);
   check(["empty", "active", "incomplete"].includes(result.state));
-  check(typeof result.revision === "string" && /^[0-9a-f]{64}$/u.test(result.revision));
+  check(v.is(digest, result.revision));
   if (result.account !== null) accountLabel(result.account);
   check(current === version);
   observed = result;

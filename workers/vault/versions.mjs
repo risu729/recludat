@@ -1,18 +1,19 @@
 // Items and folders as the provider held them just before Recludat replaced a
 // value, with what was written. The old item stays encrypted with the account key
 // inside the protection of the row.
+import * as v from "valibot";
 import { maxVersion, protect, unprotect } from "../protection.mjs";
 import { retention } from "../retention.mjs";
+import { uuid } from "../schemas.mjs";
 import { generation } from "../ticket.mjs";
 import { check, exact } from "../wire.mjs";
 
 // Ten full records take little memory at once.
 const pageSize = 10;
-const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 
 function owned(userId, itemId) {
-  check(typeof userId === "string" && uuid.test(userId));
-  check(typeof itemId === "string" && uuid.test(itemId));
+  check(v.is(uuid, userId));
+  check(v.is(uuid, itemId));
 }
 
 export class VersionStore {

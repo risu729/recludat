@@ -9,7 +9,7 @@ import { Alarm } from "../alarm.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
 import { known, log, outcomeOf, timed } from "../log.mjs";
-import { operations as changeOperations } from "../values.mjs";
+import { operations as changeOperations } from "../requests.mjs";
 import { Account } from "../vault/account.mjs";
 import { changeAccount } from "../vault/changes.mjs";
 import { readHistory, readItem } from "../vault/history.mjs";

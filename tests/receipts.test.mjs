@@ -5,7 +5,7 @@ import { changes as changeTools } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { Alarm } from "../workers/alarm.mjs";
 import { retention } from "../workers/retention.mjs";
-import { operations } from "../workers/values.mjs";
+import { operations } from "../workers/requests.mjs";
 import { readReceipts, Receipts } from "../workers/vault/receipts.mjs";
 import { Settling } from "../workers/vault/settling.mjs";
 import { folder, login, open } from "./changes.mjs";
