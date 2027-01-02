@@ -7,11 +7,15 @@ use chrono::{DateTime, Utc};
 use ciborium::Value as Cbor;
 use recludat_core::{
     error::{Denied, Refusal},
+    item::Record,
     uri,
 };
 use serde_json::{Value, json};
 
-use super::edit::{Edit, Outcome, earlier};
+use super::{
+    Item, Written,
+    edit::{Edit, Outcome, earlier},
+};
 use crate::crypto::{edit_sealed, item_key, key_id, list, property};
 
 /// The URIs in their stored order. The SDK leaves out one whose checksum is
@@ -49,12 +53,12 @@ fn with_checksums(uris: Vec<LoginUriView>) -> Vec<LoginUriView> {
 
 pub(super) async fn edit_uris(
     client: &Client,
-    ciphers: Vec<Cipher>,
+    item: Option<Item>,
     add: Vec<String>,
     remove: Vec<String>,
     now: DateTime<Utc>,
-) -> Outcome<Value> {
-    let edit = Edit::open(client, ciphers, now).await?;
+) -> Outcome<Written> {
+    let edit = Edit::open(client, item, now).await?;
     let uris = stored_uris(client, &edit.cipher, &edit.view)?;
     let mut kept: Vec<_> = uris.iter().enumerate().collect();
     for unwanted in &remove {
@@ -82,7 +86,7 @@ pub(super) async fn edit_uris(
         })
         .collect();
     if added.is_empty() && kept.len() == uris.len() {
-        return Ok(json!({ "unchanged": true }));
+        return Ok(Written::Unchanged);
     }
     let kept = kept.into_iter().map(|(index, _)| index).collect();
     seal_uris(edit, kept, with_checksums(added)).await
@@ -92,11 +96,11 @@ pub(super) async fn edit_uris(
 /// match rule of each one.
 pub(super) async fn restore_uris(
     client: &Client,
-    ciphers: Vec<Cipher>,
+    item: Option<Item>,
     old: Value,
     now: DateTime<Utc>,
-) -> Outcome<Value> {
-    let edit = Edit::open(client, ciphers, now).await?;
+) -> Outcome<Written> {
+    let edit = Edit::open(client, item, now).await?;
     let (old, view) = earlier(client, &edit.cipher, old).await?;
     let uris = if old.data.is_none() && edit.cipher.data.is_none() {
         // A URI with a wrong checksum comes back as it was. Clients go on
@@ -114,7 +118,7 @@ async fn seal_uris(
     mut edit: Edit<'_>,
     kept: Vec<usize>,
     added: Vec<LoginUriView>,
-) -> Outcome<Value> {
+) -> Outcome<Written> {
     if edit.cipher.data.is_some() {
         let entries = added
             .iter()
@@ -131,16 +135,23 @@ async fn seal_uris(
             *uris = retained?.into_iter().chain(entries).collect();
             Some(())
         };
-        return edit_sealed(edit.client, edit.cipher, &edit.changed, write).await;
+        let sealed = edit_sealed(edit.client, edit.cipher, &edit.changed, write).await?;
+        return Ok(Written::sealed(sealed)?);
     }
     let mut context = edit.client.internal.get_key_store().context();
     let key = item_key(&mut context, &edit.cipher)?;
-    let mut uris: Vec<Value> = kept.into_iter().map(Value::from).collect();
+    let mut login = edit.record.get("login").cloned().ok_or(Denied)?;
+    let login_record = login.as_object_mut().ok_or(Denied)?;
+    let old = login_record.remove("uris").unwrap_or_default();
+    let kept = kept.into_iter().map(|index| old.get(index).cloned());
+    let mut uris = kept.collect::<Option<Vec<Value>>>().ok_or(Denied)?;
     for uri in added {
         let sealed = uri
             .encrypt_composite(&mut context, key)
             .map_err(|_| Denied)?;
         uris.push(serde_json::to_value(sealed).map_err(|_| Denied)?);
     }
-    Ok(json!({ "parts": { "uris": uris }, "encryptedByKeyId": key_id(&context) }))
+    login_record.insert("uris".into(), uris.into());
+    let next = Record::from_iter([("login".into(), login)]);
+    Ok(Written::replaced(next, key_id(&context))?)
 }

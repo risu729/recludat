@@ -12,7 +12,6 @@ import {
 } from "../packages/provider/src/account-response.ts";
 import { exchange, ExchangeError } from "../packages/provider/src/http.ts";
 import { check, concealed, exact, step, unavailable } from "../workers/wire.mjs";
-import { complete, contentOf, digestOf, foldersOf } from "../workers/cipher.mjs";
 import { protocolHeaders, PROVIDER_RESPONSE_LIMIT } from "./provider-protocol.mjs";
 import { admitProviderSession, prepareAccount, sessionTokens } from "./provider-session.mjs";
 
@@ -193,10 +192,10 @@ function route(change, userId) {
 // Look for the folder's items in the provider's complete answer, also for those
 // of an unsupported type or in the trash. Any other change of the folders can
 // be a new name below this one, which only the WASM module can read.
-async function checkEmpty(raw, { id, base }) {
+function checkEmpty(raw, { id, base }, { foldersOf }) {
   const sync = record(raw);
   const folders = list(read(sync, "folders")).map((folder) => folderDto(record(folder)));
-  if ((await foldersOf(folders)) !== base) return "changed";
+  if (foldersOf(folders) !== base) return "changed";
   const occupied = list(read(sync, "ciphers")).some((item) => {
     const folderId = read(record(item), "folderId");
     return typeof folderId === "string" && folderId.toLowerCase() === id;
@@ -218,10 +217,12 @@ function offered(raw) {
 // every other end. Never sends twice. `keep` stores the encrypted item or
 // folder as it is right before the change. If it fails, nothing is sent. `report`
 // gets the status of a rejected change, or the error that ended this one.
+// `compare` is workers/cipher.mjs. Its WASM module could also unlock an account,
+// so this module does not import it.
 export async function sendChange(input, change, options = {}) {
   let sent = false;
   try {
-    const { signal, fetch = globalThis.fetch.bind(globalThis), keep, report } = options;
+    const { signal, fetch = globalThis.fetch.bind(globalThis), keep, report, compare } = options;
     const session = admitProviderSession(input);
     check(session.expiresAt > Date.now());
     const transport = { fetch, signal, clientId: tokenClaims(session.accessToken, 0).client_id };
@@ -241,7 +242,7 @@ export async function sendChange(input, change, options = {}) {
         transport,
         json(PROVIDER_RESPONSE_LIMIT),
       );
-      const problem = await checkEmpty(raw, change);
+      const problem = checkEmpty(raw, change, compare);
       if (problem) return problem;
     } else if (change.op === "create-item" && flagged.includes(body.type)) {
       const raw = await request(
@@ -263,9 +264,9 @@ export async function sendChange(input, change, options = {}) {
       );
       check(typeof raw.id === "string" && raw.id.toLowerCase() === change.id);
       const item = folder ? folderDto(raw) : cipherDto(raw, raw.type, change.id);
-      if ((await digestOf(contentOf(item))) !== change.base) return "changed";
+      if (compare.contentOf(item) !== change.base) return "changed";
       if (change.op === "favorite") check((item.folderId ?? null) === change.folderId);
-      if (change.op === "update" && !complete(raw, item)) return "incomplete";
+      if (change.op === "update" && !compare.complete(raw, item)) return "incomplete";
       await keep?.(session.userId, item);
     }
     check(session.expiresAt > Date.now());

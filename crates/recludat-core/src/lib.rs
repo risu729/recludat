@@ -5,6 +5,7 @@ pub mod error;
 pub mod folder;
 pub mod hidden;
 pub mod history;
+pub mod item;
 pub mod release;
 pub mod search;
 pub mod secret;

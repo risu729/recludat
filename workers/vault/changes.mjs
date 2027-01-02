@@ -1,7 +1,7 @@
 // One typed change of the personal vault for the MCP Worker. Each call names
 // the snapshot of the client's last read, encrypts here, is sent once and is
 // judged by a fresh read. Errors never say more than a fixed reason.
-import { contentOf, digestOf, foldersOf, patch, sshKeyOf, updateOf } from "../cipher.mjs";
+import { contentOf, digestOf, foldersOf } from "../cipher.mjs";
 import { encryptChange } from "../provider.mjs";
 import { log } from "../log.mjs";
 import { generation } from "../ticket.mjs";
@@ -163,24 +163,6 @@ const copied = [...kept, "rename-folder"];
 // Each of these needs a name that no other folder has.
 const naming = ["create-folder", "rename-folder"];
 
-// The hosted provider's limits for encrypted text. It would reject a longer
-// value after the request was sent.
-const limits = {
-  ...Object.fromEntries(slotNames.map((name) => [name, 1000])),
-  notes: 10_000,
-  uri: 10_000,
-  password: 5000,
-  value: 5000,
-  privateKey: 12_000,
-  publicKey: 6000,
-};
-
-function tooLong(value, name) {
-  if (typeof value === "string") return value.length > (limits[name] ?? 500_000);
-  if (value === null || typeof value !== "object") return false;
-  return Object.entries(value).some(([key, entry]) => tooLong(entry, key));
-}
-
 function validate(request) {
   const { op, snapshot, args } = request;
   exact(request, ["op", "snapshot", "args"]);
@@ -214,7 +196,7 @@ const single = {
 };
 
 function rest(found, ignored) {
-  return digestOf(contentOf(found, ["revisionDate", ...ignored]));
+  return contentOf(found, ["revisionDate", ...ignored]);
 }
 
 function markOf({ key, name, data }) {
@@ -229,38 +211,38 @@ function folderOf(data, id) {
   return data.encryptedMetadata.folders.find((folder) => folder.id.toLowerCase() === id);
 }
 
-async function trace(entry, data) {
+function trace(entry, data) {
   if (entry.op === "delete-folder")
     return folderOf(data, entry.id) ? null : { id: entry.id, same: true };
   if (entry.op === "create-folder") {
     for (const { id, name } of data.encryptedMetadata.folders)
-      if ((await digestOf(name)) === entry.mark) return { id: id.toLowerCase(), same: true };
+      if (digestOf(name) === entry.mark) return { id: id.toLowerCase(), same: true };
     return null;
   }
   if (entry.op === "rename-folder") {
     const found = folderOf(data, entry.id);
-    if (!found || (await digestOf(found.name)) !== entry.mark) return null;
+    if (!found || digestOf(found.name) !== entry.mark) return null;
     return { id: entry.id, same: true };
   }
   if (entry.op.startsWith("create-")) {
     for (const found of data.ciphers)
-      if ((await markOf(found)) === entry.mark) return { id: found.id.toLowerCase(), same: true };
+      if (markOf(found) === entry.mark) return { id: found.id.toLowerCase(), same: true };
     return null;
   }
   const found = byId(data, entry.id);
   if (!found) return null;
   // The new ciphertext is unique. A partial match cannot tell what arrived.
   if (kept.includes(entry.op))
-    return (await rest(found, [])) === entry.after ? { id: entry.id, same: true } : null;
+    return rest(found, []) === entry.after ? { id: entry.id, same: true } : null;
   if (entry.op === "add-field") {
     // The provider stores the prepared content as it was sent.
-    const marks = await Promise.all([found.data ?? null, ...(found.fields ?? [])].map(digestOf));
+    const marks = [found.data ?? null, ...(found.fields ?? [])].map((part) => digestOf(part));
     if (!marks.includes(entry.mark)) return null;
-    return { id: entry.id, same: (await rest(found, [])) === entry.after };
+    return { id: entry.id, same: rest(found, []) === entry.after };
   }
   const { ignored, done } = single[entry.op];
   if (!done(found, entry)) return null;
-  return { id: entry.id, same: (await rest(found, ignored)) === entry.after };
+  return { id: entry.id, same: rest(found, ignored) === entry.after };
 }
 
 function idsOf(op, data) {
@@ -270,10 +252,10 @@ function idsOf(op, data) {
 
 // Another client's edit encrypts an item anew and erases the trace. Only an
 // untouched item, or a list without any new entry, proves that nothing came.
-async function untouched(entry, data) {
-  if (entry.op.startsWith("create-")) return (await idsOf(entry.op, data)) === entry.base;
+function untouched(entry, data) {
+  if (entry.op.startsWith("create-")) return idsOf(entry.op, data) === entry.base;
   const found = entry.op.endsWith("-folder") ? folderOf(data, entry.id) : byId(data, entry.id);
-  return Boolean(found) && (await digestOf(contentOf(found))) === entry.base;
+  return Boolean(found) && contentOf(found) === entry.base;
 }
 
 // Everything that a client can read apart from the one changed object.
@@ -289,14 +271,14 @@ function others(data, id) {
 
 // Decide what a sent change did from the provider's own fresh data. Only an
 // unknown result stays open.
-async function settle(entry, data, now) {
+function settle(entry, data, now) {
   if (entry.status !== "unknown") return entry;
-  const found = await trace(entry, data);
+  const found = trace(entry, data);
   if (found) return { ...entry, id: found.id, status: found.same ? "done" : "conflict" };
   if (entry.answer === "accepted") return { ...entry, status: "conflict" };
   if (entry.answer === "rejected") return { ...entry, status: "not-applied" };
   if (now - entry.sentAt < lostMs) return entry;
-  return { ...entry, status: (await untouched(entry, data)) ? "not-applied" : "conflict" };
+  return { ...entry, status: untouched(entry, data) ? "not-applied" : "conflict" };
 }
 
 function refuse(reason) {
@@ -374,23 +356,10 @@ async function prepareOverwrite(input, found, base, encrypt, copies) {
   const result = await encrypt(request, found);
   if (result.refused) return result;
   if (result.unchanged) return { unchanged: args.id };
-  const next = result.parts ? patch(found, result.parts) : { data: result.sealed };
-  if (tooLong(next)) return refuse("too-long");
   return {
-    change: {
-      op: "update",
-      id: args.id,
-      base,
-      body: { ...updateOf(found, next), encryptedByKeyId: result.encryptedByKeyId },
-    },
+    change: { op: "update", id: args.id, base, body: result.request },
     version: { id: crypto.randomUUID(), op, written, source: args.version ?? null },
-    entry: {
-      id: args.id,
-      base,
-      after: await rest({ ...found, ...next }, []),
-      // A sealed item is encrypted anew as a whole.
-      unique: Boolean(result.sealed) || isUnique(next, found),
-    },
+    entry: { id: args.id, base, after: result.after, unique: result.unique },
   };
 }
 
@@ -399,7 +368,7 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
   const problem = admitItem(op, found);
   if (problem) return problem;
   if (args.folderId && !folderOf(data, args.folderId)) return refuse("folder-not-found");
-  const base = await digestOf(contentOf(found));
+  const base = contentOf(found);
   if (kept.includes(op)) return await prepareOverwrite({ op, args }, found, base, encrypt, copies);
   if (op !== "add-field") {
     const { ignored, done } = single[op];
@@ -412,7 +381,7 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
       entry: {
         id: args.id,
         base,
-        after: await rest(found, ignored),
+        after: rest(found, ignored),
         unique: false,
         ...both,
         ...target,
@@ -422,20 +391,12 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
   const { name, type, value, generate } = args;
   const result = await encrypt({ op, name, type, value, generate }, found);
   if (result.refused) return result;
-  if (tooLong(result.field ?? { data: result.sealed })) return refuse("too-long");
-  const next = result.field
-    ? { fields: [...(found.fields ?? []), result.field] }
-    : { data: result.sealed };
-  const body = { ...updateOf(found, next), encryptedByKeyId: result.encryptedByKeyId };
+  const { request: body, after, unique } = result;
+  // The provider stores the new field, or the sealed item, as it was sent.
+  const mark = digestOf(body.data ?? body.fields.at(-1));
   return {
     change: { op: "update", id: args.id, base, body },
-    entry: {
-      id: args.id,
-      base,
-      after: await rest({ ...found, ...next }, []),
-      mark: await digestOf(result.field ?? next.data),
-      unique: true,
-    },
+    entry: { id: args.id, base, after, mark, unique },
   };
 }
 
@@ -446,14 +407,13 @@ async function prepareRename({ op, args: { id, name } }, data, encrypt) {
   const result = await encrypt({ op, id, name, folders });
   if (result.refused) return result;
   if (result.unchanged) return { unchanged: id };
-  const { request: body } = result;
-  if (tooLong(body)) return refuse("too-long");
-  const base = await digestOf(found);
+  const { request: body, mark } = result;
+  const base = digestOf(found);
   const written = [{ field: "name", name: null }];
   return {
     change: { op, id, base, body },
     version: { id: crypto.randomUUID(), op, written, source: null },
-    entry: { id, base, mark: await digestOf(body.name), unique: true },
+    entry: { id, base, mark, unique: true },
   };
 }
 
@@ -469,8 +429,8 @@ async function prepareDelete({ op, args: { id } }, data, encrypt) {
   const result = await encrypt({ op, id, folders });
   if (result.refused) return result;
   return {
-    change: { op, id, base: await foldersOf(folders) },
-    entry: { id, base: await digestOf(found), unique: false },
+    change: { op, id, base: foldersOf(folders) },
+    entry: { id, base: digestOf(found), unique: false },
   };
 }
 
@@ -482,16 +442,14 @@ async function prepare(request, data, encrypt, copies) {
     if (!Object.entries(values).every(([field, value]) => acceptable({ field, value })))
       return refuse("unsupported-value");
     const now = new Date().toISOString();
-    const { request: body, refused } = await encrypt({ op, ...args, now });
+    const { request: body, mark, refused } = await encrypt({ op, ...args, now });
     if (refused) return refuse(refused);
-    if (body.sshKey) body.sshKey = sshKeyOf(body.sshKey);
-    if (tooLong(body)) return refuse("too-long");
     return {
       change: { op, body },
       entry: {
         id: null,
-        base: await idsOf(op, data),
-        mark: await markOf(body),
+        base: idsOf(op, data),
+        mark,
         unique: true,
         folderId: args.folderId,
       },
@@ -501,16 +459,10 @@ async function prepare(request, data, encrypt, copies) {
     const { folders } = data.encryptedMetadata;
     const result = await encrypt({ op, name: args.name, folders });
     if (result.refused) return result;
-    const { request: body } = result;
-    if (tooLong(body)) return refuse("too-long");
+    const { request: body, mark } = result;
     return {
       change: { op, body },
-      entry: {
-        id: null,
-        base: await idsOf(op, data),
-        mark: await digestOf(body.name),
-        unique: true,
-      },
+      entry: { id: null, base: idsOf(op, data), mark, unique: true },
     };
   }
   if (op === "rename-folder") return await prepareRename(request, data, encrypt);
@@ -555,16 +507,6 @@ function resultOf(entry, data, sent) {
   };
 }
 
-// Whether the content has ciphertext that the item did not have before.
-function isUnique(next, found) {
-  const known = JSON.stringify(found);
-  const isNew = (value) =>
-    typeof value === "string"
-      ? /^\d+\./u.test(value) && !known.includes(value)
-      : value !== null && typeof value === "object" && Object.values(value).some(isNew);
-  return isNew(next);
-}
-
 // Read the account again and settle earlier changes with it.
 async function look({ store, journal, receipts, versions, read, renew }, clock, sent = null) {
   // The provider's data can be older than the end of this read.
@@ -572,7 +514,7 @@ async function look({ store, journal, receipts, versions, read, renew }, clock, 
   let state = await read();
   const { data, userId, keyGeneration: id } = state;
   const prior = await journal.load(id);
-  const entries = await Promise.all(prior.map((entry) => settle(entry, data, now)));
+  const entries = prior.map((entry) => settle(entry, data, now));
   const settled = entries.filter((entry, index) => entry !== prior[index]);
   if (settled.length > 0) {
     // Without a visible effect the account can be as it was. A retry needs
@@ -692,9 +634,7 @@ async function attempt(deps, request, intent, progress, clock) {
   const { status, id: changed } = settled;
   // The new snapshot names the whole account. Return it only if nothing else
   // changed, because the client has not seen anything else.
-  const seen =
-    status === "done" &&
-    (await others(data, changed)) === (await others(after.state.data, changed));
+  const seen = status === "done" && others(data, changed) === others(after.state.data, changed);
   return outcome(status, changed, seen ? after.snapshot : null);
 }
 

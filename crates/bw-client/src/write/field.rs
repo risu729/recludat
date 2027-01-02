@@ -2,16 +2,18 @@
 
 use bitwarden_core::Client;
 use bitwarden_crypto::CompositeEncryptable;
-use bitwarden_vault::{Cipher, FieldType, FieldView};
+use bitwarden_vault::{FieldType, FieldView};
 use ciborium::Value as Cbor;
 use recludat_core::{
     error::{Denied, Refusal, Stop},
+    item::Record,
     release,
     secret::Policy,
     totp, uri,
 };
 use serde_json::{Value, json};
 
+use super::{Item, Written, fits};
 use crate::crypto::{edit_sealed, item_key, key_id, list, verify};
 
 /// A value for a hidden custom field. One that happens to look like an
@@ -28,9 +30,9 @@ pub(super) fn generate_secret(policy: &Policy) -> Result<String, Denied> {
 
 pub(super) async fn add_field(
     client: &Client,
-    cipher: Cipher,
+    item: Option<Item>,
     field: FieldView,
-) -> Result<Value, Stop> {
+) -> Result<Written, Stop> {
     let value = field.value.as_deref().unwrap_or_default();
     // Reading back would hide such a value. It belongs in the login's own
     // authenticator key and never in visible text.
@@ -43,6 +45,7 @@ pub(super) async fn add_field(
     {
         return Err(Refusal::UnsupportedValue.into());
     }
+    let Item { cipher, record } = item.ok_or(Denied)?;
     let view = verify(client, &cipher).await?;
     // Hidden and linked fields count too. Two fields with one name are
     // ambiguous for everything that later selects a field by its name.
@@ -62,7 +65,13 @@ pub(super) async fn add_field(
         let sealed = field
             .encrypt_composite(&mut context, key)
             .map_err(|_| Denied)?;
-        return Ok(json!({ "field": sealed, "encryptedByKeyId": key_id(&context) }));
+        let sealed = serde_json::to_value(sealed).map_err(|_| Denied)?;
+        // Fields that the item already has may be longer.
+        fits(&Record::from_iter([("field".into(), sealed.clone())]))?;
+        let fields = record.get("fields").and_then(Value::as_array);
+        let fields = fields.into_iter().flatten().cloned().chain([sealed]);
+        let next = Record::from_iter([("fields".into(), fields.collect())]);
+        return Ok(Written::Replaced(next, key_id(&context)));
     }
     let entry = Cbor::serialized(&json!({
         "name": field.name, "value": field.value, "type": field.r#type, "linkedId": null,
@@ -70,9 +79,10 @@ pub(super) async fn add_field(
     .map_err(|_| Denied)?;
     let mut changed = view;
     changed.fields.get_or_insert_default().push(field);
-    edit_sealed(client, cipher, &changed, |content| {
+    let sealed = edit_sealed(client, cipher, &changed, |content| {
         list(content, "fields")?.push(entry);
         Some(())
     })
-    .await
+    .await?;
+    Ok(Written::sealed(sealed)?)
 }

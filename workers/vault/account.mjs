@@ -1,5 +1,6 @@
 // The one connected account. Only this module asks the provider for it. It
 // verifies every state before anyone can use it, and knows which one holds.
+import * as compare from "../cipher.mjs";
 import { refreshProvider, sendChange } from "../../enrollment/provider-sync.mjs";
 import { log, timed } from "../log.mjs";
 import { openProvider } from "../provider.mjs";
@@ -326,7 +327,7 @@ export class Account {
     return await timed(
       "provider change",
       { operation: change?.op },
-      () => sendChange(row.value.session, change, { fetch: this.#fetch, keep, report }),
+      () => sendChange(row.value.session, change, { compare, fetch: this.#fetch, keep, report }),
       (answer) => ({ answer }),
     );
   }

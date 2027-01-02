@@ -13,11 +13,13 @@ use ciborium::Value as Cbor;
 use recludat_core::{
     error::{Denied, Refusal, Stop},
     history,
+    item::{KINDS, Record, with_history},
     text::exact,
 };
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
+use super::{Item, Written};
 use crate::crypto::{edit_sealed, item_key, key_id, list, property, sealed_content, verify};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -151,14 +153,25 @@ fn stored<'a>(record: &'a Value, path: &[Key]) -> &'a Value {
     })
 }
 
+/// Put a value into the encrypted item.
+fn put(record: &mut Record, path: &[Key], value: Value) -> Option<()> {
+    let (Key::Name(first), rest) = path.split_first()? else {
+        return None;
+    };
+    let first = record.entry(*first).or_insert(Value::Null);
+    let place = rest.iter().try_fold(first, |node, key| match key {
+        Key::Name(name) => Some(node.as_object_mut()?.entry(*name).or_insert(Value::Null)),
+        Key::Index(index) => node.as_array_mut()?.get_mut(*index),
+    })?;
+    *place = value;
+    Some(())
+}
+
 /// The same place in the content of a sealed item. It holds the values of all
 /// item types under one name.
 fn sealed_place<'a>(content: &'a mut Cbor, path: &[Key]) -> Option<&'a mut Cbor> {
     path.iter().try_fold(content, |node, key| match key {
-        Key::Name(
-            "login" | "card" | "identity" | "sshKey" | "bankAccount" | "driversLicense"
-            | "passport",
-        ) => property(node, "typeData"),
+        Key::Name(name) if KINDS.contains(name) => property(node, "typeData"),
         Key::Name(name) => property(node, name),
         Key::Index(index) => node.as_array_mut()?.get_mut(*index),
     })
@@ -357,6 +370,7 @@ pub(super) fn place<'a>(view: &'a mut CipherView, target: &Target) -> Outcome<Pl
 pub(super) struct Edit<'a> {
     pub(super) client: &'a Client,
     pub(super) cipher: Cipher,
+    pub(super) record: Record,
     pub(super) view: CipherView,
     pub(super) changed: CipherView,
     pub(super) written: Vec<Vec<Key>>,
@@ -368,15 +382,16 @@ pub(super) struct Edit<'a> {
 impl<'a> Edit<'a> {
     pub(super) async fn open(
         client: &'a Client,
-        ciphers: Vec<Cipher>,
+        item: Option<Item>,
         now: DateTime<Utc>,
     ) -> Outcome<Edit<'a>> {
-        let [cipher]: [Cipher; 1] = ciphers.try_into().map_err(|_| Denied)?;
+        let Item { cipher, record } = item.ok_or(Denied)?;
         let view = verify(client, &cipher).await?;
         let stored = Stored::open(client, &cipher)?.ok_or(Refusal::UnsupportedItem)?;
         Ok(Edit {
             client,
             cipher,
+            record,
             changed: view.clone(),
             view,
             written: Vec::new(),
@@ -452,9 +467,9 @@ impl<'a> Edit<'a> {
         Ok(())
     }
 
-    /// Encrypt what changed. The caller keeps the exact stored text of all
-    /// other values, unless the item has only a single ciphertext.
-    pub(super) async fn seal(mut self) -> Outcome<Value> {
+    /// Encrypt what changed. All other values keep their exact stored text,
+    /// unless the item has only a single ciphertext.
+    pub(super) async fn seal(mut self) -> Outcome<Written> {
         self.history.reverse();
         self.history.truncate(history::ENTRIES);
         if self.cipher.data.is_some() {
@@ -463,34 +478,44 @@ impl<'a> Edit<'a> {
         let mut context = self.client.internal.get_key_store().context();
         let key = item_key(&mut context, &self.cipher)?;
         let mut encrypt =
-            |value: &Option<String>| -> Outcome<Value> { Ok(encrypted(&mut context, key, value)?) };
+            |value: Option<&str>| -> Result<Value, Denied> { encrypted(&mut context, key, value) };
         let changed = serde_json::to_value(&self.changed).map_err(|_| Denied)?;
-        let mut values = Vec::new();
+        let mut record = self.record.clone();
+        let mut names = Vec::new();
         for path in &self.written {
-            let value = stored(&changed, path).as_str().map(str::to_owned);
-            let path: Vec<Value> = path
-                .iter()
-                .map(|key| match key {
-                    Key::Name(name) => json!(name),
-                    Key::Index(index) => json!(index),
-                })
-                .collect();
-            values.push(json!([path, encrypt(&value)?]));
+            let value = encrypt(stored(&changed, path).as_str())?;
+            put(&mut record, path, value).ok_or(Denied)?;
+            if let Some(Key::Name(name)) = path.first() {
+                names.push(*name);
+            }
         }
-        let mut history = Vec::new();
-        for entry in &self.history {
-            history.push(json!({
-                "password": encrypt(&Some(entry.password.clone()))?,
-                "lastUsedDate": entry.last_used_date,
-            }));
-        }
-        let mut parts = Map::new();
         if let Some(date) = self.revised() {
-            values.push(json!([["login", "passwordRevisionDate"], date]));
+            let path = [Key::Name("login"), Key::Name("passwordRevisionDate")];
+            put(&mut record, &path, json!(date)).ok_or(Denied)?;
         }
-        parts.insert("values".into(), Value::Array(values));
-        parts.insert("history".into(), Value::Array(history));
-        Ok(json!({ "parts": parts, "encryptedByKeyId": key_id(&context) }))
+        let mut next: Record = names
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_owned(),
+                    record.get(name).cloned().unwrap_or_default(),
+                )
+            })
+            .collect();
+        if !self.history.is_empty() {
+            let mut entries = Vec::new();
+            for entry in &self.history {
+                entries.push(json!({
+                    "password": encrypt(Some(&entry.password))?,
+                    "lastUsedDate": entry.last_used_date,
+                }));
+            }
+            next.insert(
+                "passwordHistory".into(),
+                with_history(&self.record, entries),
+            );
+        }
+        Ok(Written::replaced(next, key_id(&context))?)
     }
 
     /// The new date of the password, if this edit replaced it.
@@ -499,7 +524,7 @@ impl<'a> Edit<'a> {
         date(&self.changed).filter(|new| date(&self.view) != Some(*new))
     }
 
-    async fn seal_content(mut self) -> Outcome<Value> {
+    async fn seal_content(mut self) -> Outcome<Written> {
         let record = serde_json::to_value(&self.changed).map_err(|_| Denied)?;
         let mut values: Vec<(Vec<Key>, Value)> = self
             .written
@@ -537,14 +562,15 @@ impl<'a> Edit<'a> {
             }
             Some(())
         };
-        edit_sealed(self.client, self.cipher, &self.changed, edit).await
+        let sealed = edit_sealed(self.client, self.cipher, &self.changed, edit).await?;
+        Ok(Written::sealed(sealed)?)
     }
 }
 
 fn encrypted(
     context: &mut KeyStoreContext<KeySlotIds>,
     key: SymmetricKeySlotId,
-    value: &Option<String>,
+    value: Option<&str>,
 ) -> Result<Value, Denied> {
     let Some(value) = value else {
         return Ok(Value::Null);
