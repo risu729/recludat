@@ -37,18 +37,29 @@ export class VersionStore {
     owned(userId, itemId);
     check(item.id.toLowerCase() === itemId && !item.organizationId);
     const row = { id, user: userId, item: itemId, saved: Date.now() };
+    check((await this.#insert("INSERT", row, { item, op, written, source })) > 0);
+    return row.saved;
+  }
+  /** Takes a version with its time from a former Worker, unless it is here already. */
+  async adopt({ id, userId, itemId, savedAt, item, op, written, source }) {
+    generation(id);
+    owned(userId, itemId);
+    check(item.id.toLowerCase() === itemId && Number.isSafeInteger(savedAt));
+    const row = { id, user: userId, item: itemId, saved: savedAt };
+    await this.#insert("INSERT OR IGNORE", row, { item, op, written, source });
+  }
+  async #insert(statement, row, { item, op, written, source }) {
     const value = { item: JSON.stringify(item), op, written, source };
     const body = await protect(this.#key, this.#purpose(row), value, maxVersion);
     const { rowsWritten } = this.#sql.exec(
-      "INSERT INTO version VALUES (?,?,?,?,?)",
+      statement + " INTO version VALUES (?,?,?,?,?)",
       row.id,
       row.user,
       row.item,
       row.saved,
       body,
     );
-    check(rowsWritten > 0);
-    return row.saved;
+    return rowsWritten;
   }
   /** Drop the copy for a write which the provider certainly did not apply. */
   discard(userId, itemId, id) {

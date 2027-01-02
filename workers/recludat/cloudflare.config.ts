@@ -40,6 +40,13 @@ export default defineConfig({
       ACCOUNT_ID: bindings.text(CLOUDFLARE_ACCOUNT_ID),
       LUSTRET_WORKER_ID: bindings.text(lustret),
       ASSETS: bindings.assets(),
+      // The former Worker with the saved history, until it is deleted.
+      FORMER: bindings.worker({
+        worker: "recludat-vault",
+        exportName: "Export",
+        props: { consumer: "recludat", scope: "export-v1" },
+      }),
+      FORMER_TOKEN: bindings.oidcToken({ audience: "recludat-vault/export-v1" }),
     },
   },
 });

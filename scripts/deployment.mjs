@@ -114,6 +114,8 @@ const expected = shape([
   ...secrets.map((name) => ({ name, type: "secret_text" })),
   ...texts.map((name) => ({ name, type: "plain_text" })),
   { name: "ASSETS", type: "assets" },
+  { name: "FORMER", type: "service" },
+  { name: "FORMER_TOKEN", type: "oidc_token" },
 ]);
 
 /**

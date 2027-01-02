@@ -34,6 +34,9 @@ const shape = {
   worker: /^(?![0-9a-f]{32}$)[a-z][a-z0-9-]{0,31}$/u,
   audience: /^(?:tools|enrollment|recludat\/[a-z0-9-]{1,30})$/u,
   sent: /^(?:true|false)$/u,
+  versions: /^\d{1,6}$/u,
+  changes: /^\d{1,6}$/u,
+  unreadable: /^\d{1,6}$/u,
   ahead: /^\d{1,2}$/u,
   ms: /^\d{1,6}$/u,
 };

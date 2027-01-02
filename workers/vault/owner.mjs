@@ -50,7 +50,14 @@ export function createOwner(deps) {
         return { state, revision, account: state === "active" ? await connectedAccount() : null };
       },
     ],
-    saved: [[], () => ({ versions: versions.count(), changes: receipts.count() })],
+    // Opening the page brings the history of the former Workers here, once.
+    saved: [
+      [],
+      async () => {
+        await deps.takeOver?.();
+        return { versions: versions.count(), changes: receipts.count() };
+      },
+    ],
     // Both outlive a revocation, so the owner needs a way to delete them.
     "clear-saved": [
       [],

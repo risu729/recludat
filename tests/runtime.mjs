@@ -20,6 +20,15 @@ const secrets = [
   "OWNER_SUBJECT",
   "LOGIN_WORKERS",
 ];
+const former = [
+  {
+    type: "worker",
+    worker: "recludat-vault",
+    exportName: "Export",
+    props: { consumer: "recludat", scope: "export-v1" },
+  },
+  { type: "oidc-token", audience: "recludat-vault/export-v1" },
+];
 const service = (worker, exportName) => ({ type: "worker", worker, exportName });
 const text = (value) => ({ type: "text", value });
 
@@ -51,6 +60,10 @@ function output(bindings, name = "recludat", runtime = dev) {
     assert.deepEqual(env[key], { type: "secret" });
     delete env[key];
   }
+  assert.deepEqual([env.FORMER, env.FORMER_TOKEN], former);
+  // Only the test of the move has a former Worker.
+  delete env.FORMER;
+  delete env.FORMER_TOKEN;
   assert.deepEqual(env, {
     ASSETS: { type: "assets" },
     ACCOUNT_ID: text(CLOUDFLARE_ACCOUNT_ID),

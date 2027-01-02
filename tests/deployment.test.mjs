@@ -45,6 +45,8 @@ const bindings = [
   ...settings.map(secret),
   ...Object.entries(texts).map(([name, text]) => ({ type: "plain_text", name, text })),
   { type: "assets", name: "ASSETS" },
+  { type: "service", name: "FORMER", service: "recludat-vault" },
+  { type: "oidc_token", name: "FORMER_TOKEN" },
 ];
 const exported = {
   Browser: { type: "worker" },
