@@ -222,7 +222,7 @@ run(
 run("Who reads a state again gets no opened item with it", async ({ raw, account }) => {
   edit(raw);
   const given = await account.use((state) => state);
-  assert.ok(given.listing.items.length > 0);
+  assert.ok(given.listing[0].items.length > 0);
   const again = await account.use((state) => state, { maxAge: 5000 });
   assert.ok(again.data === given.data && again.listing === undefined);
 });

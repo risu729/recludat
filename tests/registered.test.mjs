@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
+import { openSnapshot } from "../.build/bw_client.js";
 import { createClient } from "../packages/client/src/index.ts";
+import { cipherFieldEvidence } from "../packages/provider/src/field-evidence.ts";
 import { connectionId } from "../workers/ticket.mjs";
 import { exchangeManaged, startScan, usernamesManaged } from "../workers/vault/managed.mjs";
 import { manage } from "../workers/vault/management.mjs";
-import { catalogPages } from "../workers/vault/operations.mjs";
+import { openCatalog } from "../workers/provider.mjs";
 import { register, slowReads } from "./account.mjs";
 import { repeatCipher } from "./fixtures.mjs";
 import { assertion, makeBackend, password, unavailable as blocked } from "./managed.mjs";
 import { compare } from "./setup.mjs";
+
+const newId = (index) => "40000000-0000-4000-8000-" + String(index + 900).padStart(12, "0");
+const plain = ({ evidence: _evidence, revisionDate: _revisionDate, ...item }) => item;
 
 const unavailable = { name: "Error", message: "unavailable" };
 
@@ -428,20 +433,79 @@ test("A scan must withhold the last page if the connection is revoked between pa
     assert.equal(received, 1);
   }));
 
-test("The registered encoder bounds metadata by UTF-8 bytes and refuses an oversized last item", async () => {
-  const ciphers = Array.from({ length: 2 }, () => ({ id: crypto.randomUUID() }));
-  const items = ciphers.map(({ id }) => ({ id, name: "中".repeat(180_000) }));
-  const pages = await catalogPages({ items, ciphers });
-  assert.deepEqual(
-    pages.map(({ offset, items }) => [offset, items.length]),
-    [
-      [0, 1],
-      [1, 1],
-    ],
-  );
-  items[1].name = "中".repeat(350_000);
-  await assert.rejects(catalogPages({ items, ciphers }), unavailable);
-});
+test("The registered encoder bounds metadata by UTF-8 bytes and refuses an oversized last item", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const data = repeatCipher(prepared, 2);
+    const user = Uint8Array.fromBase64(enrollment.userKey);
+    const own = data.ciphers[0].key;
+    const key = own ? nodeSdk.PureCrypto.unwrap_symmetric_key(own, user) : user;
+    const rename = (cipher, name) => {
+      cipher.name = nodeSdk.PureCrypto.symmetric_encrypt_string(name, key);
+    };
+    for (const cipher of data.ciphers) rename(cipher, "中".repeat(180_000));
+    const { pages } = await openCatalog(openSnapshot, data, enrollment);
+    assert.deepEqual(
+      pages.map(({ kind, offset, total, items }) => [kind, offset, total, items.length]),
+      [
+        ["page", 0, 2, 1],
+        ["page", 1, 2, 1],
+      ],
+    );
+    // Escaping doubles the serialized length. One page takes an item of exactly 1 MiB.
+    const limit = 1024 * 1024;
+    const { length } = JSON.stringify({ ...pages[1].items[0], name: "" });
+    const longest = "\\".repeat((limit - length) >> 1) + "a".repeat((limit - length) % 2);
+    rename(data.ciphers[1], longest);
+    const full = (await openCatalog(openSnapshot, data, enrollment)).pages[1].items;
+    assert.equal(new TextEncoder().encode(JSON.stringify(full[0])).byteLength, limit);
+    rename(data.ciphers[1], longest + "a");
+    assert.equal((await openCatalog(openSnapshot, data, enrollment)).pages, null);
+  }));
+
+test("A page has at most 1000 items, and an empty account has one page", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const shape = async (count) => {
+      const data = repeatCipher(prepared, count);
+      const { pages, securityVersion } = await openCatalog(openSnapshot, data, enrollment);
+      assert.equal(securityVersion, enrollment.metadata.securityVersion);
+      assert.deepEqual(
+        pages.flatMap(({ items }) => items.map(({ id }) => id)),
+        data.ciphers.map(({ id }) => id),
+      );
+      return pages.map(({ offset, total, items }) => [offset, total, items.length]);
+    };
+    assert.deepEqual(await shape(0), [[0, 0, 0]]);
+    assert.deepEqual(await shape(1000), [[0, 1000, 1000]]);
+    assert.deepEqual(await shape(1001), [
+      [0, 1001, 1000],
+      [1000, 1001, 1],
+    ]);
+  }));
+
+for (const name of ["v1", "modern", "v2", "org", "uri-totp", "passkey"])
+  test(`The catalog has the evidence that the provider package makes: ${name}`, () =>
+    compare(name, async ({ prepared, remote, enrollment }) => {
+      const [first] = prepared.ciphers;
+      const more = [{ ...first, revisionDate: "2024-02-29T00:00:00.1234567+09:00" }];
+      if (!first.data) {
+        const { name: label } = first;
+        more.push(
+          { ...first, fields: null },
+          { ...first, fields: [{ name: label, type: 0, value: null, linkedId: null }] },
+          { ...first, fields: [{ type: 1, value: label, name: null }], data: null },
+        );
+      }
+      const added = more.map((cipher, index) => ({ ...cipher, id: newId(index) }));
+      const data = { ...prepared, ciphers: [...prepared.ciphers, ...added] };
+      const { pages } = await openCatalog(openSnapshot, data, enrollment);
+      const { items } = pages[0];
+      assert.deepEqual(items.slice(0, remote.items.length).map(plain), remote.items);
+      for (const [index, { evidence, revisionDate }] of items.entries())
+        assert.deepEqual(
+          JSON.parse(JSON.stringify({ evidence, revisionDate })),
+          await cipherFieldEvidence(data.ciphers[index]),
+        );
+    }));
 
 test("Vault withholds a one-time code if confirmation crosses a time window", (t) =>
   compare("uri-totp", async ({ enrollment }) => {

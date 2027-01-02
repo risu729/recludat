@@ -39,8 +39,9 @@ fn is_empty(value: &Value) -> bool {
     value.is_null() || value.as_array().is_some_and(Vec::is_empty)
 }
 
-/// A date with seconds and a zone, such as `2024-01-02T03:04:05.67Z`.
-fn milliseconds(text: &str) -> Option<i64> {
+/// The milliseconds of a date with seconds and a zone, such as
+/// `2024-01-02T03:04:05.67Z`.
+pub fn instant(text: &str) -> Option<i64> {
     let digits = |range: std::ops::Range<usize>| {
         text.as_bytes()
             .get(range)
@@ -53,6 +54,7 @@ fn milliseconds(text: &str) -> Option<i64> {
     // A point needs one to nine digits after it.
     let fraction = after.len() - zone.len();
     if !(digits(0..4) && digits(5..7) && digits(8..10) && text.get(10..11) == Some("T"))
+        || text.get(17..18) > Some("5")
         || !(fraction == 0 || (2..=10).contains(&fraction))
         || !(zone == "Z" || zone.starts_with(['+', '-']))
     {
@@ -69,7 +71,7 @@ fn milliseconds(text: &str) -> Option<i64> {
 /// equal item must give the same text in every version.
 fn canonical(value: &Value) -> Value {
     match value {
-        Value::String(text) => match milliseconds(text) {
+        Value::String(text) => match instant(text) {
             Some(date) => format!("date:{date}").into(),
             None => value.clone(),
         },
@@ -361,7 +363,7 @@ mod tests {
             "2024-01-02T03:04:05.000999999Z",
             "2024-01-02T04:04:05.0+01:00",
         ] {
-            assert_eq!(milliseconds(same), Some(1_704_164_645_000), "{same}");
+            assert_eq!(instant(same), Some(1_704_164_645_000), "{same}");
         }
         for other in [
             "",
@@ -374,12 +376,14 @@ mod tests {
             "2024-01-02T03:04:05.0000000000Z",
             "2024-01-02T03:04:05+0100",
             "2024-13-02T03:04:05Z",
+            "2024-02-30T03:04:05Z",
+            "2024-01-02T03:04:60Z",
             " 2024-01-02T03:04:05Z",
             "2024-01-02T03:04:0\u{e9}Z",
         ] {
-            assert_eq!(milliseconds(other), None, "{other}");
+            assert_eq!(instant(other), None, "{other}");
         }
-        assert_eq!(milliseconds("1969-12-31T23:59:59.9999Z"), Some(-1));
+        assert_eq!(instant("1969-12-31T23:59:59.9999Z"), Some(-1));
     }
 
     #[test]

@@ -4,11 +4,11 @@ import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { fidoPrivateKey } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { openSnapshot } from "../.build/bw_client.js";
 import { createBitwardenAccountMapper } from "../packages/provider/src/account.ts";
-import { openProvider } from "../workers/provider.mjs";
+import { cipherFieldEvidence } from "../packages/provider/src/field-evidence.ts";
+import { openCatalog, openProvider } from "../workers/provider.mjs";
 import { manage } from "../workers/vault/management.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { now, page, prepare, rawFixture, repeatCipher, rp } from "./fixtures.mjs";
-import { catalogInput } from "../workers/vault/operations.mjs";
 import { localValue } from "./local.mjs";
 import { setupSnapshot } from "./managed.mjs";
 import { compare } from "./setup.mjs";
@@ -1035,11 +1035,22 @@ test("A value of a newer type that cannot be opened is reported, and Pateat neve
 
     raw.sync.ciphers.pop();
     const whole = newerTypes(raw);
-    const { items: shown } = await openProvider(openSnapshot, whole, enrollment);
-    const catalog = catalogInput({ items: shown }, whole);
+    // Items that the catalog leaves out stand before and between the others.
+    const [own, unopened, ...rest] = whole.ciphers;
+    const other = { ...own, id: passport.id, revisionDate: "2024-02-29T00:00:00Z", fields: [] };
+    whole.ciphers = [unopened, own, ...rest, other];
+    const { pages } = await openCatalog(openSnapshot, whole, enrollment);
+    const [{ total, items: shown }] = pages;
+    assert.deepEqual([pages.length, total], [1, 2]);
     assert.deepEqual(
-      [catalog.items, catalog.ciphers].map((rows) => rows.map(({ type }) => type)),
-      [[1], [1]],
+      shown.map(({ id, type, evidence, revisionDate }) => ({ id, type, evidence, revisionDate })),
+      await Promise.all(
+        [own, other].map(async (cipher) => ({
+          id: cipher.id,
+          type: 1,
+          ...(await cipherFieldEvidence(cipher)),
+        })),
+      ),
     );
   }));
 
