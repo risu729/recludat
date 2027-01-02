@@ -137,6 +137,7 @@ test("A mistake that names the asking Worker stops its answer", async () => {
     [released(worker + "+username", "password")],
     [released(worker + "+password+card=a", "b", withPassword(other))],
     [released(withPassword(worker), "")],
+    [released(other + "+username", worker + "+username", "password")],
     [released(withPassword(other) + " " + withPassword(worker))],
     [released(withPassword(other) + "\n" + withPassword(worker))],
     [released(withPassword(worker)), released(withPassword(worker))],
@@ -185,6 +186,7 @@ test("A mistake that may be for any Worker counts only if nothing else answers",
   for (const ids of [
     ["main", withPassword(worker)],
     [other + "+card=a", "b", withPassword(worker)],
+    [withPassword(worker), other + "+card=a", "b"],
   ]) {
     const fields = [released(...ids)];
     assert.deepEqual(await ask([item({ fields })]), ok(login()));

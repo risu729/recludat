@@ -453,13 +453,13 @@ plain value. It names no other item and no other Worker.
 - A mistake in the `kogane` field of an item that surely matches the page
   reaches only the Workers that it can concern. One in the entry of another
   Worker, such as `<other ID>+card=`, is ignored. One in the entry of the
-  calling Worker, or in any text with its ID, makes the whole answer
-  `unsupported`. So does text without an ID after the caller's entry, such as
-  `password` in `<Worker ID>+username,password`, because it may belong to the
-  release. Any other mistake that does not tell which Worker it means, such as
-  `main+password`, stops the answer only if that would be `none`. It then does
-  not look like a missing item. A field that is hidden or occurs twice is a
-  mistake as a whole, and names a Worker if its ID is in it.
+  calling Worker, or in any wrong entry with its ID, makes the whole answer
+  `unsupported`. So does text without a correct ID after the caller's entry,
+  such as `password` in `<Worker ID>+username,password`, because it may belong
+  to the release. Any other mistake that does not tell which Worker it means,
+  such as `main+password`, stops the answer only if that would be `none`. It
+  then does not look like a missing item. A field that is hidden or occurs twice
+  is a mistake as a whole, and names a Worker if its ID is in it.
 - An empty `kogane` field releases nothing and is no mistake, so clearing it
   takes a release back. If an item only may match the page, its mistakes are
   ignored, because they would stop every page. A correct entry for the caller
