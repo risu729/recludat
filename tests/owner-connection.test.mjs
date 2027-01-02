@@ -413,7 +413,6 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
         },
         SNOOP: service("recludat-vault", "Enrollment"),
         SOURCE: service("recludat-sync", "Refresh"),
-        PATEAT: service("recludat-vault", "Pateat"),
         WRITER: {
           ...service("recludat-vault", "Changes"),
           props: { consumer: "recludat-mcp", scope: "write-v1" },
@@ -737,17 +736,6 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
       }
     }
     await restart();
-    // The binding used by the isolated comparison has no authority over
-    // the owner's enrollment, even with the correct user and connection.
-    const catalog = JSON.stringify({
-      v: 1,
-      id: crypto.randomUUID(),
-      userId: accountUserId,
-      connectionId: "primary",
-      stamp: null,
-      action: { op: "catalog", offset: 0 },
-    });
-    assert.equal(await tester.PATEAT.exchange(catalog), null);
     assert.deepEqual(ops, signIn);
     await check({ client, ops, search, change, tester, mf, told });
     await page.click("#revoke");

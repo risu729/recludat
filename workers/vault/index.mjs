@@ -13,11 +13,9 @@ import { initSync, openSnapshot, prepareChange } from "../../packages/provider/s
 import module from "../../.build/bw_client_bg.wasm";
 import { known, log, outcomeOf, reported, timed } from "../log.mjs";
 import { operations as changeOperations } from "../values.mjs";
-import { check, identifier } from "../wire.mjs";
+import { check } from "../wire.mjs";
 import { collect, disconnected, loginRequest, readLogin, sign, signRequest } from "./login.mjs";
-import { manage } from "./management.mjs";
 import { Notes } from "./notes.mjs";
-import { publish, exchange } from "./operations.mjs";
 import { readReceipts, Receipts } from "./receipts.mjs";
 
 initSync({ module });
@@ -205,58 +203,13 @@ export class VaultState extends DurableObject {
 }
 export class Enrollment extends ownerEntry(stateOf) {}
 
-export class SyncIngress extends WorkerEntrypoint {
-  async begin(connectionId) {
-    try {
-      identifier(connectionId);
-      return (await this.env.CONTROL.begin(connectionId)) === true;
-    } catch (error) {
-      log("refresh not started", { error });
-      return false;
-    }
-  }
-  async publish(connectionId, stamp, ciphertext) {
-    try {
-      return await publish(this.env.CONTROL, openSnapshot, connectionId, stamp, ciphertext);
-    } catch (error) {
-      log("refresh not stored", { error });
-      return false;
-    }
-  }
-}
-
-// The isolated comparison harness only. Production supplies no CONTROL.
-export class Pateat extends WorkerEntrypoint {
-  async exchange(raw, assertion) {
-    try {
-      return await exchange(this.env.CONTROL, openSnapshot, raw, assertion);
-    } catch {
-      return null;
-    }
-  }
-}
 // Scope the management interface to a configured consumer. Binding properties
 // are deployment controls. The MCP Worker authenticates the owner and applies
 // the tool policy. Request arguments never select a connection or an interface.
 export class Management extends WorkerEntrypoint {
   async open(token) {
     authorized(this.ctx.props, "recludat-mcp", "read-v1");
-    // Only the local acceptance harness supplies CONTROL. No failed live
-    // request ever switches to another data set.
-    if (this.env.CONTROL && !this.env.PROTECTION_KEY)
-      return grant({ read: (request) => this.#harness(request) });
     return primary(this.ctx, "read-v1", token, ["read"]);
-  }
-  async #harness(request) {
-    try {
-      const connection = this.env.MANAGEMENT_CONNECTION;
-      const reply = await manage(this.env.CONTROL, openSnapshot, connection, request);
-      // The harness has no Sync, so no change and no version either.
-      const history = { versions: [], more: false };
-      return request.op === "item" ? { ...reply, history } : reply;
-    } catch {
-      return null;
-    }
   }
 }
 

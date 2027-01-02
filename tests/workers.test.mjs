@@ -7,7 +7,7 @@ import { repeatCipher } from "./fixtures.mjs";
 import { assertion, makeBackend, password, setupSnapshot, unavailable } from "./managed.mjs";
 import { createClient } from "../packages/client/src/index.ts";
 
-import { output, service, fixture, text } from "./runtime.mjs";
+import { fixture, harness, service, text } from "./runtime.mjs";
 
 function suite({ stamp, account, record, ciphertext }) {
   return new Miniflare({
@@ -20,11 +20,12 @@ function suite({ stamp, account, record, ciphertext }) {
         AUTH: service("authority"),
         SOURCE: service("source"),
         INGEST: service("recludat-vault", "SyncIngress"),
-        EMPTY: service("empty", "Pateat"),
       }),
-      output("vault", { CONTROL: service("authority", "Control") }),
-      output("sync", { SOURCE: service("source", "Provider") }),
-      output("vault", {}, "empty"),
+      harness("vault", { CONTROL: service("authority", "Control") }),
+      harness("sync", {
+        INGEST: service("recludat-vault", "SyncIngress"),
+        SOURCE: service("source", "Provider"),
+      }),
       fixture("authority", readFileSync("tests/control.mjs", "utf8"), {
         FIXTURE: text(JSON.stringify(record)),
         OLD: text(ciphertext),
@@ -93,11 +94,6 @@ for (const scenario of ["revocation", "interrupted", "offline", "before-publicat
           // there cannot return anything from Pateat.
           await assert.rejects(async () => env.INGEST.exchange("{}", undefined));
           assert.equal(await env.BROWSE.exchange('{"consumer":"pateat"}'), null);
-          const empty = createClient({
-            ...mock.account,
-            exchange: (raw) => env.EMPTY.exchange(raw),
-          });
-          await assert.rejects(empty.catalog());
           const held = await client.catalog();
           preferred = (await backend.candidates(password)).preferred;
           assert.ok(preferred);
