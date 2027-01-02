@@ -1,15 +1,26 @@
 // Takes over the saved history of the three Workers that this one replaced. Only
 // they can open their rows, so `recludat-vault` hands them out in pages ordered by
-// ID. This file, its bindings and its mark go before that Worker does.
+// ID. This file, its bindings and its entry in `kv` go before that Worker does.
 // docs/management.md has the whole procedure.
 import { contentOf, digestOf } from "../cipher.mjs";
 import { timed } from "../log.mjs";
-import { check } from "../wire.mjs";
+import { check, unavailable } from "../wire.mjs";
 
-const mark = "former-history";
+// Holds how far the copy is, or `true` once nothing is left to do.
+const entry = "former-history";
+const patience = 20_000;
 
-async function* rows(read) {
-  for (let page = await read(null); page.length > 0; page = await read(page.at(-1).id)) yield* page;
+// Without a limit, a Worker that never answers would hold up every later copy.
+async function answerOf(call) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(unavailable("no answer in time")), patience);
+  });
+  try {
+    return await Promise.race([call, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // A row that the former Workers could not open has null in place of its value.
@@ -22,33 +33,62 @@ async function versionOf({ record, note, ...row }) {
   return { ...row, item, op, written, source };
 }
 
+/** The owner has deleted the saved history, so nothing of it may come back. */
+export function giveUp(storage) {
+  storage.kv.put(entry, true);
+}
+
 /**
- * Copies what is not here yet, once. A failure leaves the rows so far, and the next
- * call continues. Resolves to the numbers of copied rows, or null if nothing was to
- * be done. `open` connects to the former Worker.
+ * Copies what is not here yet. Each page is stored together with the position, so
+ * that the next call continues after a failure. Only a copy without an unreadable
+ * row is the last one. Resolves to the numbers of rows, or null if nothing was to be
+ * done. `open` connects to the former Worker.
  */
 export function takeOver({ storage, versions, receipts, open }) {
-  if (storage.kv.get(mark)) return null;
-  const copy = async () => {
-    const former = await open();
-    const found = { versions: 0, changes: 0 };
-    const unreadable = { versions: 0, changes: 0 };
-    for await (const row of rows((after) => former.versions(after))) {
-      found.versions += 1;
-      const version = await versionOf(row);
-      if (version) await versions.adopt(version);
-      else unreadable.versions += 1;
+  const { kv } = storage;
+  if (kv.get(entry) === true) return null;
+  const start = { after: null, found: 0, unreadable: 0, complete: false };
+  const state = kv.get(entry) ?? { versions: start, changes: start };
+
+  async function copy(kind, read, seal, store) {
+    while (!state[kind].complete) {
+      const { after, found, unreadable } = state[kind];
+      const page = await answerOf(read(after));
+      const sealed = (await Promise.all(page.map(seal))).filter(Boolean);
+      state[kind] = {
+        after: page.at(-1)?.id ?? after,
+        found: found + page.length,
+        unreadable: unreadable + page.length - sealed.length,
+        complete: page.length === 0,
+      };
+      storage.transactionSync(() => {
+        check(kv.get(entry) !== true, "history deleted");
+        for (const row of sealed) store.adopt(row);
+        kv.put(entry, state);
+      });
     }
-    for await (const { id, userId, sentAt, value } of rows((after) => former.changes(after))) {
-      found.changes += 1;
-      if (value) receipts.adopt(await receipts.seal({ id, user: userId, sent: sentAt, value }));
-      else unreadable.changes += 1;
-    }
-    const expected = await former.counts();
-    check(expected.versions === found.versions, "other number of versions");
-    check(expected.changes === found.changes, "other number of changes");
-    storage.kv.put(mark, true);
-    return { ...found, unreadable: unreadable.versions + unreadable.changes };
+  }
+  const run = async () => {
+    using former = await answerOf(open());
+    const version = async (row) => {
+      const value = await versionOf(row);
+      return value && (await versions.seal(value));
+    };
+    await copy("versions", (after) => former.versions(after), version, versions);
+    const change = ({ id, userId: user, sentAt: sent, value }) =>
+      value && receipts.seal({ id, user, sent, value });
+    await copy("changes", (after) => former.changes(after), change, receipts);
+    const expected = await answerOf(former.counts());
+    const unreadable = state.versions.unreadable + state.changes.unreadable;
+    const same = ["versions", "changes"].every((kind) => state[kind].found === expected[kind]);
+    storage.transactionSync(() => {
+      check(kv.get(entry) !== true, "history deleted");
+      // Otherwise the next call reads everything again. What is here stays.
+      if (same && unreadable === 0) kv.put(entry, true);
+      else kv.delete(entry);
+    });
+    check(same, "other number of rows");
+    return { versions: state.versions.found, changes: state.changes.found, unreadable };
   };
-  return timed("former history", {}, copy, (numbers) => numbers);
+  return timed("former history", {}, run, (numbers) => numbers);
 }

@@ -3,7 +3,8 @@ import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { contentOf, digestOf } from "../workers/cipher.mjs";
-import { takeOver } from "../workers/vault/former.mjs";
+import { giveUp, takeOver } from "../workers/vault/former.mjs";
+import { reasonOf } from "../workers/wire.mjs";
 import { Receipts } from "../workers/vault/receipts.mjs";
 import { VersionStore } from "../workers/vault/versions.mjs";
 import { accessBindings, accessKeys, enrollment } from "./access.mjs";
@@ -39,13 +40,18 @@ const former = ({ versions, changes }) => {
     versions: page(versions, 10),
     changes: page(changes, 50),
     counts: async () => ({ versions: versions.length, changes: changes.length }),
+    [Symbol.dispose]() {},
   };
 };
 async function setup(t) {
   const values = new Map();
   const storage = {
     ...database(t),
-    kv: { get: (name) => values.get(name), put: (name, value) => values.set(name, value) },
+    kv: {
+      get: (name) => structuredClone(values.get(name)),
+      put: (name, value) => values.set(name, structuredClone(value)),
+      delete: (name) => values.delete(name),
+    },
   };
   const kept = {
     versions: new VersionStore(storage, newKey()),
@@ -58,6 +64,8 @@ async function setup(t) {
   const run = (source = former(rows)) => takeOver({ storage, ...kept, open: async () => source });
   return { storage, ...kept, rows, run };
 }
+
+const because = (reason) => (error) => reasonOf(error) === reason;
 
 test("The saved history arrives whole, with its times, and once", async (t) => {
   const { versions, receipts, rows, run } = await setup(t);
@@ -83,26 +91,42 @@ test("The saved history arrives whole, with its times, and once", async (t) => {
   assert.equal(versions.count(), 0);
 });
 
-test("An interrupted copy continues and leaves own rows alone", async (t) => {
+test("An interrupted copy continues at its last page and leaves own rows alone", async (t) => {
   const { versions, receipts, rows, run } = await setup(t);
   const own = { ...(await version(0)), op: "archive", written: [] };
   await versions.save({ ...own, item: JSON.parse(own.record) });
   const good = former(rows);
+  const asked = [];
   const failed = { name: "Error", message: "gone" };
   const gone = async () => {
     throw new Error("gone");
   };
+  // Each attempt gets one page further.
+  const limited = () => {
+    let left = 1;
+    return async (after) => {
+      asked.push(after);
+      return left-- > 0 ? await good.versions(after) : await gone();
+    };
+  };
+  for (let attempt = 1; attempt < 4; attempt += 1) {
+    await assert.rejects(run({ ...good, versions: limited() }), failed);
+    assert.equal(versions.count(), 1 + Math.min(attempt * 10, 23));
+  }
+  const ends = [9, 19, 22].map((index) => rows.versions[index].id);
+  assert.deepEqual(asked, [null, ends[0], ends[0], ends[1], ends[1], ends[2]]);
   await assert.rejects(run({ ...good, changes: gone }), failed);
   assert.deepEqual([versions.count(), receipts.count()], [24, 0]);
-  // Rows that came or went meanwhile are noticed, and the copy is not complete.
-  const counts = async () => ({ versions: 23, changes: 100 });
-  await assert.rejects(run({ ...good, counts }));
   await assert.rejects(run({ ...good, counts: gone }), failed);
+  // Rows that came or went meanwhile are noticed. Then everything is read again.
+  const counts = async () => ({ versions: 23, changes: 100 });
+  await assert.rejects(run({ ...good, counts }), because("other number of rows"));
   assert.deepEqual(await run(), { versions: 23, changes: 101, unreadable: 0 });
   assert.deepEqual([versions.count(), receipts.count()], [24, 101]);
+  assert.equal(await run(), null);
 });
 
-test("A row that no longer opens or has the note of another item is counted and left out", async (t) => {
+test("A copy with a row that has no usable value is not the last one", async (t) => {
   const { versions, receipts, rows, run } = await setup(t);
   const [first, second, third, ...rest] = rows.versions;
   const broken = [
@@ -115,8 +139,40 @@ test("A row that no longer opens or has the note of another item is counted and 
     versions: [...broken, ...rest],
     changes: [{ ...lost, value: null }, ...others],
   });
-  assert.deepEqual(await run(source), { versions: 23, changes: 101, unreadable: 4 });
+  for (let visit = 0; visit < 2; visit += 1)
+    assert.deepEqual(await run(source), { versions: 23, changes: 101, unreadable: 4 });
   assert.deepEqual([versions.count(), receipts.count()], [20, 100]);
+  assert.deepEqual(await run(), { versions: 23, changes: 101, unreadable: 0 });
+  assert.deepEqual([versions.count(), receipts.count()], [23, 101]);
+});
+
+test("History that the owner deletes during or after a copy does not come back", async (t) => {
+  const { storage, versions, receipts, rows, run } = await setup(t);
+  const good = former(rows);
+  const clear = () => {
+    versions.clear();
+    receipts.clear();
+    giveUp(storage);
+  };
+  const changes = async (after) => {
+    const page = await good.changes(after);
+    if (after !== null) clear();
+    return page;
+  };
+  await assert.rejects(run({ ...good, changes }), because("history deleted"));
+  assert.deepEqual([versions.count(), receipts.count()], [0, 0]);
+  assert.equal(await run(), null);
+});
+
+test("A former Worker that does not answer ends the attempt", async (t) => {
+  const { rows, run } = await setup(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const silent = { ...former(rows), versions: () => new Promise(() => {}) };
+  const attempt = assert.rejects(run(silent), because("no answer in time"));
+  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  t.mock.timers.tick(20_000);
+  await attempt;
+  assert.deepEqual(await run(), { versions: 23, changes: 101, unreadable: 0 });
 });
 
 test("Opening the owner page copies the history inside the Worker and shows its size", async () => {

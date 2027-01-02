@@ -16,7 +16,8 @@ readiness.
 The new Worker copies the saved history when the owner opens its page. The
 [test](../../tests/former.test.mjs) runs this in the built Worker against a
 stand-in with the same pages as the former one. It covers a failure at each
-step, two open pages at once, rows that do not open and a note of another item.
+step, two open pages at once, rows that do not open, a note of another item,
+history deleted during the copy and a former Worker that does not answer.
 The real copy has not run yet.
 
 ## January 2, 2027 · One build for the Worker and the packages

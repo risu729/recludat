@@ -33,33 +33,35 @@ export class VersionStore {
    * `source` the version that it restores, or null.
    */
   async save({ id, userId, itemId, item, op, written, source = null }) {
-    generation(id);
-    owned(userId, itemId);
-    check(item.id.toLowerCase() === itemId && !item.organizationId);
-    const row = { id, user: userId, item: itemId, saved: Date.now() };
-    check((await this.#insert("INSERT", row, { item, op, written, source })) > 0);
+    check(!item.organizationId);
+    const row = await this.seal({
+      id,
+      userId,
+      itemId,
+      savedAt: Date.now(),
+      item,
+      op,
+      written,
+      source,
+    });
+    check(this.#insert("INSERT", row) > 0);
     return row.saved;
   }
-  /** Takes a version with its time from a former Worker, unless it is here already. */
-  async adopt({ id, userId, itemId, savedAt, item, op, written, source }) {
+  async seal({ id, userId, itemId, savedAt, item, op, written, source }) {
     generation(id);
     owned(userId, itemId);
     check(item.id.toLowerCase() === itemId && Number.isSafeInteger(savedAt));
     const row = { id, user: userId, item: itemId, saved: savedAt };
-    await this.#insert("INSERT OR IGNORE", row, { item, op, written, source });
-  }
-  async #insert(statement, row, { item, op, written, source }) {
     const value = { item: JSON.stringify(item), op, written, source };
-    const body = await protect(this.#key, this.#purpose(row), value, maxVersion);
-    const { rowsWritten } = this.#sql.exec(
-      statement + " INTO version VALUES (?,?,?,?,?)",
-      row.id,
-      row.user,
-      row.item,
-      row.saved,
-      body,
-    );
-    return rowsWritten;
+    return { ...row, body: await protect(this.#key, this.#purpose(row), value, maxVersion) };
+  }
+  #insert(statement, { id, user, item, saved, body }) {
+    const row = [id, user, item, saved, body];
+    return this.#sql.exec(statement + " INTO version VALUES (?,?,?,?,?)", ...row).rowsWritten;
+  }
+  /** Takes a sealed version of a former Worker, unless it is here already. */
+  adopt(row) {
+    this.#insert("INSERT OR IGNORE", row);
   }
   /** Drop the copy for a write which the provider certainly did not apply. */
   discard(userId, itemId, id) {

@@ -492,12 +492,17 @@ open these rows, because each one is protected with a key that nobody can read.
    on, because they still use the former Workers.
 6. Opening the owner page [copies the history](../workers/vault/former.mjs),
    also before the account is connected. Each row is protected with the new key
-   and keeps its ID and time. An interrupted copy continues when the page is
-   opened again, and a complete one never runs twice. The [log line](logs.md)
-   `former history` has the numbers, which must match the rows of the former
-   Workers. `unreadable` counts rows without a usable value. They stay behind.
+   and keeps its ID and time. After a failure, opening the page again continues.
+   This can take several visits, because Cloudflare allows
+   [32 Worker invocations](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/#limits)
+   in one request. The [log line](logs.md) `former history` without an `error`
+   has the numbers of the whole copy. They must match the rows of the former
+   Workers. If `unreadable` is not 0, find out why before going on. The next
+   visit then reads everything again. Deleting the saved history on the page
+   also ends the copy.
 7. Move the callers one after the other, first one that can be tested without a
    person. The former Workers keep answering until the last one has moved.
-8. Release without the bindings `FORMER` and `FORMER_TOKEN` and the code that
-   uses them. Then end the former session in the device list of the account,
-   delete the three Workers with their data, and remove the fields `kogane`.
+8. Only after a complete copy without an unreadable row, release without the
+   bindings `FORMER` and `FORMER_TOKEN` and the code that uses them. Then end
+   the former session in the device list of the account, delete the three
+   Workers with their data, and remove the fields `kogane`.

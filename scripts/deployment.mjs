@@ -49,7 +49,15 @@ const active = v.object({
 });
 const unused = v.object({ items: v.pipe(v.array(v.unknown()), v.empty()) });
 const newest = v.object({ items: v.looseTuple([v.object({ id: uuid })]) });
-const binding = v.object({ name: v.string(), type: v.string(), text: v.optional(v.string()) });
+const text = v.optional(v.string());
+const binding = v.object({
+  name: v.string(),
+  type: v.string(),
+  text,
+  service: text,
+  entrypoint: text,
+  audience: text,
+});
 const version = v.object({ id: uuid, bindings: v.array(binding) });
 const entrypoint = v.object({ type: v.literal("worker") });
 // Nothing else is exported, so that an entrypoint for a test cannot slip in.
@@ -107,15 +115,20 @@ export function api(env, request = fetch) {
 
 const deployments = (call) => call("scripts", "/deployments?per_page=1");
 
-// The names and types of all bindings, sorted to compare them.
-const shape = (bindings) => bindings.map(({ name, type }) => name + " " + type).sort();
+// The names, types and targets of all bindings, sorted to compare them.
+const shape = (bindings) =>
+  bindings
+    .map(({ name, type, service, entrypoint: target, audience }) =>
+      [name, type, service, target, audience].filter(Boolean).join(" "),
+    )
+    .sort();
 const key = "PROTECTION_KEY secret_text";
 const expected = shape([
   ...secrets.map((name) => ({ name, type: "secret_text" })),
   ...texts.map((name) => ({ name, type: "plain_text" })),
   { name: "ASSETS", type: "assets" },
-  { name: "FORMER", type: "service" },
-  { name: "FORMER_TOKEN", type: "oidc_token" },
+  { name: "FORMER", type: "service", service: "recludat-vault", entrypoint: "Export" },
+  { name: "FORMER_TOKEN", type: "oidc_token", audience: "recludat-vault/export-v1" },
 ]);
 
 /**

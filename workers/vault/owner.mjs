@@ -4,6 +4,7 @@ import { log, known, timed } from "../log.mjs";
 import { generation, newTicket } from "../ticket.mjs";
 import { accountLabel, check, exact, fingerprint } from "../wire.mjs";
 import { accountLabelOf, finish, relay } from "./enrollment.mjs";
+import { giveUp } from "./former.mjs";
 
 // The page needs one name for everything that only a revocation can clear.
 const states = { empty: "empty", active: "active", pending: "incomplete", unusable: "incomplete" };
@@ -65,6 +66,7 @@ export function createOwner(deps) {
         storage.transactionSync(() => {
           versions.clear();
           receipts.clear();
+          giveUp(storage);
         });
         return { ok: true };
       },

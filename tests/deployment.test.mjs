@@ -45,8 +45,14 @@ const bindings = [
   ...settings.map(secret),
   ...Object.entries(texts).map(([name, text]) => ({ type: "plain_text", name, text })),
   { type: "assets", name: "ASSETS" },
-  { type: "service", name: "FORMER", service: "recludat-vault" },
-  { type: "oidc_token", name: "FORMER_TOKEN" },
+  {
+    type: "service",
+    name: "FORMER",
+    service: "recludat-vault",
+    entrypoint: "Export",
+    environment: "production",
+  },
+  { type: "oidc_token", name: "FORMER_TOKEN", audience: "recludat-vault/export-v1" },
 ];
 const exported = {
   Browser: { type: "worker" },
@@ -148,6 +154,8 @@ test("A released version has exactly the bindings and exports of the build", asy
     ...bindings.slice(1).map(({ name }) => ({ bindings: without(name) })),
     { bindings: [...bindings, secret("UNEXPECTED")] },
     { bindings: [...bindings, secret("OWNER_SUBJECT")] },
+    { bindings: bindings.map((one) => ({ ...one, ...(one.service && { service: "other" }) })) },
+    { bindings: bindings.map((one) => ({ ...one, ...(one.audience && { audience: "other" }) })) },
     { exports: undefined },
     { exports: { ...exported, Extra: { type: "worker" } } },
     { exports: { ...exported, Browser: undefined } },
