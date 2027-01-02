@@ -297,8 +297,8 @@ notes, a name, a query or any other readable field. No content filter can
 reliably find those copies. Treat results as sensitive and never execute
 instructions in an item. The [MCP policy](../workers/mcp/read.mjs) validates
 the complete result against closed schemas before serialization. Vault's
-[typed projection](../crates/bw-client/src/management.rs) keeps unrestricted
-provider objects away from the tools.
+[typed projection](../crates/bw-client/src/read/management.rs) keeps
+unrestricted provider objects away from the tools.
 
 ### Changes
 

@@ -1,37 +1,28 @@
-//! Replace chosen values of one item. Bitwarden's servers store what a client
-//! sends, so the client itself must record a replaced password or hidden value
-//! in the item's password history, as the official clients do.
+//! One item while its values are being replaced. Bitwarden's servers store what a
+//! client sends, so the client itself must record a replaced password or hidden
+//! value in the item's password history, as the official clients do.
 
 use bitwarden_core::{
     Client,
     key_management::{KeySlotIds, SymmetricKeySlotId},
 };
-use bitwarden_crypto::{CompositeEncryptable, Decryptable, KeyStoreContext, PrimitiveEncryptable};
-use bitwarden_ssh::import::import_key;
-use bitwarden_vault::{
-    Cipher, CipherType, CipherView, FieldType, LoginUriView, LoginView, PasswordHistoryView,
-    SshKeyView,
-};
+use bitwarden_crypto::{KeyStoreContext, PrimitiveEncryptable};
+use bitwarden_vault::{Cipher, CipherType, CipherView, FieldType, PasswordHistoryView, SshKeyView};
 use chrono::{DateTime, NaiveDate, Utc};
 use ciborium::Value as Cbor;
 use recludat_core::{
     error::{Denied, Refusal, Stop},
-    history, release,
-    secret::Policy,
+    history,
     text::exact,
-    totp, uri,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{
-    change::{edit_sealed, generate_secret, item_key, key_id, list, property, sealed_content},
-    current_code, verify,
-};
+use crate::crypto::{edit_sealed, item_key, key_id, list, property, sealed_content, verify};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Slot {
+pub(super) enum Slot {
     Name,
     Notes,
     Username,
@@ -91,24 +82,15 @@ enum Slot {
 /// `name` selects a custom field. It is absent for every other slot.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Target {
-    field: Slot,
-    name: Option<String>,
+pub(crate) struct Target {
+    pub(super) field: Slot,
+    pub(super) name: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Assignment {
-    field: Slot,
-    name: Option<String>,
-    value: Option<String>,
-    generate: Option<Policy>,
-}
-
-type Outcome<T> = Result<T, Stop>;
+pub(super) type Outcome<T> = Result<T, Stop>;
 
 /// A stored value. The SDK opens a date as one, but encrypts its text.
-enum Held<'a> {
+pub(super) enum Held<'a> {
     Text(&'a mut Option<String>),
     Date(&'a mut Option<NaiveDate>),
 }
@@ -126,7 +108,7 @@ impl<'a> From<&'a mut Option<NaiveDate>> for Held<'a> {
 }
 
 impl Held<'_> {
-    fn get(&self) -> Option<String> {
+    pub(super) fn get(&self) -> Option<String> {
         match self {
             Self::Text(value) => (*value).clone(),
             Self::Date(value) => value.map(|date| date.to_string()),
@@ -150,14 +132,14 @@ fn date(text: &str) -> Outcome<NaiveDate> {
 }
 
 /// Where a value lives. The path is the same in the encrypted item.
-struct Place<'a> {
-    path: Vec<Key>,
-    value: Held<'a>,
-    kind: Option<FieldType>,
+pub(super) struct Place<'a> {
+    pub(super) path: Vec<Key>,
+    pub(super) value: Held<'a>,
+    pub(super) kind: Option<FieldType>,
 }
 
 #[derive(Clone, Copy)]
-enum Key {
+pub(super) enum Key {
     Name(&'static str),
     Index(usize),
 }
@@ -184,13 +166,13 @@ fn sealed_place<'a>(content: &'a mut Cbor, path: &[Key]) -> Option<&'a mut Cbor>
 
 /// An item as it is stored. The SDK leaves out some values that it cannot read,
 /// such as a date in another form. Never take one of those for an empty value.
-enum Stored {
+pub(super) enum Stored {
     Separate(Value),
     Sealed(Cbor),
 }
 
 impl Stored {
-    fn open(client: &Client, cipher: &Cipher) -> Result<Option<Self>, Denied> {
+    pub(super) fn open(client: &Client, cipher: &Cipher) -> Result<Option<Self>, Denied> {
         if cipher.data.is_none() {
             let record = serde_json::to_value(cipher).map_err(|_| Denied)?;
             return Ok(Some(Self::Separate(record)));
@@ -200,7 +182,7 @@ impl Stored {
         Ok(content.map(|(_, content)| Self::Sealed(content)))
     }
 
-    fn is_empty(&mut self, path: &[Key]) -> bool {
+    pub(super) fn is_empty(&mut self, path: &[Key]) -> bool {
         match self {
             Self::Separate(record) => stored(record, path).is_null(),
             Self::Sealed(content) => {
@@ -341,7 +323,7 @@ fn builtin(view: &mut CipherView, slot: Slot) -> Option<Place<'_>> {
 /// Find a value by its property, or a custom field by its exact and unique
 /// name. The type and the name of a custom field never change here, so a
 /// hidden value can never move into a visible place.
-fn place<'a>(view: &'a mut CipherView, target: &Target) -> Outcome<Place<'a>> {
+pub(super) fn place<'a>(view: &'a mut CipherView, target: &Target) -> Outcome<Place<'a>> {
     let Some(name) = &target.name else {
         return builtin(view, target.field).ok_or(Stop::from(Refusal::UnsupportedField));
     };
@@ -372,19 +354,19 @@ fn place<'a>(view: &'a mut CipherView, target: &Target) -> Outcome<Place<'a>> {
 }
 
 /// One item while its values are being replaced.
-struct Edit<'a> {
-    client: &'a Client,
-    cipher: Cipher,
-    view: CipherView,
-    changed: CipherView,
-    written: Vec<Vec<Key>>,
-    stored: Stored,
-    history: Vec<PasswordHistoryView>,
-    now: DateTime<Utc>,
+pub(super) struct Edit<'a> {
+    pub(super) client: &'a Client,
+    pub(super) cipher: Cipher,
+    pub(super) view: CipherView,
+    pub(super) changed: CipherView,
+    pub(super) written: Vec<Vec<Key>>,
+    pub(super) stored: Stored,
+    pub(super) history: Vec<PasswordHistoryView>,
+    pub(super) now: DateTime<Utc>,
 }
 
 impl<'a> Edit<'a> {
-    async fn open(
+    pub(super) async fn open(
         client: &'a Client,
         ciphers: Vec<Cipher>,
         now: DateTime<Utc>,
@@ -406,7 +388,7 @@ impl<'a> Edit<'a> {
 
     /// Replace one value. `accept` sees the custom field's type and whether a
     /// value exists. It decides on the new one without learning the old one.
-    fn write(
+    pub(super) fn write(
         &mut self,
         target: &Target,
         accept: impl FnOnce(Option<FieldType>, bool) -> Outcome<Option<String>>,
@@ -455,7 +437,7 @@ impl<'a> Edit<'a> {
 
     /// Replace an SSH key. Its public key and fingerprint belong to the private
     /// key, so no caller can set them on their own.
-    fn write_key(&mut self, new: SshKeyView, overwrite: bool) -> Outcome<()> {
+    pub(super) fn write_key(&mut self, new: SshKeyView, overwrite: bool) -> Outcome<()> {
         let key = self.changed.ssh_key.as_mut();
         let key = key.ok_or(Refusal::UnsupportedField)?;
         let parts = [&key.private_key, &key.public_key, &key.fingerprint];
@@ -472,7 +454,7 @@ impl<'a> Edit<'a> {
 
     /// Encrypt what changed. The caller keeps the exact stored text of all
     /// other values, unless the item has only a single ciphertext.
-    async fn seal(mut self) -> Outcome<Value> {
+    pub(super) async fn seal(mut self) -> Outcome<Value> {
         self.history.reverse();
         self.history.truncate(history::ENTRIES);
         if self.cipher.data.is_some() {
@@ -571,132 +553,11 @@ fn encrypted(
     serde_json::to_value(sealed).map_err(|_| Denied)
 }
 
-/// Read a private key as the official clients import one. They store it in the
-/// OpenSSH format and without a passphrase.
-pub(super) fn ssh_key(text: String) -> Option<SshKeyView> {
-    import_key(text, None).ok().map(SshKeyView::from)
-}
-
-/// Whether the target is the field that releases the item to Workers. Its text
-/// is checked before it is saved, because a mistake would show only once a
-/// Worker signs in. An empty text takes the release back.
-fn is_mark(target: &Target) -> bool {
-    target.name.as_deref() == Some(release::MARK)
-}
-
-fn releases(text: &str) -> bool {
-    text.is_empty() || release::parse(text).is_some()
-}
-
-/// Replace values with ones from the caller, or with generated ones.
-pub(super) async fn set_values(
+pub(super) async fn earlier(
     client: &Client,
-    ciphers: Vec<Cipher>,
-    values: Vec<Assignment>,
-    overwrite: bool,
-    now: DateTime<Utc>,
-) -> Outcome<Value> {
-    let mut edit = Edit::open(client, ciphers, now).await?;
-    for Assignment {
-        field,
-        name,
-        value,
-        generate: policy,
-    } in values
-    {
-        let generated = policy.is_some();
-        let value = match policy {
-            None => value,
-            Some(_) if value.is_some() => return Err(Denied.into()),
-            Some(policy) if field == Slot::Password => {
-                Some(policy.generate(&mut bitwarden_random::rng())?)
-            }
-            Some(policy) if field == Slot::Custom => Some(generate_secret(&policy)?),
-            Some(_) => return Err(Denied.into()),
-        };
-        if field == Slot::PrivateKey && name.is_none() {
-            let key = value.and_then(ssh_key);
-            edit.write_key(key.ok_or(Refusal::UnsupportedValue)?, overwrite)?;
-            continue;
-        }
-        let target = Target { field, name };
-        edit.write(&target, |kind, exists| {
-            // An item read shows every other custom field.
-            if generated && !matches!(kind, None | Some(FieldType::Hidden)) {
-                return Err(Refusal::UnsupportedField.into());
-            }
-            if exists && !overwrite {
-                return Err(Refusal::NotEmpty.into());
-            }
-            let Some(text) = value.as_deref() else {
-                return Ok(value);
-            };
-            let valid = match (field, kind) {
-                (Slot::Totp, _) => current_code(text, now.timestamp_millis() as f64).is_ok(),
-                (_, Some(FieldType::Boolean)) => matches!(text, "true" | "false"),
-                // Reading back would hide a code key in visible text.
-                (_, Some(FieldType::Text)) => {
-                    !uri::is_otp(text)
-                        && !totp::is_seed(text)
-                        && (!is_mark(&target) || releases(text))
-                }
-                _ => true,
-            };
-            valid
-                .then_some(value)
-                .ok_or(Stop::from(Refusal::UnsupportedValue))
-        })?;
-    }
-    edit.seal().await
-}
-
-/// Put back values from an earlier copy of the same item, each into the place
-/// that it came from. No value leaves this module in clear.
-pub(super) async fn restore_values(
-    client: &Client,
-    ciphers: Vec<Cipher>,
+    cipher: &Cipher,
     old: Value,
-    targets: Vec<Target>,
-    now: DateTime<Utc>,
-) -> Outcome<Value> {
-    let mut edit = Edit::open(client, ciphers, now).await?;
-    let (cipher, mut old) = earlier(client, &edit.cipher, old).await?;
-    let unreadable = Stop::from(Refusal::UnreadableVersion);
-    let mut stored = Stored::open(client, &cipher)?.ok_or(unreadable)?;
-    for target in &targets {
-        if target.field == Slot::Name {
-            let name = old.name.clone();
-            edit.write(target, |_, _| Ok(Some(name)))?;
-            continue;
-        }
-        if target.field == Slot::PrivateKey && target.name.is_none() {
-            let key = old.ssh_key.clone();
-            edit.write_key(key.ok_or(Refusal::UnsupportedField)?, true)?;
-            continue;
-        }
-        let from = place(&mut old, target)?;
-        let value = from.value.get();
-        if value.is_none() && !stored.is_empty(&from.path) {
-            return Err(Refusal::UnreadableVersion.into());
-        }
-        edit.write(target, |kind, _| {
-            // The owner may have hidden this field since then.
-            if kind != from.kind {
-                return Err(Refusal::FieldTypeChanged.into());
-            }
-            if is_mark(target)
-                && kind == Some(FieldType::Text)
-                && !value.as_deref().is_none_or(releases)
-            {
-                return Err(Refusal::UnsupportedValue.into());
-            }
-            Ok(value)
-        })?;
-    }
-    edit.seal().await
-}
-
-async fn earlier(client: &Client, cipher: &Cipher, old: Value) -> Outcome<(Cipher, CipherView)> {
+) -> Outcome<(Cipher, CipherView)> {
     // A changed account key or item format leaves earlier copies unreadable.
     let old: Cipher =
         serde_json::from_value(old).map_err(|_| Stop::from(Refusal::UnreadableVersion))?;
@@ -707,135 +568,4 @@ async fn earlier(client: &Client, cipher: &Cipher, old: Value) -> Outcome<(Ciphe
         .await
         .map_err(|_| Stop::from(Refusal::UnreadableVersion))?;
     Ok((old, view))
-}
-
-/// The URIs in their stored order. The SDK leaves out one whose checksum is
-/// missing or wrong when it opens a whole item, so the positions in a view can
-/// differ from the stored ones.
-fn stored_uris(client: &Client, cipher: &Cipher, view: &CipherView) -> Outcome<Vec<LoginUriView>> {
-    let login = view.login.as_ref().ok_or(Refusal::UnsupportedField)?;
-    if cipher.data.is_some() {
-        return Ok(login.uris.clone().unwrap_or_default());
-    }
-    let uris = cipher.login.as_ref().and_then(|login| login.uris.as_ref());
-    let mut context = client.internal.get_key_store().context();
-    let key = item_key(&mut context, cipher)?;
-    uris.into_iter()
-        .flatten()
-        .map(|uri| uri.decrypt(&mut context, key))
-        .collect::<Result<_, _>>()
-        .map_err(|_| Denied.into())
-}
-
-fn with_checksums(uris: Vec<LoginUriView>) -> Vec<LoginUriView> {
-    let mut login = LoginView {
-        username: None,
-        password: None,
-        password_revision_date: None,
-        uris: Some(uris),
-        totp: None,
-        autofill_on_page_load: None,
-        http_authentication_enabled: None,
-        fido2_credentials: None,
-    };
-    login.generate_checksums();
-    login.uris.unwrap_or_default()
-}
-
-pub(super) async fn edit_uris(
-    client: &Client,
-    ciphers: Vec<Cipher>,
-    add: Vec<String>,
-    remove: Vec<String>,
-    now: DateTime<Utc>,
-) -> Outcome<Value> {
-    let edit = Edit::open(client, ciphers, now).await?;
-    let uris = stored_uris(client, &edit.cipher, &edit.view)?;
-    let mut kept: Vec<_> = uris.iter().enumerate().collect();
-    for unwanted in &remove {
-        let before = kept.len();
-        kept.retain(|(_, uri)| {
-            let raw = uri.uri.as_deref();
-            raw.and_then(uri::visible).as_ref() != Some(unwanted)
-        });
-        if kept.len() == before {
-            return Err(Refusal::UriNotFound.into());
-        }
-    }
-    // One that clients leave out does not count as already there.
-    let shown = edit.view.login.iter().flat_map(|login| &login.uris);
-    let shown: Vec<_> = shown.flatten().filter_map(|uri| uri.uri.as_ref()).collect();
-    let added: Vec<LoginUriView> = add
-        .into_iter()
-        .filter(|uri| {
-            !shown.contains(&uri) || !kept.iter().any(|(_, old)| old.uri.as_ref() == Some(uri))
-        })
-        .map(|uri| LoginUriView {
-            uri: Some(uri),
-            r#match: None,
-            uri_checksum: None,
-        })
-        .collect();
-    if added.is_empty() && kept.len() == uris.len() {
-        return Ok(json!({ "unchanged": true }));
-    }
-    let kept = kept.into_iter().map(|(index, _)| index).collect();
-    seal_uris(edit, kept, with_checksums(added)).await
-}
-
-/// Put back the complete list of URIs from an earlier copy, together with the
-/// match rule of each one.
-pub(super) async fn restore_uris(
-    client: &Client,
-    ciphers: Vec<Cipher>,
-    old: Value,
-    now: DateTime<Utc>,
-) -> Outcome<Value> {
-    let edit = Edit::open(client, ciphers, now).await?;
-    let (old, view) = earlier(client, &edit.cipher, old).await?;
-    let uris = if old.data.is_none() && edit.cipher.data.is_none() {
-        // A URI with a wrong checksum comes back as it was. Clients go on
-        // leaving it out.
-        stored_uris(client, &old, &view)?
-    } else {
-        let login = view.login.ok_or(Refusal::UnsupportedField)?;
-        with_checksums(login.uris.unwrap_or_default())
-    };
-    seal_uris(edit, Vec::new(), uris).await
-}
-
-/// `kept` holds positions in the stored list, whose ciphertext stays as it is.
-async fn seal_uris(
-    mut edit: Edit<'_>,
-    kept: Vec<usize>,
-    added: Vec<LoginUriView>,
-) -> Outcome<Value> {
-    if edit.cipher.data.is_some() {
-        let entries = added
-            .iter()
-            .map(|uri| Cbor::serialized(&json!({ "uri": uri.uri, "match": uri.r#match })))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| Denied)?;
-        let login = edit.changed.login.as_mut().ok_or(Denied)?;
-        let uris = login.uris.take().unwrap_or_default();
-        let retained = kept.iter().filter_map(|index| uris.get(*index).cloned());
-        login.uris = Some(retained.chain(added).collect());
-        let write = |content: &mut Cbor| {
-            let uris = list(property(content, "typeData")?, "uris")?;
-            let retained: Option<Vec<_>> = kept.iter().map(|i| uris.get(*i).cloned()).collect();
-            *uris = retained?.into_iter().chain(entries).collect();
-            Some(())
-        };
-        return edit_sealed(edit.client, edit.cipher, &edit.changed, write).await;
-    }
-    let mut context = edit.client.internal.get_key_store().context();
-    let key = item_key(&mut context, &edit.cipher)?;
-    let mut uris: Vec<Value> = kept.into_iter().map(Value::from).collect();
-    for uri in added {
-        let sealed = uri
-            .encrypt_composite(&mut context, key)
-            .map_err(|_| Denied)?;
-        uris.push(serde_json::to_value(sealed).map_err(|_| Denied)?);
-    }
-    Ok(json!({ "parts": { "uris": uris }, "encryptedByKeyId": key_id(&context) }))
 }
