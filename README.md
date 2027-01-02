@@ -30,9 +30,9 @@ device. Sync relays the derived verifier and one-time codes during sign-in.
 
 ## npm packages
 
-| Package | Purpose | License |
-| --- | --- | --- |
-| [@risu729/recludat-client](packages/client) | Managed host exchange and wire validation with standalone WASM | MIT |
+| Package                                         | Purpose                                                                         | License      |
+| ----------------------------------------------- | ------------------------------------------------------------------------------- | ------------ |
+| [@risu729/recludat-client](packages/client)     | Managed host exchange and wire validation with standalone WASM                  | MIT          |
 | [@risu729/recludat-provider](packages/provider) | Local provider, browser SDK adapter, Vault WASM and shared interpretation rules | GPL-3.0-only |
 
 Use the same released version for both packages. Consumers select their own
@@ -61,7 +61,8 @@ mise run check
 `mise run fix` applies formatter and linter fixes. Tool versions and the
 Rust target are in [mise.toml](mise.toml). Bun installs the locked JavaScript
 dependencies. Cargo builds both crates for `wasm32-unknown-unknown` in
-release mode. The pinned wasm-bindgen CLI produces the web glue.
+release mode. The pinned wasm-bindgen CLI produces the web glue, and the pinned
+`wasm-opt` from Binaryen makes both modules smaller.
 The [package build](scripts/packages.mjs) checks that the npm and Rust SDKs
 use the same source revision. It generates the ESM, declarations, WASM and
 notices for each package. Production builds and npm releases are independent

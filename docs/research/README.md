@@ -11,6 +11,24 @@ readiness.
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 - [Managed username comparisons, December 21](managed-comparison.md)
 
+## January 2, 2027 · Smaller WASM modules
+
+[The build](../../scripts/wasm.mjs) runs `wasm-opt -Oz` from Binaryen 133 on
+both modules. Measured on Linux x64 with Node 26.15.1 and Rust 1.101.0:
+
+| Module                      | Bytes before |       Bytes after | `gzip -9` before |   `gzip -9` after |
+| --------------------------- | -----------: | ----------------: | ---------------: | ----------------: |
+| `bw_client_bg.wasm`         |    3,237,966 | 2,999,435 (-7.4%) |        1,143,454 | 1,149,144 (+0.5%) |
+| `credential_client_bg.wasm` |      202,802 |   185,587 (-8.5%) |           67,744 |    69,107 (+2.0%) |
+
+The uncompressed size is what counts for a Worker, against a
+[limit](https://developers.cloudflare.com/workers/platform/limits/#worker-size)
+of 64 MiB. A compressed download gets no smaller. The Rust build
+already optimizes for size over the whole program. `-Os` and `-O3` left the
+provider 1.9% and 2.0% larger than `-Oz`. Node compiled the provider in a median
+of 4.6 ms instead of 5.6 ms over 25 runs. This says nothing about a cold start
+at Cloudflare. Two runs on the same input gave the same bytes.
+
 ## December 26 · Logs without values
 
 Workers Logs had been off in all three Workers. Before they were turned on,
@@ -157,12 +175,12 @@ the pinned Pateat adapter on Linux with Node 26.15.1. A test host supplies
 the session identity and retains the catalog in memory. The managed
 operations have no deployed binding.
 
-| Operation on 129 synthetic logins | Provider syncs | Ciphers opened by Vault | Metadata pages |
-| --- | ---: | ---: | ---: |
-| Load a changed account | 1 | 129 in one open | 3 |
-| Check an unchanged revision | 1 | 0 | 0 |
-| Load again after losing the in-memory catalog | 1 | 129 in one open | 3 |
-| Use the last password or request a current code | 1 per call | 1 per call | 0 |
+| Operation on 129 synthetic logins               | Provider syncs | Ciphers opened by Vault | Metadata pages |
+| ----------------------------------------------- | -------------: | ----------------------: | -------------: |
+| Load a changed account                          |              1 |         129 in one open |              3 |
+| Check an unchanged revision                     |              1 |                       0 |              0 |
+| Load again after losing the in-memory catalog   |              1 |         129 in one open |              3 |
+| Use the last password or request a current code |     1 per call |              1 per call |              0 |
 
 Pages started at offsets 0, 64 and 128. The separate checks against the
 two registered stores do not fetch from the provider. The
@@ -195,19 +213,19 @@ in this run were 200,005 and 2,416,852 bytes respectively. These are module
 sizes for the tested feature set. They exclude JS, peak memory and the cost
 of inspecting a production vault.
 
-| Suite | Passed | What it checked |
-| --- | ---: | --- |
-| [Local reference](../../tests/reference.test.mjs) | 20 | Pateat session creation, fixed inputs and expected values, matcher without a separate regex runner |
-| [Provider](../../tests/provider.test.mjs) | 22 | Same 20 fixtures, strict reopening with the saved key, metadata checks, invalid input and seed handling |
-| [Managed client](../../tests/managed.test.mjs) | 21 | Same 20 cases with the extension adapter, another check for navigation, replay, invalidation and revocation |
-| [WebAuthn](../../tests/passkey.test.mjs) | 2 | Local and remote assertions, independently verified signatures and negative controls |
-| [Wire protocol](../../tests/protocol.test.mjs) | 3 | Empty catalog, 129 items over three pages, malformed or changed pages, cancellation and bounded errors |
-| [Built Workers](../../tests/workers.test.mjs) | 5 | Private service bindings, four failure scenarios and a 129-item encrypted catalog in the Workers runtime |
-| [Page selection](../../tests/pagination.test.mjs) | 3 | Whole-generation verification, page and field selection, revocation, duplicates and byte limits |
-| [Vaultwarden](../../tests/vaultwarden.test.mjs) | 1 | Isolated registration, login, encrypted create and update, sync, revision and stale selection |
-| [MV3 extension](../../tests/browser.test.mjs) | 1 | Packaged client WASM, the Pateat adapter, an isolated regex Worker, one-use choice and revocation after reload |
-| [Owner browser](../../tests/enrollment.test.mjs) | 7 | Local unlock, dedicated Worker, channel checks, empty and populated snapshots, replay and failure checks |
-| [Native Rust client](../../crates/credential-client/src/lib.rs) | 2 | Correlation and permitted field identifiers |
+| Suite                                                           | Passed | What it checked                                                                                                |
+| --------------------------------------------------------------- | -----: | -------------------------------------------------------------------------------------------------------------- |
+| [Local reference](../../tests/reference.test.mjs)               |     20 | Pateat session creation, fixed inputs and expected values, matcher without a separate regex runner             |
+| [Provider](../../tests/provider.test.mjs)                       |     22 | Same 20 fixtures, strict reopening with the saved key, metadata checks, invalid input and seed handling        |
+| [Managed client](../../tests/managed.test.mjs)                  |     21 | Same 20 cases with the extension adapter, another check for navigation, replay, invalidation and revocation    |
+| [WebAuthn](../../tests/passkey.test.mjs)                        |      2 | Local and remote assertions, independently verified signatures and negative controls                           |
+| [Wire protocol](../../tests/protocol.test.mjs)                  |      3 | Empty catalog, 129 items over three pages, malformed or changed pages, cancellation and bounded errors         |
+| [Built Workers](../../tests/workers.test.mjs)                   |      5 | Private service bindings, four failure scenarios and a 129-item encrypted catalog in the Workers runtime       |
+| [Page selection](../../tests/pagination.test.mjs)               |      3 | Whole-generation verification, page and field selection, revocation, duplicates and byte limits                |
+| [Vaultwarden](../../tests/vaultwarden.test.mjs)                 |      1 | Isolated registration, login, encrypted create and update, sync, revision and stale selection                  |
+| [MV3 extension](../../tests/browser.test.mjs)                   |      1 | Packaged client WASM, the Pateat adapter, an isolated regex Worker, one-use choice and revocation after reload |
+| [Owner browser](../../tests/enrollment.test.mjs)                |      7 | Local unlock, dedicated Worker, channel checks, empty and populated snapshots, replay and failure checks       |
+| [Native Rust client](../../crates/credential-client/src/lib.rs) |      2 | Correlation and permitted field identifiers                                                                    |
 
 The first ten rows total 85 Node tests. The last row runs under Cargo. The
 [fixture matrix](../../tests/fixtures.mjs) covers legacy, modern, v2 and
@@ -559,11 +577,11 @@ are between the server revisions of the base and first edit. We timed the
 first edit relative to creation. Waiting after the edit would not change
 this difference.
 
-| Difference in server revisions | Stale full update | Result on sync |
-| --- | --- | --- |
-| 129 ms and 1,388 ms | 200 | The earlier notes edit was lost |
-| 2,489 ms | 400 | The earlier notes edit survived |
-| Missing or malformed revision | 200 | The newer state could be overwritten |
+| Difference in server revisions | Stale full update | Result on sync                       |
+| ------------------------------ | ----------------- | ------------------------------------ |
+| 129 ms and 1,388 ms            | 200               | The earlier notes edit was lost      |
+| 2,489 ms                       | 400               | The earlier notes edit survived      |
+| Missing or malformed revision  | 200               | The newer state could be overwritten |
 
 The
 [server check](https://github.com/dani-garcia/vaultwarden/blob/6ed6921cc2b0e03b4d74189574d2a5e71c512e97/src/api/core/ciphers.rs#L454-L467)

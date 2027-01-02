@@ -29,4 +29,8 @@ for (const name of ["bw_client", "credential_client"]) {
     ],
     { stdio: "inherit" },
   );
+  // The module lists the WebAssembly features that the compiler used, and
+  // wasm-opt allows exactly those. wasm-bindgen has removed every name.
+  const wasm = `.build/${name}_bg.wasm`;
+  execFileSync("wasm-opt", ["-Oz", wasm, "--output", wasm], { stdio: "inherit" });
 }
