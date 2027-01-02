@@ -5,10 +5,10 @@ import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { cipherDto } from "../packages/provider/src/account-response.ts";
 import { contentOf, digestOf } from "../workers/cipher.mjs";
-import { submit } from "../workers/sync/session.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
 import { api, decrypt, folder, login, open } from "./changes.mjs";
 import { Journal } from "../workers/vault/journal.mjs";
+import { AccountStore } from "../workers/state.mjs";
 import { database } from "./registered.mjs";
 import { newTicket } from "../workers/ticket.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
@@ -274,9 +274,9 @@ test("A renamed folder keeps its items and its earlier name", (t) =>
     const others = ({ id }) => id !== travel.id;
     assert.deepEqual(raw.folders.filter(others), before.folders.filter(others));
     const names = async () =>
-      (await readTool("list_folders", {}, { read })).folders.map(({ name }) => name);
+      (await readTool("list_folders", {}, read)).folders.map(({ name }) => name);
     assert.ok((await names()).includes("Trips") && (await names()).includes("Travel/Japan"));
-    const history = async (id) => (await readTool("list_item_history", { id }, { read })).versions;
+    const history = async (id) => (await readTool("list_item_history", { id }, read)).versions;
     const [version] = await history(travel.id);
     assert.deepEqual(
       [version.operation, version.written],
@@ -296,15 +296,15 @@ test("A folder that another client has just renamed is left alone", (t) =>
     const { id } = await change("create-folder", { name: "Travel" });
     // Any other texts of the same key stand for the other client's names.
     const [{ name, login: own }] = raw.ciphers;
-    const { fetch } = sync.store;
+    const { fetch } = sync.upstream;
     const edit = (text) => (raw.folders.at(-1).name = text);
-    sync.store.fetch = async (url, init) => {
+    sync.upstream.fetch = async (url, init) => {
       if (url === api + "/folders/" + id && init.method === "GET") edit(name);
       return fetch(url, init);
     };
     const result = await change("rename-folder", { id, name: "Trips" });
     assert.deepEqual([result.status, result.reason], ["refused", "changed"]);
-    sync.store.fetch = fetch;
+    sync.upstream.fetch = fetch;
     assert.equal(upstream.requests.length, 1);
     assert.equal(versions.count(), 0);
     // A name that arrived after Recludat's own replaces it.
@@ -356,19 +356,14 @@ test("A rename that never happened keeps no earlier name", (t) =>
     assert.equal((await change("rename-folder", { id, name: "Later" })).reason, "change-pending");
   }));
 
-test("Sync renames only the folder that Vault read, and only with a copy", (t) =>
+test("Only the folder that was read is renamed, and only with a copy", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { raw, snapshot, sync, upstream } = await open(t, "v1", enrollment);
+    const { raw, send, upstream } = await open(t, "v1", enrollment);
     const base = await digestOf(raw.folders[0]);
     const body = { name: raw.ciphers[0].name };
     const valid = { op: "rename-folder", id: folder, base, body };
     const copies = [];
     const keep = async (_user, record) => copies.push(record);
-    const send = async (change, ...rest) => {
-      await snapshot();
-      const { value } = await sync.store.load();
-      return await submit(sync.store, sync.id, value.digest, value.sourceId, change, ...rest);
-    };
     assert.equal(await send(valid), "refused");
     for (const change of [
       { ...valid, id: "../ciphers" },
@@ -390,8 +385,8 @@ test("Only an empty folder can be deleted", (t) =>
     const [item] = raw.ciphers;
     const { id } = await change("create-folder", { name: "Travel" });
     let reads = 0;
-    const { fetch } = sync.store;
-    sync.store.fetch = async (url, init) => {
+    const { fetch } = sync.upstream;
+    sync.upstream.fetch = async (url, init) => {
       if (url === api + "/sync") reads += 1;
       return fetch(url, init);
     };
@@ -453,16 +448,16 @@ test("A folder that another client uses just before its deletion stays", (t) =>
     const { raw, change, sync, upstream } = await open(t, "v1", enrollment);
     const { id } = await change("create-folder", { name: "Travel" });
     const [item] = raw.ciphers;
-    const { fetch } = sync.store;
+    const { fetch } = sync.upstream;
     const attempt = async (edit) => {
       let reads = 0;
-      sync.store.fetch = async (url, init) => {
-        // Vault's own read, the one of this call, then Sync's last look.
+      sync.upstream.fetch = async (url, init) => {
+        // The read of the test, the one of the call, then the last look.
         if (url === api + "/sync" && ++reads === 3) edit();
         return fetch(url, init);
       };
       const { status, reason } = await change("delete-folder", { id });
-      sync.store.fetch = fetch;
+      sync.upstream.fetch = fetch;
       return [status, reason];
     };
     const sent = upstream.requests.length;
@@ -515,7 +510,7 @@ test("A lost folder deletion is settled by a fresh read and never sent again", (
     assert.ok(!raw.folders.some((entry) => entry.id === id));
     assert.equal((await change("delete-folder", args, again)).status, "done");
     assert.equal(upstream.requests.length, sent + 1);
-    const { changes } = await readTool("list_changes", { id }, { read });
+    const { changes } = await readTool("list_changes", { id }, read);
     // Another client could have deleted it too.
     assert.deepEqual(
       [changes[0].operation, changes[0].status, changes[0].changedBy],
@@ -551,23 +546,20 @@ test("A folder stays while an item can still arrive in it", (t) =>
 
 test("An earlier folder name that cannot be opened is withheld", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { read, raw, versions, all } = await open(t, "v1", enrollment);
+    const { read, raw, versions } = await open(t, "v1", enrollment);
     const { userId } = enrollment.metadata;
     // The name as it was before the account got another key.
     const foreign = nodeSdk.PureCrypto.symmetric_encrypt_string("Travel", randomBytes(64));
     const record = { ...raw.folders[0], name: foreign };
-    const versionId = crypto.randomUUID();
-    const note = await all.notes.seal({
-      versionId,
+    await versions.save({
+      id: crypto.randomUUID(),
       userId,
       itemId: folder,
+      item: record,
       op: "rename-folder",
-      base: await digestOf(record),
       written: [{ field: "name", name: null }],
     });
-    const copy = { id: versionId, userId, itemId: folder, record: JSON.stringify(record), note };
-    await versions.save(copy);
-    const page = await readTool("list_item_history", { id: folder }, { read });
+    const page = await readTool("list_item_history", { id: folder }, read);
     const [{ readable, written }] = page.versions;
     assert.equal(readable, false);
     assert.deepEqual(written, [{ field: "name", withheld: true }]);
@@ -575,7 +567,7 @@ test("An earlier folder name that cannot be opened is withheld", (t) =>
 
 test("A favorite set during another client's edit is a conflict", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { raw, change, upstream, id, sync, snapshot } = await open(t, "v1", enrollment);
+    const { raw, change, upstream, id, send } = await open(t, "v1", enrollment);
     const other = raw.ciphers[0].name;
     // The server's older second copy of the content would contradict the edit.
     raw.ciphers[0].data = null;
@@ -587,13 +579,11 @@ test("A favorite set during another client's edit is a conflict", (t) =>
       const favorite = !raw.ciphers[0].favorite;
       assert.equal((await change("favorite", { id, favorite })).status, "conflict");
     }
-    // Sync does not take another folder from Vault than the item has.
-    await snapshot();
-    const { value } = await sync.store.load();
+    // The folder that is sent along must be the one that the item has.
     const base = await digestOf(contentOf(cipherDto(raw.ciphers[0], 1, id)));
-    const send = { op: "favorite", id, base, favorite: true, folderId: null };
+    const wrong = { op: "favorite", id, base, favorite: true, folderId: null };
     const sent = upstream.requests.length;
-    assert.equal(await submit(sync.store, sync.id, value.digest, value.sourceId, send), "refused");
+    assert.equal(await send(wrong), "refused");
     assert.equal(upstream.requests.length, sent);
   }));
 
@@ -691,11 +681,11 @@ for (const name of ["uri-totp", "v2"])
       assert.equal((await replace(false)).reason, "not-empty");
       assert.equal((await replace(true)).status, "done");
       const results = [
-        await readTool("get_item", { id }, { read }),
-        await readTool("search_items", {}, { read }),
-        await readTool("search_items", { query: "Next" }, { read }),
-        await readTool("list_changes", {}, { read }),
-        await readTool("list_item_history", { id }, { read }),
+        await readTool("get_item", { id }, read),
+        await readTool("search_items", {}, read),
+        await readTool("search_items", { query: "Next" }, read),
+        await readTool("list_changes", {}, read),
+        await readTool("list_item_history", { id }, read),
       ];
       assert.ok(!/JBSWY3DPEHPK3PXP|Next/u.test(JSON.stringify(results)));
       assert.deepEqual(results[2].items, []);
@@ -748,9 +738,9 @@ for (const name of ["uri-totp", "uri-passkey"])
       assert.equal(upstream.requests.length, 2);
     }));
 
-test("Sync refuses an update that would drop a property it does not know", (t) =>
+test("An update that would drop an unknown property is refused", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { raw, change, upstream, id, sync } = await open(t, "v1", enrollment);
+    const { raw, change, upstream, id } = await open(t, "v1", enrollment);
     const field = { id, name: "Region", type: "text", value: "Tokyo", generate: null };
     raw.ciphers[0].login.httpAuthenticationEnabled = true;
     raw.ciphers[0].data = null;
@@ -769,14 +759,13 @@ test("Sync refuses an update that would drop a property it does not know", (t) =
       raw.ciphers[0] = saved;
     }
     assert.equal(upstream.requests.length, 1);
-    assert.ok((await sync.store.load()).value.readUntil === 0);
   }));
 
-test("Sync compares the item again right before it sends a change", (t) =>
+test("The item is compared again right before a change is sent", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { raw, change, upstream, id, sync } = await open(t, "v1", enrollment);
-    const fetch = sync.store.fetch;
-    sync.store.fetch = async (url, init) => {
+    const fetch = sync.upstream.fetch;
+    sync.upstream.fetch = async (url, init) => {
       // Another client files the item after the snapshot was read. Moving
       // leaves the provider's revision date as it was.
       if (url === api + "/ciphers/" + id && init.method === "GET") raw.ciphers[0].folderId = folder;
@@ -787,7 +776,7 @@ test("Sync compares the item again right before it sends a change", (t) =>
     assert.deepEqual([result.status, result.reason], ["refused", "changed"]);
     assert.equal(raw.ciphers[0].folderId, folder);
     assert.deepEqual(upstream.requests, []);
-    sync.store.fetch = fetch;
+    sync.upstream.fetch = fetch;
     assert.equal((await change("add-field", field)).status, "done");
     assert.equal(raw.ciphers[0].folderId, folder);
   }));
@@ -805,11 +794,11 @@ test("Another edit during a change is reported as a conflict", (t) =>
 test("A lost creation is never denied after another client edited its result", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { raw, change, snapshot, upstream, sync, id } = await open(t, "v1", enrollment);
-    const { fetch } = sync.store;
+    const { fetch } = sync.upstream;
     // The provider applies the change. Its answer and all later reads fail.
     const lose = () => {
       let sent = false;
-      sync.store.fetch = async (url, init) => {
+      sync.upstream.fetch = async (url, init) => {
         if (sent) return new Response(null, { status: 503 });
         const response = await fetch(url, init);
         sent = !["GET", undefined].includes(init.method) && url.startsWith(api + "/");
@@ -836,7 +825,7 @@ test("A lost creation is never denied after another client edited its result", (
       const sent = upstream.requests.length;
       lose();
       assert.equal((await change(op, args, expected)).status, "unknown", op);
-      sync.store.fetch = fetch;
+      sync.upstream.fetch = fetch;
       edit();
       later(t, 61_000 * ++waited);
       const result = await change(op, args, expected);
@@ -868,8 +857,7 @@ test("Revocation during a change stores nothing and reports nothing as done", (t
   compare("v1", async ({ enrollment }) => {
     const { change, upstream, id, deps, sync, all } = await open(t, "v1", enrollment);
     upstream.before = () => {
-      assert.ok(sync.store.revoke(sync.id));
-      assert.ok(deps.store.revoke(sync.id));
+      assert.ok(deps.account.revoke(sync.id));
       all.journal.clear();
     };
     assert.equal((await change("archive", { id })).status, "unknown");
@@ -942,20 +930,17 @@ test("Vault rejects requests outside the typed operations", (t) =>
     assert.deepEqual(upstream.requests, []);
   }));
 
-test("Sync sends only its fixed routes for the state that Vault has read", (t) =>
+test("Only fixed routes are sent, and only for the state that was just read", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { snapshot, sync, upstream, id } = await open(t, "v1", enrollment);
-    await snapshot();
-    const { value } = await sync.store.load();
+    const { deps, send, upstream, id } = await open(t, "v1", enrollment);
     const base = "0".repeat(64);
-    const send = (change, digest = value.digest, sourceId = value.sourceId) =>
-      submit(sync.store, sync.id, digest, sourceId, change);
-    assert.equal(await send({ op: "trash", id, base }, "1".repeat(64)), "refused");
-    assert.equal(
-      await send({ op: "trash", id, base }, value.digest, crypto.randomUUID()),
-      "refused",
-    );
-    assert.deepEqual((await sync.store.load()).value, value);
+    const { account } = deps;
+    const earlier = await account.use((state) => state);
+    const late = (access) => access.submit(earlier, { op: "trash", id, base });
+    assert.equal(await send({ op: "trash", id, base }), "changed");
+    const { value } = await deps.store.load();
+    assert.equal(await account.change(late), "refused");
+    assert.deepEqual((await deps.store.load()).value, value);
     for (const change of [
       { op: "delete", id, base },
       { op: "delete-folder", id: "all", base },
@@ -982,12 +967,8 @@ test("Sync sends only its fixed routes for the state that Vault has read", (t) =
       { op: "update", id, base, body: { type: 1, organizationId: id } },
       { op: "update", id, base, body: { type: 1, encryptedFor: id } },
       null,
-    ]) {
-      const { value: current } = await sync.store.load();
-      if (!current.ready) await snapshot();
-      const { value: fresh } = await sync.store.load();
-      assert.equal(await send(change, fresh.digest, fresh.sourceId), "refused");
-    }
+    ])
+      assert.equal(await send(change), "refused");
     assert.deepEqual(upstream.requests, []);
   }));
 
@@ -1068,60 +1049,53 @@ test("Unknown content of a sealed item survives a new field", (t) =>
     });
   }));
 
-test("A change that fails before Sync takes it can be tried again", (t) =>
+test("A change that stops before it is sent can be tried again", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { change, snapshot, all, source, upstream, id } = await open(t, "v1", enrollment);
-    const { submit: send } = source;
-    source.submit = () => {
-      throw new Error("Worker stopped");
+    const { change, snapshot, all, upstream, id } = await open(t, "v1", enrollment);
+    const { account } = all;
+    const stop = () => {
+      throw new Error("Object stopped");
+    };
+    all.account = {
+      change: (run) => account.change((access) => run({ ...access, submit: stop })),
     };
     const expected = await snapshot();
     assert.equal((await change("archive", { id }, expected)).status, "unknown");
-    // The account and its source generation are unchanged.
     assert.equal(await snapshot(), expected);
-    source.submit = send;
+    all.account = account;
     later(t, 61_000);
     const first = await change("archive", { id }, expected);
     assert.deepEqual([first.status, first.snapshot], ["not-applied", null]);
     assert.equal((await change("archive", { id }, expected)).status, "not-applied");
     assert.equal(upstream.requests.length, 0);
     assert.equal((await change("archive", { id })).status, "done");
-    assert.equal(all.source, source);
   }));
 
 test("A failure before the journal reports that nothing was sent", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { change, snapshot, upstream, id, sync } = await open(t, "v1", enrollment);
     const expected = await snapshot();
-    const { fetch } = sync.store;
-    sync.store.fetch = async () => new Response(null, { status: 503 });
+    const { fetch } = sync.upstream;
+    sync.upstream.fetch = async () => new Response(null, { status: 503 });
     const refused = await change("archive", { id }, expected);
     assert.deepEqual([refused.status, refused.reason], ["refused", "unavailable"]);
     // After the change itself has left, the same outage leaves it unknown.
-    sync.store.fetch = fetch;
+    sync.upstream.fetch = fetch;
     upstream.before = () => {
-      sync.store.fetch = async () => new Response(null, { status: 503 });
+      sync.upstream.fetch = async () => new Response(null, { status: 503 });
     };
     assert.equal((await change("archive", { id })).status, "unknown");
     assert.equal(upstream.requests.length, 1);
   }));
 
 async function emptyJournal(t) {
-  let sql;
-  const store = database(t, "vault", (value) => {
-    sql = value;
-  });
+  const storage = database(t);
+  const key = randomBytes(32).toString("base64url");
+  const store = new AccountStore(storage, key);
   const ticket = newTicket("cloud-us");
   await store.begin(store.status().id, ticket);
   await store.swap(await store.load(), "active", { enrollment: true });
-  return {
-    journal: new Journal(
-      { sql, transactionSync: sql.transactionSync },
-      randomBytes(32).toString("base64url"),
-    ),
-    store,
-    id: ticket.id,
-  };
+  return { journal: new Journal(storage, key), store, id: ticket.id };
 }
 
 test("The journal keeps the newest results and every open entry", async (t) => {

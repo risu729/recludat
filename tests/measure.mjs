@@ -32,9 +32,6 @@ try {
       stamp.push(performance.now());
       return Math.round(dt);
     };
-    where = "stage";
-    assert.equal(await snapshot.stage(), true);
-    const stage = elapsed();
     where = "catalog";
     const catalog = await client.catalog();
     assert.equal(catalog.items.length, n);
@@ -43,13 +40,12 @@ try {
     const v = await client.field(catalog, ciphers.at(-1).id, "login.password", false);
     assert.ok(v.value === local.items[0].login.password);
     const use = elapsed();
-    snapshot.record.active = false;
+    snapshot.revoke();
     await assert.rejects(client.field(catalog, ciphers.at(-1).id, "login.password", false));
     console.log(
       JSON.stringify({
         n,
         bytes: Buffer.byteLength(snapshot.ciphertext),
-        stage,
         list,
         use,
         pages: queries.length - 1,

@@ -4,8 +4,8 @@ import { createRecludatBackend } from "pateat/apps/extension/src/vault/recludat"
 import { createDefaultSettings } from "@pateat/contracts";
 import { createClient, initSync } from "../packages/client/src/index.ts";
 import { exchange } from "../workers/vault/operations.mjs";
-import { publish } from "./harness/publish.mjs";
-import { fingerprint } from "../workers/wire.mjs";
+import { nextPage, startScan } from "../workers/vault/managed.mjs";
+import { check, fingerprint } from "../workers/wire.mjs";
 import { now, origin, page, snapshot } from "./fixtures.mjs";
 
 initSync({ module: new WebAssembly.Module(readFileSync(".build/credential_client_bg.wasm")) });
@@ -56,51 +56,38 @@ export function makeBackend(client, account, url = page, instant = () => now) {
   return { backend, context };
 }
 
+// One state of an account without a provider behind it. `access` is what every
+// operation on a state takes. `revoke` ends the state.
 export async function setupSnapshot(prepared, enrollment, snapshotId = snapshot) {
   const ciphertext = JSON.stringify(prepared);
   const { connectionId, userId } = enrollment.metadata;
   const stamp = { snapshotId, keyGeneration };
-  const account = { connectionId, userId };
   const digest = await fingerprint(ciphertext);
-  const record = { ...account, ...stamp, digest, enrollment, active: true };
-  let committed;
-  let consumed = false;
-  const live = (id, s, d) =>
-    !!committed &&
-    record.active &&
-    id === connectionId &&
-    s.snapshotId === record.snapshotId &&
-    s.keyGeneration === record.keyGeneration &&
-    d === record.digest;
-  const control = {
-    async pending() {
-      return consumed ? null : structuredClone(record);
-    },
-    async commit(id, s, d, data) {
-      if (
-        consumed ||
-        id !== connectionId ||
-        s.snapshotId !== snapshotId ||
-        s.keyGeneration !== keyGeneration ||
-        d !== digest ||
-        !record.active
-      )
-        return false;
-      consumed = true;
-      committed = { ...record, ciphertext: data };
-      return true;
-    },
-    async current(id) {
-      return live(id, stamp, digest) ? structuredClone(committed) : null;
-    },
-    async confirm(id, s, d) {
-      return live(id, s, d);
+  const state = { ...stamp, digest, userId, enrollment, data: JSON.parse(ciphertext) };
+  let holds = true;
+  const confirm = (read) => check(holds && read === state);
+  const access = { state, confirm, openSnapshot };
+  const revoke = () => {
+    holds = false;
+  };
+  const account = { connectionId, userId };
+  const host = {
+    openSnapshot,
+    account: {
+      expect: async () => check(holds),
+      use: (run) => run(state),
+      confirm: ({ snapshotId: read }) => check(holds && read === snapshotId),
     },
   };
-  const stage = (data = ciphertext) => publish(control, openSnapshot, connectionId, stamp, data);
-  const send = (raw, assertion) => exchange(control, openSnapshot, raw, assertion, () => now);
+  let scan;
+  const send = async (raw, assertion) => {
+    const { action } = JSON.parse(raw);
+    if (action.op !== "catalog") return await exchange(access, raw, assertion, () => now);
+    if (action.offset === 0) scan = await startScan(host, { ...account, keyGeneration }, null);
+    return nextPage(host, scan, raw);
+  };
   const client = createClient({ ...account, exchange: send });
-  return { stamp, account, client, send, control, record, stage, ciphertext };
+  return { stamp, account, client, send, access, state, revoke, ciphertext };
 }
 
 export const password = { kind: "field", slot: "login.password", code: false };

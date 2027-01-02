@@ -121,7 +121,7 @@ pub(super) enum Change {
         remove: Vec<String>,
         now: DateTime<Utc>,
     },
-    // `old` is the copy that Sync kept before an earlier change.
+    // `old` is the copy that Recludat kept before an earlier change.
     RestoreValues {
         targets: Vec<Target>,
         old: Value,

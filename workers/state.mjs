@@ -2,29 +2,21 @@ import { check } from "./wire.mjs";
 import { generation, live } from "./ticket.mjs";
 import { protect, recipient, unprotect } from "./protection.mjs";
 
-// One account per installation. Use a different namespace and protection key
-// in each Worker. No replica, client-selected object name or mutable cache.
+// Whether this enrollment can never read again, so that only a new one helps. Either
+// the account or its keys were exchanged, or a refresh spent the only credential
+// without an answer. While a refresh runs, the record has its deadline.
+export const lost = ({ enrollment, session, until }) =>
+  !enrollment || (!session && !(until > Date.now()));
+
+// One account per installation. Everything about it is one protected record, the
+// provider session and the key of the vault included. No replica,
+// client-selected object name or mutable cache.
 export class AccountStore {
   #sql;
-  #role;
   #key;
-  constructor(storage, role, key) {
-    check(role === "sync" || role === "vault");
-    this.#role = role;
+  constructor(storage, key) {
     this.#key = key;
     this.#sql = storage.sql;
-    this.#sql.exec(`CREATE TABLE IF NOT EXISTS account (
-      slot INTEGER PRIMARY KEY CHECK (slot=1),
-      generation TEXT NOT NULL,
-      version TEXT NOT NULL,
-      phase TEXT NOT NULL CHECK (phase IN ('empty','pending','active')),
-      protected TEXT NOT NULL
-    )`);
-    this.#sql.exec(
-      "INSERT OR IGNORE INTO account VALUES (1, ?, ?, 'empty','')",
-      crypto.randomUUID(),
-      crypto.randomUUID(),
-    );
   }
   #current() {
     const { id, version, phase, body } = this.#sql
@@ -38,14 +30,14 @@ export class AccountStore {
     return JSON.stringify(["primary-v1", id, version, phase]);
   }
   async load() {
-    const record = this.#current();
-    const { id, version, phase, body } = record;
-    const value =
-      phase === "empty"
-        ? null
-        : await unprotect(this.#key, this.#role, this.#purpose(record), body);
-    check(this.#current().version === version);
-    return { id, version, phase, value };
+    for (;;) {
+      const record = this.#current();
+      const { id, version, phase, body } = record;
+      const value =
+        phase === "empty" ? null : await unprotect(this.#key, "vault", this.#purpose(record), body);
+      // Another request may have written meanwhile. Then read again.
+      if (this.#current().version === version) return { id, version, phase, value };
+    }
   }
   status() {
     const { id, phase } = this.#current();
@@ -56,14 +48,13 @@ export class AccountStore {
     if (phase !== "active") return { id, phase };
     try {
       const current = await this.load();
-      check(current.id === id && current.phase === phase);
-      check(this.#role === "sync" ? current.value.session : current.value.enrollment);
+      check(current.id === id && current.phase === phase && !lost(current.value));
       return { id, phase };
     } catch {
       // A broken or retired wrapping key must still allow the owner to
       // explicitly clear this generation, without disclosing its contents.
       check(this.status().id === id);
-      return { id, phase: "incomplete" };
+      return { id, phase: "unusable" };
     }
   }
   async expire(storage) {
@@ -87,7 +78,7 @@ export class AccountStore {
   }
   async #update(previous, id, phase, value) {
     const version = crypto.randomUUID();
-    const body = await protect(this.#key, this.#role, this.#purpose({ id, version, phase }), value);
+    const body = await protect(this.#key, "vault", this.#purpose({ id, version, phase }), value);
     if (phase === "pending") live(value.ticket, id);
     if (previous.phase === "pending" && phase === "active") live(previous.value.ticket, id);
     // One SQL write is the linearization point. An intervening revoke,
@@ -123,8 +114,8 @@ export class AccountStore {
   }
   revoke(id) {
     generation(id);
-    // Even clearing an empty half advances its generation. A delayed begin
-    // or activation can never restore the previous half after this write.
+    // Even clearing an empty account advances its generation. A delayed begin or
+    // activation can never restore the previous one after this write.
     const result = this.#sql.exec(
       "UPDATE account SET generation=?,version=?,phase='empty',protected='' WHERE slot=1 AND generation=?",
       crypto.randomUUID(),

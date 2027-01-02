@@ -62,12 +62,12 @@ depends = ["wasm"]
 run = "node scripts/packages.mjs"
 
 [tasks.build]
-description = "Build the independent browser client and the three Workers."
+description = "Build the independent browser client and the two Workers."
 depends = ["packages"]
 run = """
 node scripts/workers.mjs
 tsc --noEmit
-for worker in vault sync mcp; do
+for worker in vault mcp; do
   (cd workers/$worker && vite build --mode production)
 done
 """
@@ -99,10 +99,10 @@ description = "Test the Rust crates, both clients, isolated Vaultwarden and Work
 depends = ["test:rust", "test:provider", "test:workers"]
 
 [tasks."check:output"]
-description = "Validate the three prebuilt Workers without Cloudflare credentials."
+description = "Validate the two prebuilt Workers without Cloudflare credentials."
 depends = ["build"]
 run = """
-for worker in vault sync mcp; do
+for worker in vault mcp; do
   (cd workers/$worker && cf workers versions create --prebuilt --mode production --worker "recludat-$worker" --dry-run)
 done
 """

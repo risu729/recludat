@@ -1,14 +1,12 @@
-// Items as the provider held them just before Recludat replaced a value.
-// The record stays encrypted with the account key, which Sync never has.
-// Vault, which has the key, never stores a record. The note is sealed by
-// Vault and opaque here: it names the written fields.
-import { log } from "../log.mjs";
+// Items and folders as the provider held them just before Recludat replaced a
+// value, with what was written. The old item stays encrypted with the account key
+// inside the protection of the row.
 import { protectVersion, unprotectVersion } from "../protection.mjs";
 import { retention } from "../retention.mjs";
 import { generation } from "../ticket.mjs";
-import { check } from "../wire.mjs";
+import { check, exact } from "../wire.mjs";
 
-// Ten full records stay well below the size limit of one RPC reply.
+// Ten full records take little memory at once.
 const pageSize = 10;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 
@@ -23,28 +21,24 @@ export class VersionStore {
   constructor(storage, key) {
     this.#sql = storage.sql;
     this.#key = key;
-    this.#sql.exec(`CREATE TABLE IF NOT EXISTS version (
-      id TEXT PRIMARY KEY,
-      user TEXT NOT NULL,
-      item TEXT NOT NULL,
-      saved INTEGER NOT NULL,
-      protected TEXT NOT NULL
-    )`);
-    this.#sql.exec("CREATE INDEX IF NOT EXISTS version_item ON version (user, item, saved)");
   }
   // Independent of the enrollment generation. A version outlives a revoke,
   // because a lost provider refresh can only end in a new enrollment.
   #purpose({ id, user, item, saved }) {
-    return JSON.stringify(["version-v1", id, user, item, saved]);
+    return JSON.stringify(["version-v2", id, user, item, saved]);
   }
-  /** Store before sending the replacement. A failure here must stop the write. */
-  async save({ id, userId, itemId, record, note }) {
+  /**
+   * Store before sending the replacement. A failure here must stop the write. `item`
+   * is the encrypted item or folder, `op` the operation, `written` its targets and
+   * `source` the version that it restores, or null.
+   */
+  async save({ id, userId, itemId, item, op, written, source = null }) {
     generation(id);
     owned(userId, itemId);
-    check(typeof record === "string" && record.length > 0);
-    check(typeof note === "string" && note.length > 0);
+    check(item.id.toLowerCase() === itemId && !item.organizationId);
     const row = { id, user: userId, item: itemId, saved: Date.now() };
-    const body = await protectVersion(this.#key, this.#purpose(row), { record, note });
+    const value = { item: JSON.stringify(item), op, written, source };
+    const body = await protectVersion(this.#key, this.#purpose(row), value);
     const { rowsWritten } = this.#sql.exec(
       "INSERT INTO version VALUES (?,?,?,?,?)",
       row.id,
@@ -64,7 +58,8 @@ export class VersionStore {
   }
   async #open({ body, ...row }) {
     const value = await unprotectVersion(this.#key, this.#purpose(row), body);
-    return { id: row.id, savedAt: row.saved, ...value };
+    exact(value, ["item", "op", "written", "source"]);
+    return { ...value, id: row.id, savedAt: row.saved, item: JSON.parse(value.item) };
   }
   /** Newest first. `before` is the ID of the last version already read. */
   async list(userId, itemId, before = null) {
@@ -115,26 +110,6 @@ export class VersionStore {
       .toArray();
     check(row);
     return this.#open(row);
-  }
-  /** Every user's rows in the order of their IDs, for the move to one Worker. */
-  async export(after) {
-    const rows = this.#sql
-      .exec(
-        "SELECT id, user, item, saved, protected AS body FROM version WHERE id>? ORDER BY id LIMIT ?",
-        after,
-        pageSize,
-      )
-      .toArray();
-    const opened = async (row) => {
-      const { id, user: userId, item: itemId, saved: savedAt } = row;
-      // One broken row must not hold back the others.
-      const { record, note } = await this.#open(row).catch((error) => {
-        log("kept version not exported", { error });
-        return { record: null, note: null };
-      });
-      return { id, userId, itemId, savedAt, record, note };
-    };
-    return await Promise.all(rows.map(opened));
   }
   count() {
     return this.#sql.exec("SELECT COUNT(*) AS total FROM version").one().total;

@@ -1,4 +1,5 @@
-// Vault only. Neither Sync nor the credential client imports this module.
+// The only module that opens items. Neither the MCP Worker nor the credential client
+// imports it.
 import { admitPreparedBitwardenAccount } from "../packages/provider/src/account.ts";
 import { isTotpSeed } from "../packages/provider/src/totp.ts";
 import { mapLocalPasskeyCredentials } from "../packages/provider/src/passkeys.ts";

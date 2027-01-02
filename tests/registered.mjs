@@ -3,9 +3,12 @@ import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
+import { openSnapshot } from "../.build/bw_client.js";
 import { recipient, seal, unsealResponse } from "../workers/protection.mjs";
+import { migrate } from "../workers/schema.mjs";
 import { AccountStore } from "../workers/state.mjs";
-import { stage, relay } from "../workers/sync/session.mjs";
+import { Account } from "../workers/vault/account.mjs";
+import { finish, relay } from "../workers/vault/enrollment.mjs";
 import { binding, connectionId, newTicket } from "../workers/ticket.mjs";
 import { fingerprint } from "../workers/wire.mjs";
 import { admitPreparedBitwardenAccount } from "pateat/packages/bitwarden/src/account";
@@ -16,13 +19,12 @@ const identity = "https://identity.bitwarden.com";
 const api = "https://api.bitwarden.com";
 export const masterPasswordHash = randomBytes(32).toString("base64");
 
-// Exercise the production encrypted row and conditional SQL updates
-// against a fresh in-memory database, including interleaving operations.
+// Exercise the production encrypted rows and conditional SQL updates against a
+// fresh in-memory database, including interleaving operations.
 export function memory(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   return {
-    // The object's storage around this database.
     transactionSync(run) {
       db.exec("SAVEPOINT change");
       try {
@@ -34,23 +36,30 @@ export function memory(t) {
         throw error;
       }
     },
-    exec(statement, ...args) {
-      const query = db.prepare(statement);
-      return query.columns().length
-        ? { one: () => query.get(...args), toArray: () => query.all(...args) }
-        : { rowsWritten: query.run(...args).changes };
+    sql: {
+      exec(statement, ...args) {
+        const query = db.prepare(statement);
+        return query.columns().length
+          ? { one: () => query.get(...args), toArray: () => query.all(...args) }
+          : { rowsWritten: query.run(...args).changes };
+      },
     },
   };
 }
 
-export function database(t, role = "sync", capture) {
-  const sql = memory(t);
-  capture?.(sql);
-  return new AccountStore({ sql }, role, randomBytes(32).toString("base64url"));
+/** The storage of the object with its tables. */
+export function database(t) {
+  const storage = memory(t);
+  migrate(storage);
+  return storage;
 }
 
-export async function setup(t, name = "v1") {
-  const store = database(t);
+// One enrollment over the production store, account and WASM module. `enrollment` is
+// what the owner's browser unlocks.
+export async function setup(t, name, enrollment) {
+  const storage = database(t);
+  const key = randomBytes(32).toString("base64url");
+  const store = new AccountStore(storage, key);
   const ticket = newTicket("cloud-us");
   const { id } = ticket;
   const publicKey = await store.begin(store.status().id, ticket);
@@ -84,17 +93,29 @@ export async function setup(t, name = "v1") {
   const password = { ...prelogin, op: "password", masterPasswordHash, deviceIdentifier };
   const sync = { op: "sync", accessToken: session.accessToken };
   const packet = (index, request, replyKey = reply.publicKey) =>
-    seal(publicKey, "sync", binding(ticket, "relay-" + index), { replyKey, request });
+    seal(publicKey, "vault", binding(ticket, "relay-" + index), { replyKey, request });
   const submit = async (index, request) => {
     const payload = await packet(index, request);
-    const response = await relay(store, id, index, payload);
+    const response = await relay(deps, id, index, payload);
     return unsealResponse(reply.privateKey, binding(ticket, "response-" + index), response);
   };
-  const delivery = (content = { session, digest }) =>
-    seal(publicKey, "sync", binding(ticket, "stage"), content);
+  const unlocked = enrollment && {
+    ...enrollment,
+    profile: session.profile,
+    metadata: { ...enrollment.metadata, connectionId },
+  };
+  const delivery = (changes = {}) =>
+    seal(publicKey, "vault", binding(ticket, "stage"), {
+      session,
+      enrollment: unlocked,
+      digest,
+      ...changes,
+    });
   const calls = [];
+  // How many items each opening of the account took.
+  const opened = [];
   const challenges = [];
-  store.fetch = async (url, init) => {
+  async function provider(url, init) {
     const { value, phase } = await store.load();
     if (phase === "pending") assert.ok(value.busy && !value.privateKey);
     if (url === identity + "/accounts/prelogin/password") {
@@ -109,9 +130,9 @@ export async function setup(t, name = "v1") {
       const form = new URLSearchParams(init.body);
       if (form.get("grant_type") === "refresh_token") {
         calls.push("refresh");
-        assert.ok(
-          value.rotating && !value.session && form.get("refresh_token") === session.refreshToken,
-        );
+        // The spent credential is gone before the request leaves.
+        assert.ok(value.until > Date.now() && !value.session);
+        assert.ok(form.get("refresh_token") === session.refreshToken);
         return Response.json(rotated);
       }
       calls.push("password");
@@ -122,13 +143,25 @@ export async function setup(t, name = "v1") {
         : Response.json(raw.token);
     }
     assert.ok(url === api + "/sync" && init.method === "GET");
-    if (phase === "active") {
-      assert.ok(value.readUntil > Date.now() && !value.ready);
+    if (phase === "active")
       assert.ok(init.headers.Authorization === "Bearer " + value.session.accessToken);
-    }
     calls.push("sync");
     return Response.json(raw.sync);
+  }
+  // A test can replace what answers and what opens the account.
+  const upstream = {
+    fetch: provider,
+    openSnapshot(text, ...args) {
+      opened.push(JSON.parse(text).ciphers.length);
+      return openSnapshot(text, ...args);
+    },
   };
+  const outside = {
+    fetch: (...args) => upstream.fetch(...args),
+    openSnapshot: (...args) => upstream.openSnapshot(...args),
+  };
+  const account = new Account(store, outside);
+  const deps = { store, account, ...outside };
   const authorize = async () => {
     await submit(0, prelogin);
     await submit(1, password);
@@ -136,10 +169,17 @@ export async function setup(t, name = "v1") {
   };
   const activate = async () => {
     await authorize();
-    assert.equal(await stage(store, id, await delivery()), true);
+    assert.equal(await finish(deps, id, await delivery()), true);
   };
   return {
+    storage,
+    key,
     store,
+    account,
+    deps,
+    upstream,
+    opened,
+    unlocked,
     ticket,
     id,
     calls,

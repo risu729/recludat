@@ -8,7 +8,6 @@ export const account = "a".repeat(32);
 export const mcp = "b".repeat(32);
 export const vault = "c".repeat(32);
 export const lustret = "f".repeat(32);
-export const recludat = "9".repeat(32);
 export const collectors = ["d".repeat(32), "e".repeat(32)];
 export const issuer = "https://oidc.cloudflare.com/accounts/" + account;
 export const keysAddress = issuer + "/.well-known/jwks.json";
@@ -39,7 +38,7 @@ export async function issue(
     .sign(signer);
 }
 
-// Answers the only request that Vault makes, and Sync's request for the keys.
+// Answers the only request that Vault makes without a connected account.
 export function signingKeys(request) {
   assert.equal(request.url, keysAddress);
   assert.equal(request.headers.get("authorization"), null);
@@ -72,43 +71,34 @@ const token = (audience, worker) => ({
   ...service("signer", "Signer"),
   props: { audience, worker },
 });
-const known = { ACCOUNT_ID: text(account), MCP_WORKER_ID: text(mcp) };
 // Bindings that replace the ones of the build.
 export const callers = {
   mcp: {
     READ_TOKEN: token("recludat-vault/read-v1", mcp),
     WRITE_TOKEN: token("recludat-vault/write-v1", mcp),
-    ENROLL_VAULT_TOKEN: token("recludat-vault/enroll-v1", mcp),
-    ENROLL_SYNC_TOKEN: token("recludat-sync/enroll-v1", mcp),
+    ENROLL_TOKEN: token("recludat-vault/enroll-v1", mcp),
   },
   vault: {
-    ...known,
+    ACCOUNT_ID: text(account),
+    MCP_WORKER_ID: text(mcp),
     LUSTRET_WORKER_ID: text(lustret),
-    RECLUDAT_WORKER_ID: text(recludat),
     KOGANE_WORKER_IDS: text(collectors.join(",")),
-    SOURCE_TOKEN: token("recludat-sync/source-v1", vault),
   },
-  sync: { ...known, VAULT_WORKER_ID: text(vault) },
 };
 
-// Opens an entrypoint, or with a scope the object itself, and then calls one
-// operation. A plain call names no operation to open for. The proxy of
-// getBindings would block this thread, which also has to answer the Workers'
+// Calls one method of an entrypoint or, with `state`, of the object itself. The proxy
+// of getBindings would block this thread, which also has to answer the Workers'
 // requests.
 export const relay = `export default {
   async fetch(request, env) {
-    const { target, scope, state, token, method, args = [] } = await request.json();
-    const bound = scope || state ? env[target].getByName("primary") : env[target];
-    if (["login", "assertion"].includes(method))
-      return Response.json({ answer: await bound[method](token, ...args) });
-    let operations;
+    const { target, state, token, method, args = [] } = await request.json();
+    const bound = state ? env[target].getByName("apac-ne") : env[target];
     try {
-      operations = scope ? await bound.open(scope, token) : await bound.open(token);
-    } catch {
-      return Response.json({ refused: true });
-    }
-    try {
-      return Response.json({ answer: method ? await operations[method](...args) : null });
+      const answer =
+        target === "BROWSER" || target === "BROWSER_NO_PROPS"
+          ? await (await bound.open(token))[method](...args)
+          : await bound[method](token, ...args);
+      return Response.json({ answer: answer ?? null });
     } catch ({ message }) {
       const missing = message.includes("does not implement");
       return Response.json({ failed: true, ...(missing && { missing }) });

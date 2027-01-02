@@ -89,17 +89,17 @@ export async function register(input, { signal, challenge, onCommit }) {
     check(current === version && !signal.aborted);
     // Canceling waits for this answer, which says what to clear.
     const started = await call({ op: "start", server, revision });
-    const { ticket, syncKey, vaultKey } = started;
+    const { ticket, key } = started;
     ({ pending } = started);
     check(current === version && !signal.aborted);
     const { id } = ticket;
     live(ticket, id);
-    check(ticket.server === server && syncKey.x !== vaultKey.x);
+    check(ticket.server === server);
     let sequence = 0;
     async function relay(request, abort) {
       const index = sequence++;
       const { privateKey, publicKey: replyKey } = await recipient();
-      const payload = await seal(syncKey, "sync", binding(ticket, "relay-" + index), {
+      const payload = await seal(key, "vault", binding(ticket, "relay-" + index), {
         replyKey,
         request,
       });
@@ -115,16 +115,13 @@ export async function register(input, { signal, challenge, onCommit }) {
     );
     input.password = "";
     const digest = await fingerprint(JSON.stringify(prepared));
-    const context = binding(ticket, "stage");
-    const [sync, vault] = await Promise.all([
-      seal(syncKey, "sync", context, { session, digest }),
-      seal(vaultKey, "vault", context, { enrollment, digest }),
-    ]);
+    const content = { session, enrollment, digest };
+    const sealed = await seal(key, "vault", binding(ticket, "stage"), content);
     live(ticket, id);
     check(current === version && !signal.aborted);
     onCommit?.();
     pending = undefined;
-    const result = await call({ op: "finish", id, sync, vault }, signal);
+    const result = await call({ op: "finish", id, payload: sealed }, signal);
     return (
       current === version &&
       result.ok === true &&

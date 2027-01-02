@@ -14,13 +14,12 @@ and remaining limits.
 | Component | Authority | Constraints |
 | --- | --- | --- |
 | Owner enrollment page | Open the existing user symmetric key (USK) inside the owner's browser | Separate authenticated session outside AI control, recording and browser snapshots |
-| Sync | Provider authentication, refresh, encrypted records and a fixed list of changes | No USK, decryption or field access |
-| Vault | Verify and decrypt one account generation, answer authorized requests | No public endpoint or provider bearer token |
+| Vault | Provider authentication and refresh, a fixed list of changes, decryption of one account, answers to authorized requests | No public endpoint. Returns no key, provider token, seed or full record |
 | Pateat in a managed browser | Enumerate the entire connected catalog and use selected logins, cards and identities | Enforce browser, account, item, site and field choices in the trusted extension |
 | Recludat MCP | Search, get visible item data and enumerate folders | Owner Access application, explicit disclosure rules and a separate binding for changes |
 | Browser MCP | Browser operations | Cannot choose a vault role, proxy arbitrary RPC or fetch the catalog |
 
-Sync and Vault run as private Workers. The management Worker exposes only
+Vault runs as a private Worker. The management Worker exposes only
 the authenticated `/mcp` and `/enroll` surfaces. Never publish a development
 or preview subdomain. Named
 [service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
@@ -31,43 +30,39 @@ owner, audience and expiry independently. It accepts a dedicated browser
 audience for enrollment and a different audience for MCP. The managed
 extension needs its own authenticated transport to the `Browser` entrypoint.
 
-Vault and Sync also identify the calling Worker by a
+Vault has one Durable Object with everything that lasts. Until 2027-01-02 a
+second Worker, Sync, held the provider session under a key of its own, and Vault
+held the user key. Both keys had to be changed by the same deployment, so the
+split protected little. It needed two revisions that had to agree, a token
+between the Workers and a second round trip for each read. The owner approved
+[the plan](https://github.com/risu729/recludat/issues/159) that joins them, and
+later puts the MCP Worker into the same one.
+
+Vault identifies the calling Worker by a
 [token from Cloudflare](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/).
-The caller has one binding for each receiving Worker and permission, and each
-token is valid for five minutes. The Durable Object
+The caller has one binding for each permission, and each token is valid for five
+minutes. Every public method of the Durable Object takes the token first and
 [checks](../workers/caller.mjs) the signature, the issuer, the exact audience
-and the ID of the Worker, and accepts only a deployed Worker. Its method `open`
-takes the token and returns the operations of that one permission, for as long
-as the caller holds them. Each operation on an account still checks the current
-enrollment. The audiences are `read-v1`, `write-v1`, `enroll-v1`,
-`browser-v1` and, until the [move](management.md#move-to-one-worker) ends,
-`export-v1` at Vault and `source-v1` and `enroll-v1` at Sync. Without a valid
-token there is no answer, also while Cloudflare's signing keys cannot be read.
-The owner page is then unavailable too, and the owner can end the session at the
-provider instead. Receivers keep the keys for up to an hour to bridge a short
-failure. Before the token was required, a
-[trial](research/README.md#december-25--tokens-that-identify-a-worker) tested it
-on the deployed Workers.
+and the ID of the Worker. It accepts only a deployed Worker. The entrypoints
+pass the token on and prove nothing by themselves, because other code could
+reach the object too. Each operation on an account still checks the current
+enrollment. The audiences are `read-v1`, `write-v1`, `enroll-v1`, `browser-v1`
+and `kogane-login-v1`. Without a valid token there is no answer, also while
+Cloudflare's signing keys cannot be read. The owner page is then unavailable
+too, and the owner can end the session at the provider instead. Vault keeps the
+keys for up to an hour to bridge a short failure. Before the token was required,
+a [trial](research/README.md#december-25--tokens-that-identify-a-worker) tested
+it on the deployed Workers.
 
-The first operation is sent right behind the token, without a wait for the
-answer ([open.mjs](../workers/open.mjs)). The Durable Object runs it only once
-it has accepted the token. An entrypoint that passes the token on to its object
-forwards the operation as well (`forward` in
-[caller.mjs](../workers/caller.mjs)), so it answers `open` before the object has
-decided, and a refusal fails the operation. The objects of Vault and Sync can
-stand far apart: on December 30 a round trip between them took about 160 ms, and
-each call of a managed browser's read had made two. Only the owner page waits
-for both stores first, so that neither changes if the other does not open.
-
-That day Vault's object was in Newark, and Sync's object and Lustret's browsers
-were near Japan. Vault's object therefore has the
+Lustret's browsers run near Japan. The object therefore has the
 [location hint](https://developers.cloudflare.com/durable-objects/reference/data-location/#provide-a-location-hint)
 `apac-ne`, which is no guarantee. The hint counts only when an object is first
 used. A move takes an object with a new name, which begins empty. The owner
 first revokes the connection, because the old object would otherwise keep its
-key, and enrolls again after the release. The saved versions of items are in
-Sync and stay. The [change records](#change-records) are copied once by hand.
-The old ones expire where they are, out of reach of the owner page.
+key, and enrolls again after the release.
+
+The database has [numbered migrations](../workers/schema.mjs). A released one is
+never edited. An older release refuses a database of a newer one.
 
 Callers get the same answer to every failure. The reason goes only to the
 [logs](logs.md), which hold no value of the vault.
@@ -79,17 +74,14 @@ audience `kogane-login-v1`.
 
 Rust and WebAssembly do not hide secrets from their hosts. Trust includes the
 enrollment page and its publisher, the managed transport, Pateat, Vault and
-the principals that can change their code or bindings. A credential able to
-deploy both Workers is powerful enough to change both boundaries. A standard
+the principals that can change their code or bindings. A standard
 provider sync token may also authorize upstream writes. Using the
 [provider's API scope](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Startup.cs#L111-L116)
 only for sync does not make it read-only.
 
-Initial setup trusted a dedicated GitHub-hosted production runner for
-the lifetime of each provisioning job. The jobs generated key material in
-memory and attempted separate writes to Vault and Sync. Readback confirmed
-both bindings. No check, build, release or other workflow received the key
-values. The release process uses only the
+The [first setup](management.md#initial-private-keys) of the former Workers
+created their keys on a GitHub-hosted runner. No check, build or release gets
+the key. The release process uses only the
 [binding names](management.md#deployment-and-recovery).
 
 A site can observe filled values. A browser operator may also reuse a session.
@@ -110,8 +102,8 @@ builds, browser and encrypted durable state with a simulated provider.
    region of Bitwarden's cloud or the exact HTTPS origin of a
    [Vaultwarden server](management.md#a-vaultwarden-server). The ticket holds
    that server, and nothing changes it later. Bind all requests to the same
-   connection, grant ID, role, step and expiry. Each private Worker creates its
-   own P-256 recipient. Store pending private material under separate keys. The
+   connection, grant ID, step and expiry. Vault creates a P-256 recipient and
+   keeps its private part protected. The
    [protection profiles](../workers/protection.mjs) use the maintained JOSE
    library, ECDH-ES and A256GCM for delivery, and direct A256GCM at rest.
    Recipient encryption alone cannot establish the sender's identity. The owner
@@ -119,41 +111,39 @@ builds, browser and encrypted durable state with a simulated provider.
    Reserve each step durably before a provider request.
 2. Derive the verifier and open the user symmetric key in a disposable
    Worker in the owner's browser. The approved hosted flow relays the
-   verifier and any one-time codes through Sync during sign-in. Neither
+   verifier and any one-time codes through Vault during sign-in. Neither
    is stored. The plaintext password never enters a server request. A
    password verifier can authorize a login. This is an explicit trust in
-   Sync. The browser separately seals the provider session for Sync and
-   the user key for Vault. The user ID, email, account version, connection,
-   server and initial record digest must agree. Reject a changed digest
+   Vault. The browser then seals the provider session and the user key for it in
+   one message. The user ID, email, account version, connection, server and
+   initial record digest must agree. Reject a changed digest
    during activation even when the change would be allowed later.
-3. Sync and Vault use separate SQLite Durable Objects and protection keys.
-   A single conditional update advances a local generation. There is no
-   cross-object transaction. Neither half can serve a read alone. Confirm
-   both halves, full initial SDK verification and current owner revision
-   before reporting success. An interrupted activation either gets cleared
-   or needs explicit revocation. Unused pending material expires. Neither
-   database keeps a full snapshot. Sync does keep the encrypted
-   [earlier states](#replacing-values) of items that Recludat changed.
-4. Ordinary edits flow into reads automatically. The bound Sync service is
-   trusted for freshness. It obtains a complete account directly from the pinned
-   provider over HTTPS on each read, which only managed browsers
-   [use again for 5 seconds](#one-provider-read-for-5-seconds), commits
-   replacement tokens before proceeding and denies ambiguous token reuse. It
-   accepts no caller-provided ciphertext or digest. A lost refresh can require
-   new enrollment. Canonicalize unordered sets before hashing and paging. Retain
-   display order in fields, URIs and other ordered data. Commit a fresh random
-   source ID in the protected Sync row with every changed digest, before the
-   response leaves Sync. Token rotation alone keeps the ID. This distinguishes A
-   → B → A even if Vault loses the reply for B, cannot open it or has another
-   read in flight. A malformed response or expired read claim also retires old
-   selections. A temporary outage
-   blocks release until a successful fresh check, except during those 5 seconds.
+3. One SQLite Durable Object holds the account as one protected record: the
+   session, the user key, the digest of the last content and the snapshot ID.
+   Every step replaces it with one conditional write, so a delayed step loses
+   against a later one. The last step reads the account from the provider with
+   the new session, verifies every item with the SDK, and only then connects it.
+   If anything fails there, it clears the attempt. An unfinished attempt expires
+   after four minutes. The database keeps no full snapshot. It does keep the
+   encrypted [earlier states](#replacing-values) of items that Recludat changed.
+4. Ordinary edits flow into reads automatically.
+   [One module](../workers/vault/account.mjs) asks the provider for the account.
+   It obtains the complete account directly over HTTPS on each read, which only
+   managed browsers [use again for 5 seconds](#one-provider-read-for-5-seconds).
+   It removes the single-use refresh token from the record before it sends it,
+   and commits the replacement before proceeding. A lost refresh can require new
+   enrollment. It accepts no ciphertext or digest from a caller. Canonicalize
+   unordered sets before hashing and paging. Retain display order in fields,
+   URIs and other ordered data. Each changed digest gets a new, random snapshot
+   ID in the same write, and so does the next state after a malformed or
+   incomplete answer or after a change that was sent. This distinguishes A → B →
+   A even if B could not be opened. Token rotation alone keeps the ID. A
+   temporary outage blocks release until a successful fresh check, except during
+   those 5 seconds.
 5. Vault checks the original identity, account key material, KDF, security
    version and organization keys. A differing account or key state stops
-   use. For an ordinary change Vault verifies every supported cipher and
-   the current Sync digest and source ID before publishing a new, random
-   snapshot ID by conditional write. A return to identical bytes still
-   invalidates older handles after an intervening change. Reject malformed
+   use and drops the keys. For an ordinary change Vault verifies every supported
+   cipher before it publishes the new snapshot ID. Reject malformed
    items and unknown key ownership. Unknown item types contribute only to
    a coverage count. So does an SSH key, bank account, driver's license or
    passport that is malformed or cannot be opened, because one of them must
@@ -162,23 +152,22 @@ builds, browser and encrypted durable state with a simulated provider.
    these four types out, because Pateat fills nothing from them.
 6. For management, open at most 2,000 supported items for one search, or a
    selected record. A [managed scan](#managed-pateat) can prepare all metadata
-   pages together. Recheck both generations, the exact digest and revocation
-   before returning. Never serve a cached previous snapshot when a provider read
-   fails. Vault retains no decrypted items across reads. Automatic propagation
-   trusts the deployed Sync code to report the current response. The provider
-   supplies no independent signed proof of freshness.
+   pages together. Check before returning that the enrollment and the snapshot
+   still hold. Never serve a previous snapshot when a provider read fails. Vault
+   retains no decrypted items across reads. The provider supplies no independent
+   signed proof of freshness.
 
 ### Revocation and exposure
 
-Revoke both records with conditional writes, advancing each generation even when
-clearing an empty half. Kept item versions and [change records](#change-records)
-outlive a revocation. The owner page has one separate button to delete both. A
-delayed request cannot restore an older generation. Verify a cleared state at
-both Workers. An Access logout, MCP disconnect, provider session termination and
-sign-out from a website affect different sessions. The two databases do not
-protect against a coordinated restore of both old generations and keys. Follow
-the [recovery procedure](management.md#deployment-and-recovery) before a
-restore. Terminate affected managed sessions separately.
+A revocation clears the record and gives it a new generation, also when it is
+empty. What still runs then gets no answer. Kept item versions and
+[change records](#change-records) outlive a revocation. The owner page has one
+separate button to delete both. A delayed request cannot restore an older
+generation. An Access logout, MCP disconnect, provider session termination and
+sign-out from a website affect different sessions. The database does not protect
+against a restore of an old generation together with its key. Follow the
+[recovery procedure](management.md#deployment-and-recovery) before a restore.
+Terminate affected managed sessions separately.
 
 After an ordinary website logout
 [Pateat can log in again](https://github.com/risu729/pateat/blob/210f6d02b0bb616fa022246a13908800dcd382c4/docs/adr/0062-log-in-again-after-a-logout.md?plain=1#L183-L233)
@@ -190,9 +179,8 @@ connection.
 | Management Worker or enrollment publisher | Assume exposure of all permitted reads and unwanted use of the typed changes. A changed publisher could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
 | Listed Worker of Kogane | It could use what the items release to it, and act in the accounts that it signs in to. Remove its ID from those items and from the list, end its sessions at the sites and look for passkeys added there, and replace the released passwords. |
 | Lustret's Worker, or a credential that can deploy it | It could read the whole catalog and every password, current TOTP code and passkey assertion in it, every card with its number and security code, and the phone number and custom fields of every identity. Vault cannot tell an invented launch from a real one. Unset `LUSTRET_WORKER_ID`, release, replace every login in the vault and have the cards reissued. |
-| The Worker `recludat`, until the [move](management.md#move-to-one-worker) ends | It can read the kept item versions, which stay encrypted with the account key, their notes and the change records. It gets no login, key or provider session. |
 | Site cookie, Chrome or site TLS termination | Revoke affected site sessions and assess any values visible while filling. |
-| Sync token | Revoke the provider connection. Review the upstream actions authorized by the token. |
+| Provider token | Revoke the provider connection. Review the upstream actions authorized by the token. |
 | Authorization signing key or epoch | Invalidate affected grants and generations independently of the stored records. |
 | Wrapping key | Rotate the wrapping key and evaluate whether any earlier wrapped keys escaped. Rewrapping cannot recover copies already made. |
 | Account key and corresponding ciphertext | Treat the matching credentials as exposed. Replace affected passwords, TOTP seeds, recovery codes, API keys and stored passkeys. |
@@ -220,10 +208,7 @@ protected account and freshness checks as management. A
 `Browser` entrypoint gives them to one Worker, the host of the managed browsers
 in [Lustret](https://github.com/risu729/lustret). The setting
 `LUSTRET_WORKER_ID` names it, and without the setting nobody gets an answer.
-Neither MCP may supply a session or obtain a catalog. The comparison tests mount
-entrypoints of their own around the same modules
-([tests/harness](../tests/harness)). No production build has them, and a release
-that did would fail its verification.
+Neither MCP may supply a session or obtain a catalog.
 
 The host authenticates the launch before it calls Vault:
 
@@ -251,7 +236,7 @@ Vault therefore uses a provider read again for all requests of managed browsers,
 for 5 seconds from its start. It keeps the ciphertext in memory for that time
 and nothing decrypted.
 
-Before each reuse Sync confirms that the read is still its current state, and
+Before each reuse Vault confirms that the read is still its current state, and
 once more before anything is released, as after a provider read. So only what
 happens outside Recludat can go unnoticed for that time: an edit in a
 Bitwarden client, a session that was ended at the provider, or an outage of the
@@ -259,8 +244,7 @@ provider. These end the reuse at once:
 
 - a change made through Recludat
 - a later read, such as one of a tool, that found another state
-- a revocation of the enrollment at Vault or Sync
-- a confirmation that fails
+- a revocation of the enrollment
 
 Vault then reads from the provider, and the request fails if that read does.
 The tools, changes and [logins for Kogane](#logins-for-kogane) always read from
@@ -268,21 +252,21 @@ the provider.
 
 ### Turns
 
-Sync refuses a provider read while another runs. Vault therefore gives all reads
-of the account their turn, including management. A read whose caller has left
-keeps its turn until the provider read ends. Two rules let all five browsers of
-Lustret read the vault at once. Scans that wait for their turn share one
-provider read, so none gets an older state than from a read of its own. Each
-scan still checks its own session and revision. If the first of them fails, the
-others read again. `page` and `finish` only confirm the state with Sync. They
-run side by side and before the waiting reads, but never while a provider read
-runs. With a turn for each request, five browsers needed more than the 15
-seconds for the eight requests of a scan, and every scan that failed started
-again
+Two provider reads at once could spend the same refresh token. A
+[gate](../workers/vault/gate.mjs) therefore gives each provider read and each
+change a turn of its own. Requests that arrive before a read starts share it,
+because its answer is newer than all of them. Each one still checks its own
+session and revision. If the read fails, all that share it fail, and the next
+request reads again. What opens the state of a finished read runs side by side.
+The next read or change waits for it, so that no answer fails only because the
+account moved on meanwhile. `page` and `finish` need no turn. They take
+their pages from memory and only check that the state still holds. With a turn
+for each request, five browsers needed more than the 15 seconds for the eight
+requests of a scan, and every scan that failed started again
 ([pateat#2552](https://github.com/risu729/pateat/issues/2552)).
 
 Up to eight scans can be open at once, each launch can have four unanswered
-requests and the account 32, where scans that share a read count as one. The
+requests and the account 32. The
 requests of a scan follow each other: one that overlaps another of the same scan
 ends it. A scan's 15 seconds include the time its pages wait
 for a turn. `end` neither cancels a request nor blocks one that waits or comes
@@ -295,7 +279,7 @@ nothing. A new enrollment needs a new launch.
 - A cold or changed scan needs one provider read, admits the complete account
   and opens every cipher together. Close the provider before delivering
   metadata. Pages use the existing wire with up to 1,000 items, 1 MiB of
-  serialized item data and 2 MiB per reply. Confirm both stores before
+  serialized item data and 2 MiB per reply. Confirm the state before
   each release and after the consumer finishes. A failed, incomplete or
   replayed scan yields no reusable revision. Retire an old selection even
   when the new catalog cannot fit the transfer limits.
@@ -478,7 +462,7 @@ a master password prompt is returned as for managed Pateat, if it is released.
 
 Reasons are an exception among the private entrypoints, which otherwise answer
 every failure alike. A collector runs without a person, and has to know whether
-it may try again. Sync therefore marks an enrollment whose refresh has failed,
+it may try again. Vault therefore marks an enrollment whose refresh has failed,
 and one whose refresh did not end within 45 seconds counts as lost as well.
 
 ## Shared packages
@@ -498,8 +482,8 @@ Tests verify those types against the installed upstream SDK.
 Managed consumers import only the metadata, WebAuthn and field-evidence
 helpers they need. The extension owns destination authorization, settings,
 account choice and browser interaction. Vault still checks each request and
-assembles the signed result. Sync imports only the protocol and transport
-code it needs. No provider SDK belongs in Sync, MCP or the managed client.
+assembles the signed result. No provider SDK belongs in the modules for the
+session, MCP or the managed client.
 
 [The pinned Pateat revision](../scripts/reference.mjs) is a compatibility
 oracle. Only the test and measurement bundles resolve its imports. A release
@@ -589,14 +573,14 @@ personal items only.
    entry holds IDs, fingerprints and the result, and no value or name. Results
    stay for 24 hours, up to the newest 200. An open entry stays until it is
    settled. Revoking the account clears them.
-4. **Send.** [Sync](../enrollment/provider-sync.mjs) accepts a change only for
-   the exact source generation that it returned last. It has a closed list of
-   routes. Permanent deletion of items, bulk changes and vault purge are not on
-   it. For an existing item it fetches that item once more, compares its whole
-   content and stops if it differs. It also refuses a full update if the
+4. **Send.** Vault sends a change only for the exact state that it has just
+   read. The [provider module](../enrollment/provider-sync.mjs) has a closed
+   list of routes. Permanent deletion of items, bulk changes and vault purge are
+   not on it. For an existing item it fetches that item once more, compares its
+   whole content and stops if it differs. It also refuses a full update if the
    provider's record has a property that the update would drop. It sends once. A
-   provider token could do more than these routes, so this limit rests on Sync's
-   code.
+   provider token could do more than these routes, so this limit rests on that
+   module.
 5. **Reconcile.** A fresh sync decides the result, whatever the provider
    answered. A new item is recognized by its own ciphertext. Another client's
    edit encrypts it anew and erases that trace. A lost change therefore counts
@@ -618,7 +602,7 @@ the recorded result and never sends again while the journal has it. A result
 without a snapshot means that the client must read before another change. The
 same arguments with a new snapshot are a new request.
 
-The provider has no atomic conditional update. Between Sync's last comparison
+The provider has no atomic conditional update. Between Vault's last comparison
 and the write, another client's edit can still be lost when a field is appended,
 a value is replaced or a folder is renamed. The kept version is from before that
 edit. Setting a favorite can undo another client's move in the same way.
@@ -634,13 +618,12 @@ empty value, such as a missing authenticator key, is not an overwrite.
 the call sets `overwrite`. Bitwarden's master password prompt does not limit
 these tools.
 
-- **Earlier states.** Sync has just fetched the item and compared it with the
-  one that Vault read. Before it sends the update, it
-  [stores that encrypted item](../workers/sync/versions.mjs) for one year.
-  If this fails, nothing is sent. Sync holds no key to the item. Vault adds a
-  sealed [note](../workers/vault/notes.mjs) with the operation, the written
-  fields and a digest of the item. Sync can neither read the note nor present
-  another item with it. Vault removes a version again only if the provider
+- **Earlier states.** Before it sends the update, Vault fetches the item once
+  more and compares it with the one that it read. It then
+  [stores that encrypted item](../workers/vault/versions.mjs) for one year, with
+  the operation and the written fields. If this fails, nothing is sent. The
+  item stays encrypted with the account key inside the protection of the row.
+  Vault removes a version again only if the provider
   rejected the change or a fresh read still shows the old item. An item that
   another client changed or deleted meanwhile is a `conflict`, and the version
   stays.
@@ -653,7 +636,7 @@ these tools.
   Writing the same value again also adds an entry, unlike in the official
   clients, because the item read shows the dates. So five such writes push out
   all older entries. Older entries keep their exact ciphertext. The official
-  clients record nothing for other values. The versions in Sync cover those.
+  clients record nothing for other values. The kept versions cover those.
 - **Every item type.** The owner decided on 2026-12-24 that Recludat has to
   handle all of Bitwarden's item types, and that hiding a value must not hide
   that it exists. For an SSH key a client sets only the private key. Vault reads
@@ -707,14 +690,14 @@ The owner approved the first three changes on 2026-12-24, also for the MCP
 Portal, and asked for the others on the same day.
 
 - **Favorite.** The provider's only small request for it sets the favorite and
-  the folder together. Vault sends the folder that it has just read. Sync
+  the folder together. Vault sends the folder that it has just read. It
   compares the item again and refuses if the folder differs. Another client's
   move between that comparison and the write is lost.
 - **Folder rename.** Items refer to the folder's ID and stay in it. Bitwarden's
   apps nest `Work/Mail` below `Work` by name alone. A rename changes one folder,
   so folders named below it keep their names and may show elsewhere until
   they are renamed too. The earlier name is kept like a replaced value.
-  Sync stores the encrypted folder before it sends, and `list_item_history`
+  Vault stores the encrypted folder before it sends, and `list_item_history`
   lists the earlier names for the folder's ID. Renaming back restores one.
 - **Secure note.** The text comes from the client and stays readable for every
   client. The tool is for ordinary text and says so. Recludat cannot detect a
@@ -725,7 +708,7 @@ Portal, and asked for the others on the same day.
   An item counts in every state, so also in the archive or the trash. Vault
   checks the items that it can read and the names of the other folders. A folder
   named `Work/Mail` keeps `Work` from being deleted, because Bitwarden's apps
-  show it inside. Then Sync reads the whole account once more, right before the
+  show it inside. Then it reads the whole account once more, right before the
   request. It looks for the folder in every item, also of an unsupported type,
   and refuses if any folder was added, renamed or removed. While a deletion has
   no known result, Recludat puts no item into that folder, and the reverse. Two
@@ -745,7 +728,7 @@ Portal, and asked for the others on the same day.
 - **Types that the server does not show.** The hosted server accepts a new bank
   account, driver's license or passport even while it
   [leaves these types out of every sync](https://github.com/bitwarden/server/blob/1115778cd68190375a909d700483ba70c0d7e9bd/src/Api/Vault/Controllers/SyncController.cs#L203).
-  No client could then show or delete the item. Sync therefore reads the
+  No client could then show or delete the item. Vault therefore reads the
   server's configuration right before the request and refuses with
   `type-not-offered` unless the flag `pm-32009-new-item-types` is on. On
   December 25, 2026 it was off on `bitwarden.com`. Vaultwarden 1.38.0 would show
@@ -788,7 +771,7 @@ to offer the read tool `list_changes`, also through the MCP Portal.
   or clearing a value that has no history. Another client can cause the same
   state. If the provider's answer to such a change was lost, `changedBy` is
   `unknown` although the result is `done`. An accepted request does not exclude
-  that another client set the same state a moment earlier, between Sync's
+  that another client set the same state a moment earlier, between Vault's
   comparison and the write.
 - **No conclusion about others.** The tool never names another editor, and a
   revision date does not identify one. Not every change advances the date. A

@@ -2,10 +2,9 @@
 // actions nor raw field selectors are part of this protocol.
 import * as v from "valibot";
 import { searchFilter } from "../filter.mjs";
-import { scanLimit } from "../provider.mjs";
+import { openProvider, scanLimit } from "../provider.mjs";
 import { shownField } from "../visible.mjs";
-import { check, concealed, exact, fingerprint, identifier, stampOf } from "../wire.mjs";
-import { openVerified, validateRecord } from "./operations.mjs";
+import { check, concealed, exact, fingerprint } from "../wire.mjs";
 import { search } from "./search.mjs";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
@@ -72,26 +71,19 @@ export function snapshotOf({ keyGeneration, snapshotId }) {
   return fingerprint(JSON.stringify([keyGeneration, snapshotId]));
 }
 
-export async function manage(control, openSnapshot, connectionId, request, clock = Date.now) {
+/** Answers one read from a state. `confirm` has the last word before it leaves. */
+export async function manage({ state, confirm, openSnapshot }, request, clock = Date.now) {
   try {
-    identifier(connectionId);
     const read = structuredClone(request);
     validateRequest(read);
-    const record = await control.current(connectionId);
-    validateRecord(record, connectionId);
-    const stamp = stampOf(record);
-    const snapshot = await snapshotOf(stamp);
+    const { data, enrollment } = state;
+    const snapshot = await snapshotOf(state);
     check(read.snapshot === null || read.snapshot === snapshot, "stale snapshot");
     const selection =
       read.op === "item"
         ? { op: read.op, item: read.id, totp: read.totp, nowMs: read.totp ? clock() : 0 }
         : { op: read.op, offset: read.offset };
-    const { provider, data } = await openVerified(
-      openSnapshot,
-      record,
-      record.ciphertext,
-      selection,
-    );
+    const provider = await openProvider(openSnapshot, data, enrollment, selection);
     let reply;
     try {
       reply = makeReply(snapshot, read, data, provider.items);
@@ -99,11 +91,11 @@ export async function manage(control, openSnapshot, connectionId, request, clock
       provider.close();
     }
     check(new TextEncoder().encode(JSON.stringify(reply)).byteLength <= 2 * 1024 * 1024);
-    check((await control.confirm(connectionId, stamp, record.digest)) === true);
+    confirm(state);
     if (reply.item?.totp != null) checkCode(reply.item.totp, clock());
     return reply;
   } catch (error) {
-    // Discard errors from the SDK, the authority and parsers before RPC.
+    // Discard errors from the SDK and parsers before RPC.
     throw concealed(error);
   }
 }

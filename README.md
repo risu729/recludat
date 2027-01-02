@@ -20,7 +20,7 @@ the same time it keeps a record of each change without names or values, which
 permanently. Current numeric TOTP codes are opt-in. Visible text, identity
 details and URL queries may contain private data. Enrollment requires the owner
 on a trusted browser outside AI control. The master password stays on that
-device. Sync relays the derived verifier and one-time codes during sign-in.
+device. Vault relays the derived verifier and one-time codes during sign-in.
 
 - [Registration, disclosure policy and recovery](docs/management.md)
 - [Trust boundaries and current decisions](docs/design.md)
@@ -94,8 +94,7 @@ an isolated Worker. Its static files are assembled under
 `workers/mcp/public/enroll`. There is no implicit provider account, login,
 public route or automatic registration.
 
-[Vault](workers/vault/cloudflare.config.ts),
-[Sync](workers/sync/cloudflare.config.ts) and
+[Vault](workers/vault/cloudflare.config.ts) and
 [MCP](workers/mcp/cloudflare.config.ts) build under
 `workers/*/.cloudflare/output`. Tests load the actual output into Miniflare.
 A separate Vaultwarden test uses an ephemeral container with no external
@@ -104,24 +103,15 @@ these tests or the deployment dry runs.
 
 ## Deployment
 
-Pull requests validate all three builds and run CodeQL. They reuse the Rust
-dependencies that a check on main compiled. A release compiles everything
-itself. The [CI workflow](.github/workflows/ci.yml) can publish only the current
-protected main head through the production environment. It rebuilds without a
-shared tool cache, checks all three Workers and deploys Vault, Sync and MCP in
-that order. It verifies the release IDs, bindings and active traffic after each
-stage. Prepare the
-[protected deployment](docs/management.md#deployment-and-recovery) before
-enabling the release. Vault and Sync need their secret bindings installed
-beforehand. Every MCP release sends its own from the production environment. The
-shared action verifies each version at full traffic. The owner's infrastructure
-repository manages the hostname, and no release changes it. Preserve
-compatibility between adjacent versions. Verify each deployment after an
-interrupted release.
+Pull requests validate both builds and run CodeQL. They reuse the Rust
+dependencies that a check on main compiled. Nothing deploys from main until
+[one Worker](https://github.com/risu729/recludat/issues/162) replaces the three
+deployed ones, which keep their last release. See
+[deployment and recovery](docs/management.md#deployment-and-recovery).
 
 ## License
 
-Independent original code is [MIT](LICENSE-MIT.txt). The combined Sync build,
-provider, Vault, owner unlock integration, Pateat integration and combinations
+Independent original code is [MIT](LICENSE-MIT.txt). The provider,
+Vault, owner unlock integration, Pateat integration and combinations
 that include the GPL components are [GPL-3.0-only](LICENSE-GPL-3.0.txt). See
 [Licensing](LICENSING.md) before redistributing source or binaries.

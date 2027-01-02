@@ -1,134 +1,107 @@
-// Private operations behind the browser host (host.mjs). The host
+// What managed Pateat asks for, behind the browser host (host.mjs). The host
 // supplies the user and enrollment from its own authority on every operation.
+import { openProvider, readField } from "../provider.mjs";
 import { connectionId, generation } from "../ticket.mjs";
 import { check, concealed, exact, fingerprint, identifier, sameStamp, stampOf } from "../wire.mjs";
-import { freshAccount } from "./account.mjs";
-import {
-  catalogInput,
-  catalogPages,
-  encodeReply,
-  exchange,
-  openVerified,
-  parseRequest,
-  validateRecord,
-} from "./operations.mjs";
-import { readField } from "../provider.mjs";
+import { reuseMs } from "./account.mjs";
+import { catalogInput, catalogPages, encodeReply, exchange, parseRequest } from "./operations.mjs";
 
-async function prepare({ store, source, openSnapshot }, session, previous, catalog) {
-  const account = structuredClone(session);
-  exact(account, ["connectionId", "userId", "keyGeneration"]);
-  check(account.connectionId === connectionId);
-  identifier(account.userId);
-  generation(account.keyGeneration);
+// A login asks for the account ten times or more, and each provider read took
+// over a second. The owner therefore accepted that a browser may see the state of
+// up to 5 seconds ago. A change made through Recludat, a newer read or a
+// revocation ends that at once.
+const recent = { maxAge: reuseMs };
+
+// A comparison value, never a grant. The digest covers the complete canonical
+// input, including URI rules and records on later pages.
+async function revisionOf(state) {
+  const stamp = stampOf(state);
+  const { userId, digest } = state;
+  const content = await fingerprint(
+    JSON.stringify(["catalog-v3", connectionId, userId, stamp, digest]),
+  );
+  return { ...stamp, content };
+}
+
+// Gives `run` the account of this launch, and whether it is the one of `previous`.
+async function withAccount({ account }, session, previous, run) {
+  const pinned = structuredClone(session);
+  exact(pinned, ["connectionId", "userId", "keyGeneration"]);
+  check(pinned.connectionId === connectionId);
+  identifier(pinned.userId);
+  generation(pinned.keyGeneration);
   const held = structuredClone(previous);
   if (held !== null) {
     exact(held, ["keyGeneration", "snapshotId", "content"]);
-    check(held.keyGeneration === account.keyGeneration);
+    check(held.keyGeneration === pinned.keyGeneration);
     generation(held.snapshotId);
     check(typeof held.content === "string" && /^[a-f0-9]{64}$/u.test(held.content));
   }
-  const { control, listing, sourceId } = await freshAccount(
-    store,
-    source,
-    openSnapshot,
-    account,
-    catalog,
-  );
-  const record = control.current(connectionId);
-  validateRecord(record, connectionId);
-  const stamp = stampOf(record);
-  // A comparison value, never a grant. The registered digest covers the
-  // complete canonical input, including URI rules and records on later pages.
-  const content = await fingerprint(
-    JSON.stringify(["catalog-v2", connectionId, account.userId, stamp, sourceId, record.digest]),
-  );
-  const unchanged = held?.snapshotId === stamp.snapshotId;
-  if (unchanged) check(held.content === content);
-  return { record, control, listing, stamp, unchanged, revision: { ...stamp, content } };
+  // Nothing is asked from the provider for a launch of another enrollment.
+  await account.expect(pinned);
+  return await account.use(async (state) => {
+    check(state.keyGeneration === pinned.keyGeneration && state.userId === pinned.userId);
+    const revision = await revisionOf(state);
+    const unchanged = held?.snapshotId === revision.snapshotId;
+    if (unchanged) check(held.content === revision.content);
+    return await run(state, { unchanged, revision });
+  }, recent);
 }
 
-// Keep only the bounded metadata pages during a single scan. The provider
-// has already closed. No page may be replayed, skipped or used to read a
-// selected value. A failed or interrupted scan yields no reusable revision.
-async function deliver(pages, userId, stamp, confirm, consume) {
-  let next = 0;
-  let state = "ready";
-  async function send(raw, assertion) {
-    try {
-      check(state === "ready");
-      state = "reading";
-      const { request } = parseRequest(raw, assertion);
-      check(request.connectionId === connectionId && request.userId === userId);
-      const page = pages[next];
-      check(request.action.op === "catalog" && request.action.offset === page.offset);
-      if (next > 0) sameStamp(request.stamp, stamp);
-      const reply = encodeReply(request, stamp, page);
-      await confirm();
-      check(state === "reading");
-      next++;
-      state = next === pages.length ? "done" : "ready";
-      return reply;
-    } catch (error) {
-      state = "closed";
-      throw concealed(error);
-    }
-  }
+/**
+ * Starts a scan: its pages, or none if the catalog of `previous` still holds. Only
+ * the pages stay. The account goes out of scope before anyone reads them.
+ */
+export async function startScan(deps, session, previous) {
   try {
-    const catalog = await consume(send);
-    check(state === "done");
-    await confirm();
-    check(state === "done");
-    return catalog;
-  } finally {
-    state = "closed";
-    pages.length = 0;
-    confirm = null;
-  }
-}
-
-// Return only what a running scan needs. The account's ciphertext and the
-// parsed records go out of scope here, before any page waits for its reader.
-async function collect(deps, session, previous) {
-  const { control, record, stamp, unchanged, revision, listing } = await prepare(
-    deps,
-    session,
-    previous,
-    true,
-  );
-  const { digest, userId } = record;
-  const confirm = async () => {
-    check((await control.confirm(connectionId, stamp, digest)) === true);
-  };
-  if (unchanged) {
-    await confirm();
-    return { revision };
-  }
-  // Changed accounts already went through complete admission in advance.
-  // A cold reader of the same account opens the verified generation once.
-  let batch = listing;
-  if (!batch) {
-    const { provider, data } = await openVerified(deps.openSnapshot, record, record.ciphertext);
-    try {
-      check(provider.securityVersion === record.enrollment.metadata.securityVersion);
-      batch = catalogInput(provider, data);
-    } finally {
-      provider.close();
-    }
-  }
-  const pages = await catalogPages(batch);
-  control.release();
-  return { revision, stamp, userId, confirm, pages };
-}
-
-export async function scanManaged(deps, session, previous, consume) {
-  try {
-    const { revision, pages, userId, stamp, confirm } = await collect(deps, session, previous);
-    if (!pages) return { kind: "unchanged", revision };
-    const catalog = await deliver(pages, userId, stamp, confirm, consume);
-    return { kind: "catalog", revision, catalog };
+    return await withAccount(deps, session, previous, async (state, { unchanged, revision }) => {
+      const { data, enrollment, userId, keyGeneration, snapshotId } = state;
+      // Pateat gets no catalog from an account with items of an unknown type.
+      check(data.unavailableItems.length === 0, "unsupported items");
+      let pages = null;
+      if (!unchanged) {
+        let batch = state.listing;
+        if (!batch) {
+          const provider = await openProvider(deps.openSnapshot, data, enrollment);
+          try {
+            batch = catalogInput(provider, data);
+          } finally {
+            provider.close();
+          }
+        }
+        pages = await catalogPages(batch);
+      }
+      deps.account.confirm(state);
+      return { revision, pages, state: { keyGeneration, snapshotId, userId }, next: 0 };
+    });
   } catch (error) {
     throw concealed(error);
   }
+}
+
+/** The next page. None can be replayed, skipped or used to read a selected value. */
+export function nextPage({ account }, scan, raw) {
+  try {
+    const { request } = parseRequest(raw);
+    const { pages, next, state } = scan;
+    check(request.connectionId === connectionId && request.userId === state.userId);
+    const page = pages[next];
+    check(request.action.op === "catalog" && request.action.offset === page.offset);
+    if (next > 0) sameStamp(request.stamp, state);
+    const reply = encodeReply(request, stampOf(state), page);
+    account.confirm(state);
+    scan.next++;
+    return reply;
+  } catch (error) {
+    throw concealed(error);
+  }
+}
+
+/** What names the catalog later, once every page has left. */
+export function finishScan({ account }, { pages, next, state, revision }) {
+  check(next === pages.length);
+  account.confirm(state);
+  return revision;
 }
 
 export async function exchangeManaged(deps, session, previous, raw, assertion) {
@@ -137,9 +110,12 @@ export async function exchangeManaged(deps, session, previous, raw, assertion) {
     check(request.action.op !== "catalog" && previous !== null);
     check(request.connectionId === session.connectionId && request.userId === session.userId);
     sameStamp(request.stamp, previous);
-    const { control, unchanged } = await prepare(deps, session, previous, false);
-    check(unchanged, "vault changed");
-    return await exchange(control, deps.openSnapshot, raw, assertion);
+    return await withAccount(deps, session, previous, async (state, { unchanged }) => {
+      check(unchanged, "vault changed");
+      const { account, openSnapshot } = deps;
+      const confirm = (read) => account.confirm(read);
+      return await exchange({ state, confirm, openSnapshot }, raw, assertion);
+    });
   } catch (error) {
     throw concealed(error);
   }
@@ -163,54 +139,44 @@ function usernameRequests(raws, session, previous) {
   return requests;
 }
 
-// Pateat compares the usernames of the candidates for one page. Two reads of the
-// account bracket the whole group. The second must find the same generation and
-// content, or no username is released. The host may answer both from one provider
-// read, which Sync then confirms.
-export async function usernamesManaged(deps, session, previous, raws) {
+// Pateat compares the usernames of the candidates for one page.
+async function readUsernames({ openSnapshot }, state, requests) {
+  const selection = { op: "fields", items: requests.map(({ action }) => action.item) };
+  const provider = await openProvider(openSnapshot, state.data, state.enrollment, selection);
   const replies = [];
+  try {
+    let size = 0;
+    for (const request of requests) {
+      const result = await readField(provider, request.action.item, username, false, Date.now());
+      check(result.kind === "text");
+      const reply = encodeReply(request, stampOf(state), result);
+      size += new TextEncoder().encode(reply).byteLength;
+      check(size <= 2 * 1024 * 1024);
+      replies.push(reply);
+    }
+  } finally {
+    provider.close();
+  }
+  return replies;
+}
+
+// Two reads of the account bracket the whole group. The second must find the same
+// content, or no username is released. Both can be the same provider read.
+export async function usernamesManaged(deps, session, previous, raws) {
   try {
     check(previous !== null);
     const requests = usernameRequests(raws, session, previous);
-    const fresh = async () => {
-      const { control, record, stamp, unchanged, revision } = await prepare(
-        deps,
-        session,
-        previous,
-        false,
-      );
-      check(unchanged, "vault changed");
-      check((await control.confirm(connectionId, stamp, record.digest)) === true);
-      return { record, stamp, revision };
-    };
-    const { record, stamp, revision } = await fresh();
-    const selection = { op: "fields", items: requests.map(({ action }) => action.item) };
-    const { provider } = await openVerified(
-      deps.openSnapshot,
-      record,
-      record.ciphertext,
-      selection,
-    );
-    try {
-      check(provider.securityVersion === record.enrollment.metadata.securityVersion);
-      let size = 0;
-      for (const request of requests) {
-        const { item } = request.action;
-        const result = await readField(provider, item, username, false, Date.now());
-        check(result.kind === "text");
-        const reply = encodeReply(request, stamp, result);
-        size += new TextEncoder().encode(reply).byteLength;
-        check(size <= 2 * 1024 * 1024);
-        replies.push(reply);
-      }
-    } finally {
-      provider.close();
-    }
-    const end = await fresh();
-    check(end.revision.content === revision.content, "vault changed");
+    const unchangedAccount = (run) =>
+      withAccount(deps, session, previous, async (state, { unchanged }) => {
+        check(unchanged, "vault changed");
+        const result = await run(state);
+        deps.account.confirm(state);
+        return result;
+      });
+    const replies = await unchangedAccount((state) => readUsernames(deps, state, requests));
+    await unchangedAccount(() => null);
     return replies;
   } catch (error) {
-    replies.length = 0;
     throw concealed(error);
   }
 }

@@ -1,37 +1,11 @@
-import {
-  check,
-  exact,
-  identifier,
-  parse,
-  fingerprint,
-  stampOf,
-  sameStamp,
-  step,
-} from "../wire.mjs";
+import { check, exact, identifier, parse, sameStamp, stampOf } from "../wire.mjs";
 import { openProvider, readField, signSelection } from "../provider.mjs";
+import { connectionId } from "../ticket.mjs";
 import { cipherFieldEvidence } from "../../packages/provider/src/field-evidence.ts";
 
-export function validateRecord(record, connectionId) {
-  check(record.active === true && record.connectionId === connectionId);
-  check(record.enrollment.metadata.connectionId === connectionId);
-  check(record.userId === record.enrollment.metadata.userId);
-  identifier(record.userId);
-  stampOf(record);
-  check(typeof record.digest === "string" && /^[a-f0-9]{64}$/u.test(record.digest));
-}
 // Pateat fills only from the first four item types and refuses a page with
 // another one. The others hold no login, so its catalog leaves them out.
 const forPateat = ({ type }) => type <= 4;
-
-export async function openVerified(openSnapshot, record, ciphertext, selection) {
-  check((await fingerprint(ciphertext)) === record.digest);
-  const data = parse(ciphertext, 16 * 1024 * 1024);
-  if (selection?.op === "catalog") data.ciphers = data.ciphers.filter(forPateat);
-  const provider = await step("open", () =>
-    openProvider(openSnapshot, data, record.enrollment, selection),
-  );
-  return { provider, data };
-}
 
 // A login's own fields, a card's, an identity's phone number and custom fields.
 const slotName =
@@ -72,8 +46,7 @@ export function parseRequest(raw, assertion) {
   return { request };
 }
 
-// The legacy exchange opens at most 64 records. A registered scan opens
-// the whole account once and passes successive slices to the same encoder.
+// A scan opens the whole account once and passes successive slices here.
 async function catalogPage(items, uriContext, data, offset) {
   const total = data.ciphers.length;
   check(offset < total || (offset === 0 && total === 0));
@@ -128,30 +101,30 @@ export function encodeReply({ v, id, connectionId, userId }, stamp, result) {
   return reply;
 }
 
-async function handle(provider, data, action, input, binding, clock) {
-  if (action.op === "catalog")
-    return catalogPage(provider.items, provider.uriContext, data, action.offset);
-  if (action.op === "field")
-    return readField(provider, action.item, action.slot, action.code, clock());
-  return signSelection(provider, binding, action.item, input, true);
-}
-
-export async function exchange(control, openSnapshot, raw, assertion, clock = Date.now) {
+/** Answers one request for a value of a selected item. `confirm` has the last word. */
+export async function exchange({ state, confirm, openSnapshot }, raw, assertion, clock = Date.now) {
   const { request, input } = parseRequest(raw, assertion);
-  const { connectionId, userId, action } = request;
-  const record = await control.current(connectionId);
-  validateRecord(record, connectionId);
-  check(record.userId === userId);
-  const stamp = stampOf(record);
-  if (action.op !== "catalog" || action.offset !== 0) sameStamp(request.stamp, record);
-  const { provider, data } = await openVerified(openSnapshot, record, record.ciphertext, action);
+  const { action } = request;
+  check(action.op !== "catalog");
+  check(request.connectionId === connectionId && request.userId === state.userId);
+  sameStamp(request.stamp, state);
+  const { data, enrollment, snapshotId, userId } = state;
+  const provider = await openProvider(openSnapshot, data, enrollment, action);
   try {
-    const binding = { connectionId, userId, snapshotId: record.snapshotId };
-    const result = await handle(provider, data, action, input, binding, clock);
-    const reply = encodeReply(request, stamp, result);
-    check((await control.confirm(connectionId, stamp, record.digest)) === true);
+    const result =
+      action.op === "field"
+        ? await readField(provider, action.item, action.slot, action.code, clock())
+        : await signSelection(
+            provider,
+            { connectionId, userId, snapshotId },
+            action.item,
+            input,
+            true,
+          );
+    const reply = encodeReply(request, stampOf(state), result);
+    confirm(state);
     if (result.kind === "otp") {
-      // A confirmation may cross a code boundary in either direction.
+      // Opening the item may cross a code boundary in either direction.
       const now = clock();
       const until = result.validUntilMs;
       check(Number.isSafeInteger(now) && Number.isSafeInteger(until));

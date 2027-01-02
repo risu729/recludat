@@ -12,10 +12,10 @@ grant for earlier versions of Sync remains in place.
 The [npm provider](packages/provider) including the code migrated from
 Pateat, the Bitwarden provider in `crates/bw-client`, the Vault application,
 the Pateat adapter, the registration and provider integrations in
-`enrollment/`, `workers/sync/session.mjs` and their combined programs,
+`enrollment/`, `workers/vault/enrollment.mjs` and their combined programs,
 integration tests and associated build instructions are available under the
 [GNU General Public License, version 3 only](LICENSE-GPL-3.0.txt).
-The current Sync bundle imports provider code from this repository. Distribute
+The Vault bundle imports provider code from this repository. Distribute
 that combined bundle and the complete owner application, including the
 browser SDK, under GPL-3.0-only. The independent MCP server does not
 import those components. Keep the applicable terms for each artifact

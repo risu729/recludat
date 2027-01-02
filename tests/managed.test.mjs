@@ -17,8 +17,6 @@ for (const name of cases) {
   test(`Real managed Pateat and both WASM clients: ${name}`, () =>
     compare(name, async ({ prepared, local, enrollment }) => {
       const mock = await setupSnapshot(prepared, enrollment);
-      await assert.rejects(mock.client.catalog());
-      assert.equal(await mock.stage(), true);
       const catalog = await mock.client.catalog();
       assert.deepEqual(
         catalog.items.map((item) => item.id),
@@ -117,16 +115,9 @@ for (const name of cases) {
     }));
 }
 
-test("Only an authorized ciphertext can become current; aborts, changes and revocations stop release", () =>
+test("A new page, a restart, a revocation and a newer state each stop a release", () =>
   compare("uri-totp", async ({ prepared, enrollment }) => {
-    const { stage, client, control, record, account, ciphertext } = await setupSnapshot(
-      prepared,
-      enrollment,
-    );
-    await assert.rejects(stage(ciphertext + " "));
-    await assert.rejects(client.catalog());
-    assert.equal(await stage(), true);
-    await assert.rejects(stage());
+    const { client, state, revoke, account } = await setupSnapshot(prepared, enrollment);
     const { backend, context } = makeBackend(client, account);
     const get = async () => (await backend.candidates(password)).preferred;
     const first = await get();
@@ -137,16 +128,15 @@ test("Only an authorized ciphertext can become current; aborts, changes and revo
     assert.deepEqual(await restarted.use(second), unavailable);
     const { preferred } = await restarted.candidates(password);
     assert.ok(preferred);
-    record.active = false;
-    assert.deepEqual(await restarted.use(preferred), unavailable);
-    await assert.rejects(client.catalog());
-    record.active = true;
     const catalog = await client.catalog();
-    const before = control.confirm;
-    control.confirm = async () => false;
-    await assert.rejects(client.field(catalog, first.id, password.slot, false));
-    control.confirm = before;
-    record.keyGeneration = crypto.randomUUID();
-    await assert.rejects(client.field(catalog, first.id, password.slot, false));
+    const field = () => client.field(catalog, first.id, password.slot, false);
+    assert.equal((await field()).kind, "text");
+    const { snapshotId } = state;
+    state.snapshotId = crypto.randomUUID();
+    await assert.rejects(field());
+    state.snapshotId = snapshotId;
+    revoke();
+    assert.deepEqual(await restarted.use(preferred), unavailable);
+    await assert.rejects(field());
     await assert.rejects(client.catalog());
   }));

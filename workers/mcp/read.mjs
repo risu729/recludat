@@ -450,12 +450,13 @@ async function searchItems({ offset = 0, snapshot: expected = null, ...filter },
   };
 }
 
-export async function readTool(name, args, account, now = Date.now) {
+/** `send` passes a typed read on and gives its answer. */
+export async function readTool(name, args, send, now = Date.now) {
   check(Object.hasOwn(inputs, name));
   // Null says only that Vault has no answer. Its own log has the reason.
   const source = {
     async read(request) {
-      const answer = await account.read(request);
+      const answer = await send(request);
       check(answer !== null, "no answer from Vault");
       return answer;
     },

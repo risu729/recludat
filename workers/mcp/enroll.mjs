@@ -1,7 +1,6 @@
 import { authorize } from "./access.mjs";
 import { known, log, timed } from "../log.mjs";
-import { accountLabel, check, concealed, exact, fingerprint } from "../wire.mjs";
-import { opened } from "../open.mjs";
+import { accountLabel, check, exact, fingerprint } from "../wire.mjs";
 import { generation, newTicket } from "../ticket.mjs";
 
 const base = "/enroll";
@@ -67,31 +66,24 @@ function sealed(payload) {
       /^[a-zA-Z0-9_-]+\.\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$/u.test(payload),
   );
 }
-function verifyStatus(status) {
+// The page needs one name for everything that only a revocation can clear.
+const states = { empty: "empty", active: "active", pending: "incomplete", unusable: "incomplete" };
+async function inspect(call) {
+  const status = await call("status");
   exact(status, ["phase", "id"]);
-  generation(status.id);
-  check(["active", "pending", "empty", "incomplete"].includes(status.phase));
+  const { phase, id } = status;
+  generation(id);
+  check(Object.hasOwn(states, phase));
+  return { id, state: states[phase], revision: await revisionOf(id) };
 }
-function revisionOf(syncId, vaultId) {
-  return fingerprint(JSON.stringify([syncId, vaultId]));
-}
-async function inspect(sync, vault) {
-  const [s, v] = await Promise.all([sync.status(), vault.status()]);
-  verifyStatus(s);
-  verifyStatus(v);
-  const state =
-    s.phase === "empty" && v.phase === "empty"
-      ? "empty"
-      : s.phase === "active" && v.phase === "active" && v.id === s.id
-        ? "active"
-        : "incomplete";
-  const revision = await revisionOf(s.id, v.id);
-  return { syncId: s.id, vaultId: v.id, visible: { state, revision } };
+// Names one connection or attempt without giving its ID.
+function revisionOf(id) {
+  return fingerprint(JSON.stringify(["connection-v1", id]));
 }
 // Without this answer the owner can still see and revoke the connection.
-async function connectedAccount(sync) {
+async function connectedAccount(call) {
   try {
-    const account = await sync.account();
+    const account = await call("account");
     accountLabel(account);
     return account;
   } catch (error) {
@@ -102,99 +94,60 @@ async function connectedAccount(sync) {
 const operations = ["state", "saved", "clear-saved", "start", "revoke", "relay", "finish"];
 async function operation(request, env) {
   const input = await json(request);
-  const run = () =>
-    opened(env.OWNER_SYNC, env.ENROLL_SYNC_TOKEN, (sync) =>
-      opened(env.OWNER_VAULT, env.ENROLL_VAULT_TOKEN, async (vault) => {
-        // Change neither store unless both answer.
-        await Promise.all([sync, vault]);
-        return await perform(input, sync, vault);
-      }),
-    );
-  return await timed("owner request", { operation: known(input?.op, operations) }, run);
+  return await timed("owner request", { operation: known(input?.op, operations) }, async () => {
+    const token = await env.ENROLL_TOKEN.getToken();
+    return await perform(input, (name, ...args) => env.OWNER.owner(token, name, ...args));
+  });
 }
-async function perform(input, sync, vault) {
+async function perform(input, call) {
   const { op, id } = input;
   if (op === "state") {
     exact(input, ["op"]);
-    const { visible } = await inspect(sync, vault);
-    return {
-      ...visible,
-      account: visible.state === "active" ? await connectedAccount(sync) : null,
-    };
+    const { state, revision } = await inspect(call);
+    return { state, revision, account: state === "active" ? await connectedAccount(call) : null };
   }
   if (op === "saved") {
     exact(input, ["op"]);
-    const [versions, changes] = await Promise.all([sync.versionCount(), vault.receiptCount()]);
-    for (const count of [versions, changes]) check(Number.isSafeInteger(count) && count >= 0);
-    return { versions, changes };
+    const saved = await call("saved");
+    exact(saved, ["versions", "changes"]);
+    for (const count of Object.values(saved)) check(Number.isSafeInteger(count) && count >= 0);
+    return saved;
   }
   if (op === "clear-saved") {
     exact(input, ["op"]);
-    // Each store reports its own failure. The page then counts what is left.
-    const cleared = await Promise.allSettled([sync.clearVersions(), vault.clearReceipts()]);
-    check(cleared.every(({ value }) => value === true));
+    check((await call("clearSaved")) === true);
     return { ok: true };
   }
   if (op === "start" || op === "revoke") {
     exact(input, op === "start" ? ["op", "revision", "server"] : ["op", "revision"]);
-    const { syncId, vaultId, visible } = await inspect(sync, vault);
-    check(visible.revision === input.revision, "connection changed");
+    const current = await inspect(call);
+    check(current.revision === input.revision, "connection changed");
     if (op === "revoke") {
-      const result = await Promise.allSettled([vault.revoke(vaultId), sync.revoke(syncId)]);
-      check(result.every((item) => item.status === "fulfilled" && item.value === true));
-      check((await inspect(sync, vault)).visible.state === "empty");
+      check((await call("revoke", current.id)) === true);
       return { ok: true };
     }
-    check(visible.state === "empty");
+    check(current.state === "empty");
     const ticket = newTicket(input.server);
-    // Wait for both, so that nothing can begin after the cleanup below.
-    const begun = await Promise.allSettled([
-      sync.begin(syncId, ticket),
-      vault.begin(vaultId, ticket),
-    ]);
-    const [syncKey, vaultKey] = begun.map(({ value }) => value);
-    try {
-      for (const key of [syncKey, vaultKey]) {
-        exact(key, ["kty", "crv", "x", "y"]);
-        check(key.kty === "EC" && key.crv === "P-256");
-      }
-      check(syncKey.x !== vaultKey.x);
-    } catch (error) {
-      // One half alone is of no use. Do not leave it pending.
-      await Promise.allSettled([sync.revoke(ticket.id), vault.revoke(ticket.id)]);
-      throw concealed(error);
-    }
+    const key = await call("begin", current.id, ticket);
+    exact(key, ["kty", "crv", "x", "y"]);
+    check(key.kty === "EC" && key.crv === "P-256");
     // Lets the page clear this attempt, and no other one, if it fails.
-    const pending = await revisionOf(ticket.id, ticket.id);
-    return { ticket, syncKey, vaultKey, pending };
+    return { ticket, key, pending: await revisionOf(ticket.id) };
   }
   generation(id);
   if (op === "relay") {
     exact(input, ["op", "id", "index", "payload"]);
     check(Number.isInteger(input.index) && input.index >= 0 && input.index < 7);
     sealed(input.payload);
-    const packet = await sync.relay(id, input.index, input.payload);
+    const packet = await call("relay", id, input.index, input.payload);
     check(typeof packet === "string" && packet.length <= 22 * 1024 * 1024);
     return { packet };
   }
-  exact(input, ["op", "id", "sync", "vault"]);
+  exact(input, ["op", "id", "payload"]);
   check(op === "finish");
-  sealed(input.sync);
-  sealed(input.vault);
-  // Neither half is usable on its own. Vault activates only after reading
-  // fresh ciphertext from Sync and verifying the owner's sealed digest.
-  check((await sync.stage(id, input.sync)) === true);
-  try {
-    check((await vault.stage(id, input.vault)) === true, "connection not activated");
-  } catch (error) {
-    // Only the invocation that consumed this exact Sync grant can clean
-    // up a partial activation. A replay cannot revoke a successful one.
-    await Promise.allSettled([sync.revoke(id), vault.revoke(id)]);
-    throw concealed(error);
-  }
-  const current = await inspect(sync, vault);
-  check(current.visible.state === "active" && current.vaultId === id);
-  return { ok: true, revision: current.visible.revision };
+  sealed(input.payload);
+  check((await call("finish", id, input.payload)) === true);
+  return { ok: true, revision: await revisionOf(id) };
 }
 
 export async function owner(request, env, resolveKeys) {

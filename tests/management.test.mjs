@@ -9,7 +9,7 @@ import { openProvider } from "../workers/provider.mjs";
 import { manage } from "../workers/vault/management.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { now, page, prepare, rawFixture, repeatCipher, rp } from "./fixtures.mjs";
-import { catalogInput, openVerified } from "../workers/vault/operations.mjs";
+import { catalogInput } from "../workers/vault/operations.mjs";
 import { localValue } from "./local.mjs";
 import { setupSnapshot } from "./managed.mjs";
 import { compare } from "./setup.mjs";
@@ -21,16 +21,18 @@ const unavailable = /^Error: unavailable$/u;
 const clock = () => now;
 
 // The versions of an item have their own tests with the overwrites.
-function reader({ control, account }) {
+function reader({ access }) {
   return async (request) => {
-    const reply = await manage(control, openSnapshot, account.connectionId, request, clock);
+    const reply = await manage(access, request, clock);
     return request.op === "item" ? { ...reply, history: { versions: [], more: false } } : reply;
   };
 }
 
+// Opens every item first, as the first read of an enrollment does.
 async function service(data, enrollment, snapshotId) {
   const fixture = await setupSnapshot(data, enrollment, snapshotId);
-  assert.equal(await fixture.stage(), true);
+  const provider = await openProvider(openSnapshot, fixture.state.data, enrollment);
+  provider.close();
   return { ...fixture, read: reader(fixture) };
 }
 
@@ -87,7 +89,7 @@ test("Management and the MCP reader agree on visible login data and opt-in codes
       { name: null, type: 0, linkedId: 101, value: cipher.login.password },
     );
     const api = await service(prepared, enrollment);
-    const result = await readTool("search_items", { query: rp }, api, clock);
+    const result = await readTool("search_items", { query: rp }, api.read, clock);
     assert.equal(result.items.length, 1);
     assert.equal(result.unsupportedCount, 0);
     assert.equal(result.complete, true);
@@ -99,7 +101,7 @@ test("Management and the MCP reader agree on visible login data and opt-in codes
     exclude(result, ["client=sample", "Visible note"]);
     const { snapshot } = result;
     assert.match(snapshot, /^[a-f0-9]{64}$/u);
-    const { item } = await readTool("get_item", { id, snapshot }, api, clock);
+    const { item } = await readTool("get_item", { id, snapshot }, api.read, clock);
     assert.equal(item.notes, "Visible note");
     assert.equal(item.totp, null);
     assert.deepEqual(item.uris.slice(1), [
@@ -144,7 +146,7 @@ test("Management and the MCP reader agree on visible login data and opt-in codes
       linkedId: 100,
       value: source.login.username,
     });
-    const withCode = await readTool("get_item", { id, totp: true }, api, clock);
+    const withCode = await readTool("get_item", { id, totp: true }, api.read, clock);
     const expected = localValue(source, prepared, "login.totp-code", true);
     assert.equal(withCode.item.totp.period, expected.period);
     assert.equal(withCode.item.totp.validUntilMs, expected.validUntilMs);
@@ -237,7 +239,7 @@ test("Only safe links, public card details, identity numbers and secure notes ar
     const api = await service(data, enrollment);
     const details = [];
     for (const row of data.ciphers) {
-      const { item } = await readTool("get_item", { id: row.id, totp: true }, api, clock);
+      const { item } = await readTool("get_item", { id: row.id, totp: true }, api.read, clock);
       assert.equal(item.totp, null);
       assert.equal(item.hasTotp, false);
       details.push(item);
@@ -327,11 +329,11 @@ test("Vault releases at most six leading and four trailing digits of a whole car
       });
     }
     const api = await service(data, enrollment);
-    const { items } = await readTool("search_items", { kind: "card" }, api, clock);
+    const { items } = await readTool("search_items", { kind: "card" }, api.read, clock);
     assert.equal(items.length, cases.length);
     for (const row of items) assert.deepEqual(row.cardNumber, expected.get(row.id));
     for (const { id } of [data.ciphers[1], data.ciphers[5], data.ciphers[7]]) {
-      const { item } = await readTool("get_item", { id }, api, clock);
+      const { item } = await readTool("get_item", { id }, api.read, clock);
       assert.deepEqual(item.cardNumber, expected.get(id));
       exclude(item, ["456789", "4567890"]);
     }
@@ -340,7 +342,7 @@ test("Vault releases at most six leading and four trailing digits of a whole car
 test("Only public passkey labels reach management", () =>
   compare("uri-passkey", async ({ prepared, enrollment, remote }) => {
     const api = await service(prepared, enrollment);
-    const { item } = await readTool("get_item", { id: prepared.ciphers[0].id }, api, clock);
+    const { item } = await readTool("get_item", { id: prepared.ciphers[0].id }, api.read, clock);
     assert.equal(item.passkeys.length, 1);
     const [entry] = item.passkeys;
     assert.equal(entry.rpId, rp);
@@ -385,7 +387,7 @@ test("A hidden value shows its length and kinds of characters and nothing else",
     const unreadable = nodeSdk.PureCrypto.symmetric_encrypt_string("x", other);
     cipher.passwordHistory.push({ ...old("x"), password: unreadable });
     const api = await service(prepared, enrollment);
-    const { item } = await readTool("get_item", { id: cipher.id }, api, clock);
+    const { item } = await readTool("get_item", { id: cipher.id }, api.read, clock);
     const expected = cases.map(([, length, characters]) =>
       length === null ? null : { length, characters },
     );
@@ -481,7 +483,8 @@ test("Search reads what get_item shows and ignores every hidden or secret value"
       const data = structuredClone(prepared);
       update(data.ciphers[0]);
       const api = await service(data, enrollment);
-      const search = async (input) => (await readTool("search_items", input, api, clock)).items;
+      const search = async (input) =>
+        (await readTool("search_items", input, api.read, clock)).items;
       assert.equal((await search({ query: rp })).length, 1);
       for (const input of [
         { query: marker },
@@ -518,13 +521,13 @@ test("One unusual item does not stop a search of the others", () =>
     plain.fields = [field(0, encode("Kyoto"))];
     const api = await service(data, enrollment);
     const fields = [{ name: "Place" }];
-    const { items } = await readTool("search_items", { fields }, api, clock);
+    const { items } = await readTool("search_items", { fields }, api.read, clock);
     assert.deepEqual(
       items.map((row) => row.fields.map(({ value }) => value?.length ?? value)),
       [[null, true], [300, null], [5]],
     );
     // Neither does it stop the read of the item itself.
-    const { item } = await readTool("get_item", { id: odd.id }, api, clock);
+    const { item } = await readTool("get_item", { id: odd.id }, api.read, clock);
     assert.deepEqual(
       item.fields.map(({ type, value }) => [type, value]),
       [
@@ -543,22 +546,22 @@ test("One call searches the whole vault, and a continuation needs the same snaps
     last.name = seal(enrollment, "Travel");
     const api = await service(data, enrollment);
     const filters = { queryMode: "allTerms", query: "travel " + rp, favorite: true };
-    const result = await readTool("search_items", filters, api, clock);
+    const result = await readTool("search_items", filters, api.read, clock);
     assert.equal(result.nextOffset, null);
     assert.equal(result.complete, true);
     assert.deepEqual(
       result.items.map((row) => row.id),
       [last.id],
     );
-    const first = await readTool("search_items", { query: rp }, api, clock);
+    const first = await readTool("search_items", { query: rp }, api.read, clock);
     assert.deepEqual([first.items.length, first.nextOffset, first.complete], [100, 100, false]);
     const { snapshot } = first;
     const rest = { query: rp, offset: 100, snapshot };
-    const second = await readTool("search_items", rest, api, clock);
+    const second = await readTool("search_items", rest, api.read, clock);
     assert.deepEqual([second.items.length, second.nextOffset, second.complete], [29, null, true]);
     assert.equal(new Set([...first.items, ...second.items].map((row) => row.id)).size, 129);
     const refreshed = await service(data, enrollment, "50000000-0000-4000-8000-000000000002");
-    await assert.rejects(readTool("search_items", rest, refreshed, clock), unavailable);
+    await assert.rejects(readTool("search_items", rest, refreshed.read, clock), unavailable);
   }));
 
 test("Browse whole snapshots and personal folders with a pinned continuation", () =>
@@ -592,18 +595,18 @@ test("Browse whole snapshots and personal folders with a pinned continuation", (
     const match = await readTool(
       "search_items",
       { state: "trash", folderId: first.folderId },
-      api,
+      api.read,
       clock,
     );
     assert.equal(match.items.length, 1);
     assert.equal(match.nextOffset, null);
     assert.equal(match.complete, true);
-    const page1 = await readTool("list_folders", {}, api, clock);
+    const page1 = await readTool("list_folders", {}, api.read, clock);
     assert.equal(page1.snapshot, snapshot);
     assert.equal(page1.folders.length, 64);
     assert.equal(page1.folders[0].name, local.items[0].name);
     assert.equal(page1.nextOffset, 64);
-    const page2 = await readTool("list_folders", { offset: 64, snapshot }, api, clock);
+    const page2 = await readTool("list_folders", { offset: 64, snapshot }, api.read, clock);
     assert.equal(page2.nextOffset, null);
     assert.equal(page2.complete, true);
     assert.deepEqual(
@@ -710,20 +713,24 @@ test("Inactive and protected logins withhold codes; a code cannot outlive final 
       assert.equal(item.hasTotp, false);
     }
     // An organization can hide the values from this user as well.
-    const { item: protectedItem } = await readTool("get_item", { id: restricted.id }, api, clock);
+    const { item: protectedItem } = await readTool(
+      "get_item",
+      { id: restricted.id },
+      api.read,
+      clock,
+    );
     const unknown = { length: null, characters: null };
     assert.deepEqual(protectedItem.hidden, { password: unknown, totp: unknown });
     assert.deepEqual(protectedItem.fields.find(({ type }) => type === "hidden").hidden, unknown);
     const request = detail(active.id, null, true);
     const valid = await api.read(request);
     let instant = now;
-    const confirm = api.control.confirm;
-    api.control.confirm = async (...args) => {
+    const confirm = () => {
       instant = valid.item.totp.validUntilMs;
-      return confirm(...args);
     };
+    const access = { ...api.access, confirm };
     await assert.rejects(
-      manage(api.control, openSnapshot, api.account.connectionId, request, () => instant),
+      manage(access, request, () => instant),
       unavailable,
     );
   }));
@@ -758,62 +765,31 @@ test("Only the fixed read vocabulary is accepted, with no caller-selected accoun
       detail(id, api.stamp.snapshotId),
     ])
       await assert.rejects(api.read(bad), unavailable);
-    await assert.rejects(manage(api.control, openSnapshot, "other", firstPage), unavailable);
-    await assert.rejects(
-      manage(undefined, openSnapshot, api.account.connectionId, firstPage),
-      unavailable,
-    );
   }));
 
-test("Management denies uncommitted, mismatched, revoked or unconfirmed data", () =>
+test("An answer from a state that no longer holds is withheld", () =>
   compare("uri-totp", async ({ prepared, enrollment }) => {
-    const { control, account, stage, record } = await setupSnapshot(prepared, enrollment);
-    const read = (request) => manage(control, openSnapshot, account.connectionId, request, clock);
-    await assert.rejects(read(firstPage), unavailable);
-    assert.equal(await stage(), true);
+    const { access, revoke } = await setupSnapshot(prepared, enrollment);
+    const read = (request, confirm = access.confirm) =>
+      manage({ ...access, confirm }, request, clock);
     const { snapshot } = await read(firstPage);
-    const { id } = prepared.ciphers[0];
-    const query = detail(id, snapshot, true);
-    const original = control.current;
-    const confirm = control.confirm;
-    // An otherwise affirmative final check cannot repair an inconsistent
-    // record or move a pinned read to the following generation.
-    control.confirm = async () => true;
-    for (const patch of [
-      { active: false },
-      { userId: crypto.randomUUID() },
-      { connectionId: "other" },
-      { snapshotId: crypto.randomUUID() },
-      { keyGeneration: crypto.randomUUID() },
-      { digest: "0".repeat(64) },
-      { ciphertext: JSON.stringify(prepared) + " " },
-    ]) {
-      control.current = async (...args) => ({ ...(await original(...args)), ...patch });
-      await assert.rejects(read(query), unavailable);
-    }
-    control.current = original;
-    for (const value of [false, null, 1, "true"]) {
-      control.confirm = async () => value;
-      for (const request of [firstPage, folders, query])
-        await assert.rejects(read(request), unavailable);
-    }
-    control.confirm = async () => {
-      throw new Error("private diagnostic");
-    };
-    await assert.rejects(read(query), unavailable);
-    control.confirm = confirm;
+    const query = detail(prepared.ciphers[0].id, snapshot, true);
+    await assert.rejects(
+      read(query, () => {
+        throw new Error("private diagnostic");
+      }),
+      unavailable,
+    );
     assert.equal((await read(query)).snapshot, snapshot);
-    record.active = false;
+    revoke();
     for (const request of [firstPage, folders, query])
       await assert.rejects(read(request), unavailable);
   }));
 
-// Exercise the owner-only activation route, including the full SDK opening.
-// The synthetic authority is committed only after that verification.
+// An account with items of an unknown type, which only the tools can read.
 async function managementOnly(prepared, enrollment) {
   const fixture = await setupSnapshot(prepared, enrollment);
-  const { control, account, stamp, record, ciphertext } = fixture;
-  const { provider } = await openVerified(openSnapshot, record, ciphertext, {
+  const provider = await openProvider(openSnapshot, prepared, enrollment, {
     op: "verify-management",
   });
   try {
@@ -823,7 +799,6 @@ async function managementOnly(prepared, enrollment) {
   } finally {
     provider.close();
   }
-  assert.equal(await control.commit(account.connectionId, stamp, record.digest, ciphertext), true);
   return { ...fixture, read: reader(fixture) };
 }
 
@@ -861,13 +836,15 @@ test("Mixed and unsupported-only envelopes visibly report every omitted type, in
     );
     exclude(prepared, [opaque, "Unsupported example"]);
     const unaffected = await managementOnly(upstream, enrollment);
-    const before = await readTool("search_items", {}, unaffected);
+    const before = await readTool("search_items", {}, unaffected.read);
     assert.equal(before.coverage, "received-envelope");
     assert.equal(before.unsupportedCount, 0);
 
-    // Neither normal publication nor Pateat can treat a partial account as
-    // the complete set of available sign-in choices.
-    await assert.rejects((await setupSnapshot(prepared, enrollment)).stage(), unavailable);
+    // Pateat cannot treat a partial account as the complete set of available
+    // sign-in choices.
+    const { client } = await setupSnapshot(prepared, enrollment);
+    await assert.rejects(client.catalog(), unavailable);
+    await assert.rejects(openProvider(openSnapshot, prepared, enrollment), unavailable);
     for (const op of ["catalog", "field", "assertion"]) {
       await assert.rejects(
         openProvider(openSnapshot, prepared, enrollment, {
@@ -879,21 +856,21 @@ test("Mixed and unsupported-only envelopes visibly report every omitted type, in
       );
     }
     const api = await managementOnly(prepared, enrollment);
-    const first = await readTool("search_items", { limit: 64 }, api);
+    const first = await readTool("search_items", { limit: 64 }, api.read);
     const { snapshot } = first;
     assert.equal(first.nextOffset, 64);
     assert.equal(first.items.length, 64);
-    const last = await readTool("search_items", { offset: 64, snapshot }, api);
+    const last = await readTool("search_items", { offset: 64, snapshot }, api.read);
     assert.equal(last.items.length, 1);
     assert.equal(last.nextOffset, null);
     const noMatch = await readTool(
       "search_items",
       { query: "not present", offset: 64, snapshot },
-      api,
+      api.read,
     );
     assert.deepEqual(noMatch.items, []);
-    const item = await readTool("get_item", { id: last.items[0].id, snapshot }, api);
-    const list = await readTool("list_folders", { snapshot }, api);
+    const item = await readTool("get_item", { id: last.items[0].id, snapshot }, api.read);
+    const list = await readTool("list_folders", { snapshot }, api.read);
     for (const result of [first, last, noMatch, item, list]) {
       assert.equal(result.coverage, "received-envelope");
       assert.equal(result.unsupportedCount, types.length);
@@ -901,12 +878,12 @@ test("Mixed and unsupported-only envelopes visibly report every omitted type, in
       exclude(result, [opaque, "Unsupported example", ...unknown.map(({ id }) => id)]);
     }
     for (const { id } of unknown) {
-      await assert.rejects(readTool("get_item", { id, snapshot }, api), unavailable);
+      await assert.rejects(readTool("get_item", { id, snapshot }, api.read), unavailable);
     }
 
     raw.sync.ciphers = unknown;
     const none = await managementOnly(prepare(raw), enrollment);
-    const empty = await readTool("search_items", {}, none);
+    const empty = await readTool("search_items", {}, none.read);
     assert.equal(empty.unsupportedCount, types.length);
     assert.deepEqual(empty.items, []);
     assert.equal(empty.nextOffset, null);
@@ -946,14 +923,14 @@ test("SSH keys, bank accounts, licenses and passports are read like the other ty
     const prepared = newerTypes(raw);
     assert.deepEqual(prepared.unavailableItems, []);
     const api = await managementOnly(prepared, enrollment);
-    const all = await readTool("search_items", {}, api);
+    const all = await readTool("search_items", {}, api.read);
     assert.equal(all.complete, true);
     assert.deepEqual(
       all.items.slice(1).map(({ kind }) => kind),
       ["sshKey", "bankAccount", "driversLicense", "passport"],
     );
     const get = async (index) =>
-      (await readTool("get_item", { id: items[index].id }, api, clock)).item;
+      (await readTool("get_item", { id: items[index].id }, api.read, clock)).item;
     const [ssh, bank, license, passport] = [await get(0), await get(1), await get(2), await get(3)];
     assert.deepEqual(ssh.sshKey, { publicKey: "ssh-rsa A", fingerprint: "SHA256:B" });
     assert.deepEqual(ssh.hidden, {
@@ -974,11 +951,11 @@ test("SSH keys, bank accounts, licenses and passports are read like the other ty
         [item.kind],
       );
     }
-    const search = async (query) => (await readTool("search_items", { query }, api)).items;
+    const search = async (query) => (await readTool("search_items", { query }, api.read)).items;
     const [hit] = await search("kyoto");
     assert.equal(hit.id, items[1].id);
     assert.deepEqual(hit.matches, [{ in: "bankAccount", name: "bankName", value: "Kyoto Bank" }]);
-    assert.equal((await readTool("search_items", { kind: "passport" }, api)).items.length, 1);
+    assert.equal((await readTool("search_items", { kind: "passport" }, api.read)).items.length, 1);
     // A secret takes no part in a search.
     for (const secret of ["9753", "Sentinel-1"]) assert.deepEqual(await search(secret), []);
     exclude([all, ssh, bank], ["9753", "Sentinel-1"]);
@@ -1012,20 +989,20 @@ test("A value of a newer type that cannot be opened is reported, and Pateat neve
       { itemId: passport.id, reason: "unsupported-cipher-type" },
     ]);
     const api = await managementOnly(prepared, enrollment);
-    const get = async ({ id }) => (await readTool("get_item", { id }, api, clock)).item;
+    const get = async ({ id }) => (await readTool("get_item", { id }, api.read, clock)).item;
     const account = await get(bank);
     assert.deepEqual(account.unreadable, ["bankName"]);
     assert.equal(account.bankAccount.bankName, null);
     assert.equal(account.bankAccount.accountNumber, "1234567");
     assert.deepEqual(account.hidden.pin, { length: null, characters: null });
     assert.deepEqual((await get(license)).unreadable, ["issueDate"]);
-    const listed = await readTool("search_items", {}, api);
+    const listed = await readTool("search_items", {}, api.read);
     assert.equal(listed.unsupportedCount, 2);
     assert.deepEqual(
       listed.items.map(({ kind }) => kind),
       ["login", "bankAccount", "driversLicense"],
     );
-    await assert.rejects(readTool("get_item", { id: ssh.id }, api), unavailable);
+    await assert.rejects(readTool("get_item", { id: ssh.id }, api.read), unavailable);
 
     raw.sync.ciphers.pop();
     const whole = newerTypes(raw);

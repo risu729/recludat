@@ -1,4 +1,4 @@
-// Sync keeps earlier item versions and Vault keeps change records for one year.
+// Earlier item versions and change records stay for one year.
 export const retention = 365 * 24 * 60 * 60 * 1000;
 
 // An object has one alarm, for both a pending enrollment and the oldest kept

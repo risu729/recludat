@@ -33,7 +33,6 @@ if (
     (path) =>
       path.includes("sdk-internal") ||
       path.includes(".reference/") ||
-      path.startsWith("workers/sync/") ||
       path.startsWith("workers/vault/") ||
       path.includes("__fixtures__"),
   )
@@ -84,10 +83,10 @@ if (
   ) ||
   /WebAssembly|masterPasswordHash/u.test(readFileSync(".build/provider-sync.mjs", "utf8"))
 ) {
-  throw new Error("Sync cannot acquire any unlock or password-grant code");
+  throw new Error("The provider session cannot acquire any unlock or password-grant code");
 }
 
-for (const name of ["vault", "sync", "mcp"]) {
+for (const name of ["vault", "mcp"]) {
   const inputs = await bundle(`workers/${name}/index.mjs`, name);
   const file = `.build/${name}.mjs`;
   const source = readFileSync(file, "utf8");
@@ -97,35 +96,21 @@ for (const name of ["vault", "sync", "mcp"]) {
         path.includes("__fixtures__") ||
         path.includes("/tests/") ||
         (path.startsWith("enrollment/") &&
-          (name !== "sync" ||
+          (name !== "vault" ||
             !/^enrollment\/provider-(?:sync|session|protocol|relay|order)\.mjs$/u.test(path))) ||
         path.includes("sdk-internal") ||
         path.includes("local-crypto.ts") ||
         path.includes("/auth-crypto.ts") ||
-        (name !== "sync" && path.includes("/transport.ts")),
+        (name !== "vault" && path.includes("/transport.ts")),
     )
   )
     throw new Error("Disallowed provider or fixture import");
-  if (
-    name === "sync" &&
-    (inputs.some(
-      (path) =>
-        path === "workers/provider.mjs" ||
-        path.includes("/vault/") ||
-        path.startsWith("workers/mcp/") ||
-        path.includes("bw_client"),
-    ) ||
-      source.includes("WebAssembly"))
-  ) {
-    throw new Error("Sync must stay independent of Vault");
-  }
   if (
     name === "mcp" &&
     (inputs.some(
       (path) =>
         path.startsWith(".reference/") ||
         path.startsWith("workers/vault/") ||
-        path.startsWith("workers/sync/") ||
         path.includes("bw_client") ||
         path.includes("provider.mjs"),
     ) ||

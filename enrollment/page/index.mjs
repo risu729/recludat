@@ -352,7 +352,7 @@ byId("revoke").onclick = () => {
   if (!trusted()) return lock();
   show(
     "Revoke connection?",
-    "This removes the stored session from Sync and the protected key from Vault. End the session on your Bitwarden or Vaultwarden server separately.",
+    "This removes the stored session and the protected key from Recludat. End the session on your Bitwarden or Vaultwarden server separately.",
     "confirmation",
   );
   byId("keep").focus();
@@ -366,7 +366,7 @@ byId("confirm").onclick = async () => {
   try {
     removed = (await revoke()) === true;
   } catch {
-    // Reread both halves before offering a new enrollment.
+    // Read the state again before offering a new enrollment.
   }
   if (current === generation)
     await refresh(removed ? "" : "Revocation could not be confirmed.", removed);

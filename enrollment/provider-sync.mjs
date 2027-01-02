@@ -1,4 +1,4 @@
-// Sync has the access-token read, the refresh grant and the fixed changes at
+// The account of one session: the access-token read, the refresh grant and the fixed changes at
 // the end of this file. Its fetch runs in workerd, where redirect: "manual"
 // lets us reject every redirect before following it. Do not import the
 // extension's password transport here.
@@ -151,7 +151,7 @@ async function renew(session, identityUrl, transport) {
     transport,
     (response, url) => readJson(response, url, 256 * 1024),
   );
-  // Keep auth-models' password and challenge schemas out of Sync.
+  // Keep auth-models' password and challenge schemas out of this module.
   check(reply.error === undefined && reply.token_type.toLowerCase() === "bearer");
   check(reply.expires_in <= 2_147_483_647);
   const renewed = {
@@ -242,7 +242,7 @@ function route(change, userId) {
 
 // Look for the folder's items in the provider's complete answer, also for those
 // of an unsupported type or in the trash. Any other change of the folders can
-// be a new name below this one, which only Vault can read.
+// be a new name below this one, which only the WASM module can read.
 async function checkEmpty(raw, { id, base }) {
   const sync = record(raw);
   const folders = list(read(sync, "folders")).map((folder) => folderDto(record(folder)));

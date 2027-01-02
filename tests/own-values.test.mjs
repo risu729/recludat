@@ -82,7 +82,6 @@ async function account(name, { prepared, enrollment }, t, adjust = () => {}) {
   ciphers.push(...structuredClone(prepared.ciphers));
   adjust(ciphers);
   const mock = await setupSnapshot({ ...prepared, ciphers }, enrollment);
-  assert.equal(await mock.stage(), true);
   const catalog = await mock.client.catalog();
   const read = async (index, slot, code = false) =>
     mock.client.field(catalog, catalog.items.at(index).id, slot, code);

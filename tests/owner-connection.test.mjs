@@ -29,8 +29,6 @@ import {
   keysAddress,
   lustret,
   mcp as mcpWorker,
-  network,
-  recludat as recludatWorker,
   relay,
   signer,
   signingKeys,
@@ -73,30 +71,27 @@ const apiHeaders = {
   "cf-access-jwt-assertion": jwt,
 };
 const endpoint = origin + "/enroll/api";
-// A private entrypoint of the owner page. It counts what the page released.
-const released = [];
-const entrypoint = (operations, { refused = false } = {}) => ({
-  open(value) {
-    assert.equal(value, "synthetic");
-    // Like a pending remote call, it has the methods of its result.
-    const pending = refused ? Promise.reject(new Error("refused")) : Promise.resolve();
-    return Object.assign(pending, operations, {
-      [Symbol.dispose]: () => released.push(operations),
-    });
+// The private entrypoint of the owner page.
+const ownerBindings = (operations) => ({
+  ENROLL_TOKEN: { getToken: async () => "synthetic" },
+  OWNER: {
+    async owner(token, operation, ...args) {
+      assert.equal(token, "synthetic");
+      return await operations[operation](...args);
+    },
   },
 });
-const ownToken = { getToken: async () => "synthetic" };
-const ownerBindings = (sync, vault) => ({
-  OWNER_SYNC: entrypoint(sync),
-  OWNER_VAULT: entrypoint(vault),
-  ENROLL_SYNC_TOKEN: ownToken,
-  ENROLL_VAULT_TOKEN: ownToken,
-});
+const ask = (message, operations) =>
+  owner(
+    new Request(endpoint, { method: "POST", body: JSON.stringify(message), headers: apiHeaders }),
+    { ...conf, ...ownerBindings(operations) },
+    () => async () => publicKey,
+  );
+const connection = "90000000-0000-4000-8000-000000000001";
+const inPhase = (phase) => ({ status: async () => ({ phase, id: connection }) });
 test("The owner state names the connected account and survives an unreadable one", async () => {
-  const id = crypto.randomUUID();
-  const phase = (name) => ({ status: async () => ({ phase: name, id }) });
   const account = { email: v1Email, server: "cloud-us" };
-  for (const [name, answer, expected] of [
+  for (const [phase, answer, expected, state = phase] of [
     ["active", async () => account, account],
     ["active", async () => null, null],
     ["active", async () => ({ ...account, userId: accountUserId }), null],
@@ -104,74 +99,48 @@ test("The owner state names the connected account and survives an unreadable one
     ["active", async () => ({ ...account, server: "http://vault.example.test" }), null],
     ["active", undefined, null],
     ["empty", async () => account, null],
-    ["incomplete", async () => account, null],
+    ["pending", async () => account, null, "incomplete"],
+    ["unusable", async () => account, null, "incomplete"],
   ]) {
-    const request = new Request(endpoint, {
-      method: "POST",
-      body: '{"op":"state"}',
-      headers: apiHeaders,
-    });
-    const bindings = ownerBindings({ ...phase(name), account: answer }, phase(name));
-    released.length = 0;
-    const response = await owner(request, { ...conf, ...bindings }, () => async () => publicKey);
+    const response = await ask({ op: "state" }, { ...inPhase(phase), account: answer });
     assert.equal(response.status, 200);
     const { revision, ...shown } = await response.json();
     assert.match(revision, /^[0-9a-f]{64}$/u);
-    assert.deepEqual(shown, { state: name, account: expected });
-    assert.equal(released.length, 2);
+    assert.deepEqual(shown, { state, account: expected });
   }
+  const unknown = await ask({ op: "state" }, inPhase("other"));
+  assert.equal(unknown.status, 409);
 });
-test("An enrollment that starts in one store only is cleared in both", async () => {
-  const key = { kty: "EC", crv: "P-256", x: "a", y: "b" };
-  for (const broken of ["sync", "vault"]) {
-    const events = [];
-    const store = (name) => ({
-      status: async () => ({ phase: "empty", id: "90000000-0000-4000-8000-000000000001" }),
-      async begin() {
-        if (name === broken) throw new Error("unavailable");
-        // The other store fails first.
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        events.push("begin " + name);
-        return key;
-      },
-      async revoke() {
-        events.push("revoke " + name);
-        return true;
-      },
-    });
-    const bindings = ownerBindings(store("sync"), store("vault"));
-    const send = (message) =>
-      owner(
-        new Request(endpoint, {
-          method: "POST",
-          body: JSON.stringify(message),
-          headers: apiHeaders,
-        }),
-        { ...conf, ...bindings },
-        () => async () => publicKey,
-      );
-    const { revision } = await (await send({ op: "state" })).json();
-    const response = await send({ op: "start", revision, server: "cloud-eu" });
-    assert.equal(response.status, 409);
-    const other = broken === "sync" ? "vault" : "sync";
-    assert.deepEqual(events, ["begin " + other, "revoke sync", "revoke vault"]);
+test("A start or a revocation is only for the connection that the page showed", async () => {
+  const ran = [];
+  const operations = {
+    ...inPhase("empty"),
+    begin: async (id, { server }) => {
+      ran.push(["begin", id, server]);
+      return { kty: "EC", crv: "P-256", x: "a", y: "b" };
+    },
+    revoke: async (id) => {
+      ran.push(["revoke", id]);
+      return true;
+    },
+  };
+  const { revision } = await (await ask({ op: "state" }, operations)).json();
+  const start = { op: "start", revision, server: "cloud-eu" };
+  const other = "0".repeat(64);
+  for (const op of ["start", "revoke"]) {
+    const message = op === "start" ? { ...start, revision: other } : { op, revision: other };
+    assert.equal((await ask(message, operations)).status, 409);
   }
-});
-test("Neither store changes if one of them does not open", async () => {
-  for (const refused of ["OWNER_SYNC", "OWNER_VAULT"]) {
-    const ran = [];
-    const store = { clearVersions: () => ran.push("sync"), clearReceipts: () => ran.push("vault") };
-    const bindings = ownerBindings(store, store);
-    bindings[refused] = entrypoint(store, { refused: true });
-    const request = new Request(endpoint, {
-      method: "POST",
-      body: '{"op":"clear-saved"}',
-      headers: apiHeaders,
-    });
-    const response = await owner(request, { ...conf, ...bindings }, () => async () => publicKey);
-    assert.equal(response.status, 409);
-    assert.deepEqual(ran, []);
-  }
+  assert.equal((await ask(start, { ...operations, ...inPhase("active") })).status, 409);
+  assert.deepEqual(ran, []);
+  const started = await (await ask(start, operations)).json();
+  assert.deepEqual(Object.keys(started), ["ticket", "key", "pending"]);
+  assert.ok(started.pending !== revision && started.ticket.id !== connection);
+  assert.equal((await ask({ op: "revoke", revision }, operations)).status, 200);
+  assert.deepEqual(ran, [
+    ["begin", connection, "cloud-eu"],
+    ["revoke", connection],
+  ]);
 });
 test("Owner assets and state changes require a separate owner audience and same-origin requests", async () => {
   const request = (path, token = jwt, overrides = {}) =>
@@ -258,7 +227,7 @@ function protectedKey() {
 
 const identity = "https://identity.bitwarden.eu";
 const api = "https://api.bitwarden.eu";
-// Pass each request of Sync to the offline Vaultwarden container.
+// Pass each request of Vault to the offline Vaultwarden container.
 function forward(request, ops) {
   const known = [
     { op: "prelogin", target: "POST /identity/accounts/prelogin/password" },
@@ -288,7 +257,7 @@ function forward(request, ops) {
   };
 }
 
-function cloud(base, { records, forwarding, vaultwarden, claims }) {
+function cloud(base, { records, forwarding, vaultwarden }) {
   const ops = [];
   const events = [];
   // What the provider and the stores are given.
@@ -364,8 +333,8 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
     }
   };
   const runtime = (handler) => ({ outboundService: { type: "fetcher", handler } });
-  const keys = [protectedKey().value, protectedKey().value];
-  secrets.push(...keys, raw.token.refresh_token);
+  const key = protectedKey().value;
+  secrets.push(key, raw.token.refresh_token);
   const recludat = [
     output(
       "mcp",
@@ -386,14 +355,8 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
     ),
     output(
       "vault",
-      { PROTECTION_KEY: text(keys[0]), ...callers.vault },
+      { PROTECTION_KEY: text(key), ...callers.vault },
       "recludat-vault",
-      network(),
-    ),
-    output(
-      "sync",
-      { PROTECTION_KEY: text(keys[1]), ...callers.sync },
-      "recludat-sync",
       runtime(provider),
     ),
   ];
@@ -405,15 +368,13 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
     workers: [
       ...recludat,
       logs.worker,
-      signer(claims),
+      signer(),
       fixture("tester", relay, {
-        GUEST: service("recludat-sync", "Enrollment"),
+        GUEST: service("recludat-vault", "Enrollment"),
         OWNER: {
-          ...service("recludat-sync", "Enrollment"),
+          ...service("recludat-vault", "Enrollment"),
           props: { consumer: "recludat-owner", scope: "enroll-v1" },
         },
-        SNOOP: service("recludat-vault", "Enrollment"),
-        SOURCE: service("recludat-sync", "Refresh"),
         WRITER: {
           ...service("recludat-vault", "Changes"),
           props: { consumer: "recludat-mcp", scope: "write-v1" },
@@ -422,10 +383,6 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
         BROWSER: {
           ...service("recludat-vault", "Browser"),
           props: { consumer: "lustret-runtime", scope: "browser-v1" },
-        },
-        EXPORT: {
-          ...service("recludat-vault", "Export"),
-          props: { consumer: "recludat", scope: "export-v1" },
         },
         LOGIN: {
           ...service("recludat-vault", "KoganeLogin"),
@@ -578,14 +535,15 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
   try {
     const tester = await mf.getBindings("tester");
     const call = await testerOf(mf);
-    for (const target of ["GUEST", "SNOOP", "SOURCE", "OWNER"])
-      assert.deepEqual(await call({ target }), { refused: true });
-    // This one forwards the call, and the object refuses it.
-    const unsigned = { target: "WRITER", method: "change", args: [{}] };
-    assert.deepEqual(await call(unsigned), { failed: true });
-    const asOwner = async (method, ...args) => {
-      const token = await caller("recludat-sync/enroll-v1", mcpWorker);
-      return await call({ target: "OWNER", token, method, args });
+    const unsigned = [
+      { target: "GUEST", method: "owner", args: ["status"] },
+      { target: "OWNER", method: "owner", args: ["status"] },
+      { target: "WRITER", method: "change", args: [{}] },
+    ];
+    for (const message of unsigned) assert.deepEqual(await call(message), { failed: true });
+    const asOwner = async (...args) => {
+      const token = await caller("recludat-vault/enroll-v1", mcpWorker);
+      return await call({ target: "OWNER", token, method: "owner", args });
     };
     assert.equal((await mf.dispatchFetch(base + "/enroll/provider.wasm")).status, 401);
     assert.equal((await mf.dispatchFetch(base + "/enroll/index.html")).status, 404);
@@ -637,7 +595,7 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
       vaultwardenOrigin + "/path",
     ]) {
       assert.equal((await submit({ op: "start", revision: seen, server })).status, 409);
-      // Sync refuses it as well, without the check in MCP.
+      // Vault refuses it as well, without the check in MCP.
       const ticket = { id: crypto.randomUUID(), expiresAt: Date.now() + 60_000, server };
       assert.deepEqual(await asOwner("begin", unused, ticket), { failed: true });
     }
@@ -718,27 +676,22 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     const { state, account } = await ownerState();
     const server = vaultwarden ? vaultwardenOrigin : "cloud-eu";
     assert.deepEqual([state, account], ["active", { email, server }]);
-    // Read only structure/booleans from the synthetic SQLite rows. Evict
-    // both isolates so the next read must reopen independent protected state.
+    // Read only structure/booleans from the synthetic SQLite row. Evict the
+    // object so the next read must reopen its protected state.
     async function restart(empty = false) {
-      for (const [serviceName, objectName, name] of [
-        ["recludat-sync", "SyncState", "primary"],
-        ["recludat-vault", "VaultState", "apac-ne"],
-      ]) {
-        const account = { name };
-        const storage = await mf.unsafeGetDurableObjectStorage(serviceName, objectName, account);
-        const rows = await storage.exec(
-          "SELECT phase, length(protected) AS size, instr(protected, '{') AS plain FROM account",
-        );
-        assert.equal(rows.length, 1);
-        assert.ok(rows[0].plain === 0);
-        assert.ok(
-          empty
-            ? rows[0].phase === "empty" && rows[0].size === 0
-            : rows[0].phase === "active" && rows[0].size > 0,
-        );
-        await mf.unsafeEvictDurableObject(serviceName, objectName, account);
-      }
+      const object = ["recludat-vault", "VaultState", { name: "apac-ne" }];
+      const storage = await mf.unsafeGetDurableObjectStorage(...object);
+      const rows = await storage.exec(
+        "SELECT phase, length(protected) AS size, instr(protected, '{') AS plain FROM account",
+      );
+      assert.equal(rows.length, 1);
+      assert.ok(rows[0].plain === 0);
+      assert.ok(
+        empty
+          ? rows[0].phase === "empty" && rows[0].size === 0
+          : rows[0].phase === "active" && rows[0].size > 0,
+      );
+      await mf.unsafeEvictDurableObject(...object);
     }
     await restart();
     assert.deepEqual(ops, signIn);
@@ -755,22 +708,6 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     const kept = async (op) => await (await submit({ op })).json();
     const { versions, changes } = await kept("saved");
     assert.deepEqual([versions > 0, changes > 0], [changed, changed]);
-    // The Worker that replaces these gets all of it, also without a connection.
-    const taken = async (method, ...args) => {
-      const token = await caller("recludat-vault/export-v1", recludatWorker);
-      return (await call({ target: "EXPORT", token, method, args })).answer;
-    };
-    assert.deepEqual(await taken("counts"), { versions, changes });
-    const moved = {
-      versions: await taken("versions", null),
-      changes: await taken("changes", null),
-    };
-    assert.deepEqual([moved.versions.length, moved.changes.length], [versions, changes]);
-    for (const { itemId, savedAt, record, note } of moved.versions)
-      assert.ok(JSON.parse(record).id === itemId && savedAt > 0 && note.written.length > 0);
-    assert.ok(moved.changes.every(({ value }) => value.operation && value.status));
-    const last = moved.versions.at(-1)?.id ?? moved.changes.at(-1)?.id ?? crypto.randomUUID();
-    assert.deepEqual(await taken("versions", last), []);
     assert.deepEqual(await kept("clear-saved"), { ok: true });
     assert.deepEqual(await kept("saved"), { versions: 0, changes: 0 });
     assert.deepEqual(events, []);
@@ -796,7 +733,7 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
   }
 }
 
-test("The packaged web page connects both protected stores, reads a fresh synthetic account, and revokes", () =>
+test("The packaged web page connects the protected store, reads a fresh synthetic account, and revokes", () =>
   withOwner(async ({ client, search, change }) => {
     const result = await search();
     assert.ok(!result.isError);
@@ -853,10 +790,6 @@ test("The packaged web page connects both protected stores, reads a fresh synthe
   }));
 
 test("Only the binding with the write scope can change the vault", () => {
-  let unknown = false;
-  const claims = {
-    "recludat-sync/source-v1": () => (unknown ? { sub: "worker:" + "d".repeat(32) } : {}),
-  };
   const check = async ({ search, mf, ops }) => {
     const { items, snapshot } = JSON.parse((await search()).content[0].text);
     const request = { op: "archive", snapshot, args: { id: items[0].id } };
@@ -865,20 +798,14 @@ test("Only the binding with the write scope can change the vault", () => {
     const token = await caller("recludat-vault/write-v1", mcpWorker);
     const change = (target, message) => call({ target, token, method: "change", args: [message] });
     for (const name of ["WRITER_NO_PROPS", "WRITER_READ_ONLY"])
-      assert.deepEqual(await change(name, request), { refused: true });
-    // Without Sync nothing can be read or sent.
-    unknown = true;
-    const { answer: stopped } = await change("WRITER", request);
-    assert.deepEqual([stopped.status, stopped.reason], ["refused", "unavailable"]);
-    assert.equal((await search()).isError, true);
-    unknown = false;
+      assert.deepEqual(await change(name, request), { failed: true });
     assert.equal(ops.length, count);
     const missing = { ...request, args: { id: crypto.randomUUID() } };
     const { answer: reply } = await change("WRITER", missing);
     assert.deepEqual([reply.status, reply.reason], ["refused", "not-found"]);
     assert.deepEqual(ops.slice(count), ["sync"]);
   };
-  return withOwner(check, { claims });
+  return withOwner(check);
 });
 
 test("A listed Worker gets the login released to it through the packaged Workers", async () => {

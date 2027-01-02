@@ -105,11 +105,10 @@ async function start(t, name, fixture, type, content, adjust) {
     adjust?.(item, enrollment);
   });
   assert.equal(Boolean(account.raw.ciphers[0].data), name === "v2");
-  const { all, id, raw, snapshot, source, upstream } = account;
-  const target = { change: (request) => changeAccount(all, request) };
+  const { all, id, raw, snapshot, sync, upstream } = account;
+  const send = (request) => changeAccount(all, request);
   const item = () => raw.ciphers[0];
-  const history = async () =>
-    (await readTool("list_item_history", { id }, { read: account.read })).versions;
+  const history = async () => (await readTool("list_item_history", { id }, account.read)).versions;
   return {
     ...account,
     item,
@@ -119,12 +118,12 @@ async function start(t, name, fixture, type, content, adjust) {
       const { status, reason } = await changeTool(
         tool,
         { id, snapshot: await snapshot(), ...args },
-        target,
+        send,
       );
       return [status, reason];
     },
     versions: async () =>
-      (await source.versions(all.store.status().id, id, null)).versions.map((row) => row.id),
+      (await all.versions.list(sync.session.userId, id)).versions.map((row) => row.id),
     last: () => upstream.requests.at(-1).body,
   };
 }
@@ -256,11 +255,11 @@ for (const [name, format] of Object.entries(formats))
     compare(name, async ({ prepared, enrollment }) => {
       const sdk = await sdkOf(t, prepared, enrollment);
       const { all, raw, snapshot, upstream } = await open(t, name, enrollment);
-      const target = { change: (request) => changeAccount(all, request) };
+      const send = (request) => changeAccount(all, request);
       const create = async (content) => {
         const args = { name: "Document", ...content, folderId: folder };
         if (name === "v2") delete args.folderId;
-        return changeTool("create_item", { ...args, snapshot: await snapshot() }, target);
+        return changeTool("create_item", { ...args, snapshot: await snapshot() }, send);
       };
       const own = ed25519();
       for (const [type, given, expected] of [
@@ -325,7 +324,7 @@ for (const [name, format] of Object.entries(formats))
       const { id } = raw.ciphers.find(({ type }) => type === 6);
       const later = async (field, value) => {
         const args = { id, values: [{ field, value }], overwrite: true };
-        return changeTool("set_item_values", { ...args, snapshot: await snapshot() }, target);
+        return changeTool("set_item_values", { ...args, snapshot: await snapshot() }, send);
       };
       assert.equal((await later("pin", "12-AB")).reason, "unsupported-value");
       assert.equal((await later("accountType", "Checking")).reason, "unsupported-value");

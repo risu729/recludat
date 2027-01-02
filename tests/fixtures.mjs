@@ -21,6 +21,7 @@ import {
 } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { createBitwardenAccountMapper } from "pateat/packages/bitwarden/src/account";
 import { parsePasswordTokenOutcome } from "pateat/packages/bitwarden/src/auth-models";
+import { connectionId } from "../workers/ticket.mjs";
 
 export const page = "https://synthetic.example.test/login";
 export const origin = new URL(page).origin;
@@ -113,14 +114,14 @@ export function requireOk(result) {
 export function prepare(raw, createMapper = createBitwardenAccountMapper, options = {}) {
   const mapper = requireOk(
     createMapper(
-      accountProfile,
+      { ...accountProfile, connectionId },
       { kind: "bootstrap", email: v1Email },
       { nowSeconds: () => accountNow, ...options },
     ),
   );
   return requireOk(
     mapper.map({
-      connectionId: accountProfile.connectionId,
+      connectionId,
       authenticated: parsePasswordTokenOutcome(raw.token, 200),
       sync: raw.sync,
     }),

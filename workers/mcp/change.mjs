@@ -461,7 +461,8 @@ const result = v.strictObject({
 
 const unknown = { status: "unknown", reason: null, id: null, snapshot: null };
 
-export async function changeTool(name, input, target) {
+/** `send` passes the typed change on and gives its answer. */
+export async function changeTool(name, input, send) {
   check(Object.hasOwn(changes, name));
   const { op, schema, args } = changes[name];
   const { snapshot: expected, ...values } = v.parse(schema, input);
@@ -471,7 +472,7 @@ export async function changeTool(name, input, target) {
     return { status: "refused", reason: "unsupported-value", id: typed.id, snapshot: null };
   let reply;
   try {
-    reply = await target.change({ op, snapshot: expected, args: typed });
+    reply = await send({ op, snapshot: expected, args: typed });
     if (reply === null) return unknown;
   } catch (error) {
     // The change may have been sent before the connection failed.

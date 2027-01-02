@@ -1,23 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
-import { openSnapshot } from "../.build/bw_client.js";
 import { createClient } from "../packages/client/src/index.ts";
-import { confirm, pull } from "../workers/sync/session.mjs";
 import { connectionId } from "../workers/ticket.mjs";
-import { readAccount } from "../workers/vault/account.mjs";
-import { exchangeManaged, scanManaged, usernamesManaged } from "../workers/vault/managed.mjs";
+import { exchangeManaged, startScan, usernamesManaged } from "../workers/vault/managed.mjs";
+import { manage } from "../workers/vault/management.mjs";
 import { catalogPages } from "../workers/vault/operations.mjs";
-import { register } from "./account.mjs";
+import { register, slowReads } from "./account.mjs";
 import { repeatCipher } from "./fixtures.mjs";
 import { assertion, makeBackend, password, unavailable as blocked } from "./managed.mjs";
 import { compare } from "./setup.mjs";
 
 const unavailable = { name: "Error", message: "unavailable" };
 
+// No provider read is used again here. The browser host's tests cover that.
+async function started(...args) {
+  const account = await register(...args);
+  slowReads(args[0], account.sync);
+  return account;
+}
+
 test("A registered scan verifies once for two pages and rechecks a held revision without reopening it", (t) =>
   compare("uri-totp", async ({ enrollment, local }) => {
-    const { sync, opened, offsets, scan, field } = await register(t, "uri-totp", enrollment);
+    const { sync, opened, offsets, scan, field } = await started(t, "uri-totp", enrollment);
     sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 1001).ciphers;
     const first = await scan();
     assert.equal(first.kind, "catalog");
@@ -54,7 +59,7 @@ const usernames = ({ selection }, { catalog, revision }, items = catalog.items) 
 
 test("Thirty-two usernames need two provider reads and open only the selected ciphers", (t) =>
   compare("uri-totp", async ({ enrollment, local }) => {
-    const account = await register(t, "uri-totp", enrollment);
+    const account = await started(t, "uri-totp", enrollment);
     const { sync, scan, opened, selection } = account;
     sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 40).ciphers;
     const first = await scan();
@@ -82,7 +87,7 @@ test("Thirty-two usernames need two provider reads and open only the selected ci
 
 test("A group of usernames refuses every other request", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { deps, session, sync, scan } = await register(t, "uri-totp", enrollment);
+    const { deps, session, sync, scan } = await started(t, "uri-totp", enrollment);
     sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 2).ciphers;
     const { catalog, revision } = await scan();
     sync.calls.length = 0;
@@ -149,31 +154,27 @@ test("A group of usernames refuses every other request", (t) =>
 
 test("A change, outage or revocation before the second read withholds every username", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const account = await register(t, "uri-totp", enrollment);
-    const { deps, sync, scan } = account;
+    const account = await started(t, "uri-totp", enrollment);
+    const { sync, scan } = account;
     const original = repeatCipher(sync.raw.sync, 3).ciphers;
-    const { source, openSnapshot: open } = deps;
+    const { openSnapshot: open } = sync.upstream;
     let live = 0;
-    const { fetch } = sync.store;
+    const { fetch } = sync.upstream;
     for (const late of [
       // An item that the group does not contain.
       () => sync.raw.sync.ciphers.pop(),
       () => {
-        sync.store.fetch = async () => new Response(null, { status: 503 });
+        sync.upstream.fetch = async () => new Response(null, { status: 503 });
       },
-      () => {
-        deps.source = { ...source, confirm: async () => false };
-      },
-      () => sync.store.revoke(sync.id),
+      () => sync.account.revoke(sync.id),
     ]) {
       sync.raw.sync.ciphers = [...original];
-      sync.store.fetch = fetch;
-      deps.source = source;
-      deps.openSnapshot = open;
+      sync.upstream.fetch = fetch;
+      sync.upstream.openSnapshot = open;
       const first = await scan();
       const items = first.catalog.items.slice(0, 2);
       assert.equal((await usernames(account, first, items)).length, 2);
-      deps.openSnapshot = async (...args) => {
+      sync.upstream.openSnapshot = async (...args) => {
         const provider = await open(...args);
         const free = provider.free.bind(provider);
         live++;
@@ -191,7 +192,7 @@ test("A change, outage or revocation before the second read withholds every user
 
 test("A managed session cannot cross users, connections, enrollment generations or revision contents", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { deps, session, scan, sync, field, selection, consume } = await register(
+    const { deps, session, scan, sync, field, selection } = await started(
       t,
       "uri-totp",
       enrollment,
@@ -202,7 +203,7 @@ test("A managed session cannot cross users, connections, enrollment generations 
       { connectionId: "another" },
       { consumer: "recludat-mcp" },
     ]) {
-      await assert.rejects(scanManaged(deps, { ...session, ...patch }, null, consume), unavailable);
+      await assert.rejects(startScan(deps, { ...session, ...patch }, null), unavailable);
     }
     assert.equal(sync.calls.length, 0);
     const first = await scan();
@@ -253,7 +254,7 @@ test("A managed session cannot cross users, connections, enrollment generations 
 
 test("An incomplete account advances the generation for management but supplies no managed choices", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { sync, scan, field, deps, offsets } = await register(t, "uri-totp", enrollment);
+    const { sync, scan, field, deps, offsets } = await started(t, "uri-totp", enrollment);
     const first = await scan();
     sync.raw.sync.ciphers.push({
       object: "cipherDetails",
@@ -266,12 +267,12 @@ test("An incomplete account advances the generation for management but supplies 
     await assert.rejects(scan(first.revision), unavailable);
     await assert.rejects(scan(), unavailable);
     assert.deepEqual(offsets, [0]);
-    const result = await readAccount(deps.store, deps.source, openSnapshot, {
-      op: "search",
-      snapshot: null,
-      offset: 0,
-      filter: {},
-    });
+    const result = await deps.account.use((state) =>
+      manage(
+        { ...deps, state, confirm: (read) => deps.account.confirm(read) },
+        { op: "search", snapshot: null, offset: 0, filter: {} },
+      ),
+    );
     assert.equal(result.unsupportedCount, 1);
     assert.equal(result.items.length, 1);
     sync.raw.sync.ciphers.pop();
@@ -281,35 +282,30 @@ test("An incomplete account advances the generation for management but supplies 
     assert.notEqual(restored.revision.snapshotId, first.revision.snapshotId);
   }));
 
-test("A failed sync, failed confirmation or Vault revoke withholds a result even after selection", (t) =>
+test("A failed provider read or a revocation withholds a result even after selection", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { deps, scan, field, sync, opened } = await register(t, "uri-totp", enrollment);
+    const { scan, field, sync, opened } = await started(t, "uri-totp", enrollment);
     const first = await scan();
-    const { source } = deps;
-    const fetch = sync.store.fetch;
-    sync.store.fetch = async () => new Response(null, { status: 503 });
+    const { fetch, openSnapshot } = sync.upstream;
+    sync.upstream.fetch = async () => new Response(null, { status: 503 });
     await assert.rejects(scan(first.revision), unavailable);
     await assert.rejects(field(first), unavailable);
-    sync.store.fetch = fetch;
-    const confirm = source.confirm;
-    source.confirm = async () => false;
-    await assert.rejects(scan(first.revision), unavailable);
-    await assert.rejects(field(first), unavailable);
-    assert.deepEqual(opened, [1, 1]);
-    source.confirm = async (...args) => {
-      const valid = await confirm(...args);
-      deps.store.revoke(sync.id);
-      return valid;
+    sync.upstream.fetch = fetch;
+    // Nothing arrived, so nothing changed either.
+    assert.equal((await scan(first.revision)).kind, "unchanged");
+    sync.upstream.openSnapshot = (...args) => {
+      sync.account.revoke(sync.id);
+      return openSnapshot(...args);
     };
     await assert.rejects(field(first), unavailable);
-    assert.deepEqual(opened, [1, 1, 1]);
-    assert.equal(deps.store.status().phase, "empty");
+    assert.deepEqual(opened, [1, 1]);
+    assert.equal(sync.store.status().phase, "empty");
     await assert.rejects(scan(), unavailable);
   }));
 
-test("Changing the last cipher, revoking Sync or stopping mid-scan yields no usable revision", (t) =>
+test("Changing the last cipher, revoking the connection or stopping mid-scan yields no usable revision", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { sync, session, offsets, scan, consume } = await register(t, "uri-totp", enrollment);
+    const { sync, session, offsets, scan, consume } = await started(t, "uri-totp", enrollment);
     const original = sync.raw.sync.ciphers;
     sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 1001).ciphers;
     const first = await scan();
@@ -353,7 +349,7 @@ test("Changing the last cipher, revoking Sync or stopping mid-scan yields no usa
     await assert.rejects(
       scan(null, async (send) => {
         const catalog = await consume(send);
-        sync.store.revoke(sync.id);
+        sync.account.revoke(sync.id);
         return catalog;
       }),
       unavailable,
@@ -365,7 +361,7 @@ test("Changing the last cipher, revoking Sync or stopping mid-scan yields no usa
 for (const name of ["passkey", "uri-totp"]) {
   test(`The Pateat adapter rechecks a registered ${name} choice and rejects a later change`, (t) =>
     compare(name, async ({ enrollment }) => {
-      const { sync, session, scan, selection, offsets } = await register(t, name, enrollment);
+      const { sync, session, scan, selection, offsets } = await started(t, name, enrollment);
       let held;
       // Only the extension-side test host retains a complete accepted catalog.
       const client = {
@@ -395,30 +391,24 @@ for (const name of ["passkey", "uri-totp"]) {
     }));
 }
 
-test("An inconsistent Vault row reusing an old generation cannot validate a different catalog", (t) =>
+test("A row that gives another catalog an old snapshot ID releases nothing", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { deps, sync, scan, field } = await register(t, "uri-totp", enrollment);
+    const { deps, sync, scan, field } = await started(t, "uri-totp", enrollment);
     const first = await scan();
-    const original = sync.raw.sync.ciphers;
-    for (const ciphers of [repeatCipher(sync.raw.sync, 2).ciphers, original]) {
-      sync.raw.sync.ciphers = ciphers;
-      const changed = await scan(first.revision);
-      assert.equal(changed.catalog.items.length, ciphers.length);
-      // Reusing an ID is invalid both for an edit and for a later restore
-      // with the same digest but a different generation from Sync.
-      const current = await deps.store.load();
-      await deps.store.swap(current, "active", {
-        ...current.value,
-        snapshotId: first.revision.snapshotId,
-      });
-      await assert.rejects(scan(first.revision), unavailable);
-      await assert.rejects(field(first), unavailable);
-    }
+    sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 2).ciphers;
+    assert.equal((await scan(first.revision)).catalog.items.length, 2);
+    const current = await deps.store.load();
+    await deps.store.swap(current, "active", {
+      ...current.value,
+      snapshotId: first.revision.snapshotId,
+    });
+    await assert.rejects(scan(first.revision), unavailable);
+    await assert.rejects(field(first), unavailable);
   }));
 
-test("A scan must withhold the last page if Sync is revoked between pages", (t) =>
+test("A scan must withhold the last page if the connection is revoked between pages", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { sync, session, scan } = await register(t, "uri-totp", enrollment);
+    const { sync, session, scan } = await started(t, "uri-totp", enrollment);
     sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 1001).ciphers;
     let received = 0;
     await assert.rejects(
@@ -428,7 +418,7 @@ test("A scan must withhold the last page if Sync is revoked between pages", (t) 
           async exchange(raw) {
             const response = await send(raw);
             received++;
-            sync.store.revoke(sync.id);
+            sync.account.revoke(sync.id);
             return response;
           },
         }).catalog(),
@@ -455,19 +445,18 @@ test("The registered encoder bounds metadata by UTF-8 bytes and refuses an overs
 
 test("Vault withholds a one-time code if confirmation crosses a time window", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { scan, field, deps } = await register(t, "uri-totp", enrollment);
+    const { scan, field, sync } = await register(t, "uri-totp", enrollment);
     const first = await scan();
-    const { confirm } = deps.source;
+    const { confirm } = sync.account;
     const base = Date.now();
     let now = base;
     t.mock.method(Date, "now", () => now);
     const { period, validUntilMs } = await field(first, "login.totp-code");
     for (const time of [validUntilMs, validUntilMs - period * 1000 - 1]) {
       now = base;
-      deps.source.confirm = async (...args) => {
-        const valid = await confirm(...args);
+      sync.account.confirm = (state) => {
+        confirm.call(sync.account, state);
         now = time;
-        return valid;
       };
       await assert.rejects(field(first, "login.totp-code"), unavailable);
     }
@@ -475,7 +464,7 @@ test("Vault withholds a one-time code if confirmation crosses a time window", (t
 
 test("An admitted change retires the old snapshot even if a new item exceeds the page budget", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { sync, scan, field, deps } = await register(t, "uri-totp", enrollment);
+    const { sync, scan, field, deps } = await started(t, "uri-totp", enrollment);
     const first = await scan();
     const original = sync.raw.sync.ciphers;
     sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 2).ciphers;
@@ -495,59 +484,22 @@ test("An admitted change retires the old snapshot even if a new item exceeds the
     await assert.rejects(field(first), unavailable);
   }));
 
-for (const interruption of ["open", "confirm", "commit", "lost", "malformed", "rejected"]) {
-  test(`An intervening provider edit invalidates a restored selection on ${interruption}`, (t) =>
+for (const failure of ["lost", "malformed", "rejected"]) {
+  test(`An edit in between ends a selection even if it is undone after a ${failure} answer`, (t) =>
     compare("uri-totp", async ({ enrollment }) => {
-      const { sync, scan, field, deps } = await register(t, "uri-totp", enrollment);
+      const { sync, scan, field } = await started(t, "uri-totp", enrollment);
       const first = await scan();
       const original = sync.raw.sync.ciphers;
       sync.raw.sync.ciphers = repeatCipher(sync.raw.sync, 2).ciphers;
-      const { source, openSnapshot } = deps;
-      const { pull, confirm } = source;
-      const { fetch } = sync.store;
-      let nested;
-      if (interruption === "open") {
-        deps.openSnapshot = async (...args) => {
-          deps.openSnapshot = openSnapshot;
-          const opened = await openSnapshot(...args);
-          sync.raw.sync.ciphers = original;
-          try {
-            nested = (await scan(first.revision)).kind;
-            return opened;
-          } catch (error) {
-            opened.free();
-            throw error;
-          }
-        };
-      } else if (interruption === "confirm" || interruption === "commit") {
-        source.confirm = async (...args) => {
-          source.confirm = confirm;
-          const before = interruption === "commit" && (await confirm(...args));
-          sync.raw.sync.ciphers = original;
-          nested = await field(first).then(
-            () => "released",
-            () => "denied",
-          );
-          return before || confirm(...args);
-        };
-      } else if (interruption === "malformed") {
-        sync.store.fetch = async () => Response.json({});
-      } else if (interruption === "lost") {
-        source.pull = async (...args) => {
-          await pull(...args);
-          throw new Error("unreceived");
-        };
-      } else {
-        deps.openSnapshot = () => {
+      const { fetch, openSnapshot } = sync.upstream;
+      const malformed = { lost: "{", malformed: "{}" }[failure];
+      if (malformed) sync.upstream.fetch = async () => new Response(malformed);
+      else
+        sync.upstream.openSnapshot = () => {
           throw new Error("SDK failure");
         };
-      }
       await assert.rejects(scan(first.revision), unavailable);
-      if (interruption === "open") assert.equal(nested, "catalog");
-      if (["confirm", "commit"].includes(interruption)) assert.equal(nested, "denied");
-      source.pull = pull;
-      sync.store.fetch = fetch;
-      deps.openSnapshot = openSnapshot;
+      Object.assign(sync.upstream, { fetch, openSnapshot });
       sync.raw.sync.ciphers = original;
       await assert.rejects(field(first), unavailable);
       const restored = await scan(first.revision);
@@ -556,73 +508,20 @@ for (const interruption of ["open", "confirm", "commit", "lost", "malformed", "r
     }));
 }
 
-test("Concurrent identical reads, provider recovery and token rotation preserve the data generation", (t) =>
+test("Identical reads, provider recovery and token rotation preserve the data generation", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { sync, scan, deps, opened } = await register(t, "uri-totp", enrollment);
+    const { sync, scan, opened } = await started(t, "uri-totp", enrollment);
     const first = await scan();
-    const { confirm } = deps.source;
-    let nested;
-    deps.source.confirm = async (...args) => {
-      deps.source.confirm = confirm;
-      nested = await scan(first.revision);
-      return confirm(...args);
-    };
     const same = { kind: "unchanged", revision: first.revision };
-    assert.deepEqual(await scan(first.revision), same);
-    assert.deepEqual(nested, same);
-    const fetch = sync.store.fetch;
-    sync.store.fetch = async () => new Response(null, { status: 503 });
+    assert.deepEqual(await Promise.all([scan(first.revision), scan(first.revision)]), [same, same]);
+    const { fetch } = sync.upstream;
+    sync.upstream.fetch = async () => new Response(null, { status: 503 });
     await assert.rejects(scan(first.revision), unavailable);
-    sync.store.fetch = fetch;
+    sync.upstream.fetch = fetch;
     const prior = await sync.store.load();
     prior.value.session.expiresAt = Date.now() + 10_000;
     await sync.store.swap(prior, "active", prior.value);
     assert.deepEqual(await scan(first.revision), same);
     assert.deepEqual(sync.calls.slice(-2), ["refresh", "sync"]);
     assert.deepEqual(opened, [1]);
-  }));
-
-test("Only management can read unversioned rows during rollout and a pinned record rejects downgrade", (t) =>
-  compare("uri-totp", async ({ enrollment }) => {
-    const { sync, deps, scan, consume, session } = await register(t, "uri-totp", enrollment);
-    for (const store of [sync.store, deps.store]) {
-      const prior = await store.load();
-      delete prior.value.sourceId;
-      await store.swap(prior, "active", prior.value);
-    }
-    const legacy = {
-      pull: (id) => pull(sync.store, id),
-      confirm: (id, digest) => confirm(sync.store, id, digest),
-    };
-    const read = (source) =>
-      readAccount(deps.store, source, openSnapshot, {
-        op: "search",
-        snapshot: null,
-        offset: 0,
-        filter: {},
-      });
-    assert.equal((await read(legacy)).total, 1);
-    await assert.rejects(
-      scanManaged({ ...deps, source: legacy }, session, null, consume),
-      unavailable,
-    );
-    const first = await scan();
-    assert.equal(first.catalog.items.length, 1);
-    assert.equal((await read(deps.source)).total, 1);
-    await assert.rejects(read(legacy), unavailable);
-    const { source } = deps;
-    deps.source = { ...source, confirm: legacy.confirm };
-    await assert.rejects(scan(first.revision), unavailable);
-    deps.source = {
-      ...source,
-      pull: async (...args) => ({ ...(await source.pull(...args)), sourceId: null }),
-    };
-    await assert.rejects(scan(first.revision), unavailable);
-    deps.source = source;
-    const legacyBytes = await legacy.pull(sync.id);
-    assert.equal(typeof legacyBytes, "string");
-    assert.equal(await legacy.confirm(sync.id, sync.digest), true);
-    const prior = await sync.store.load();
-    await sync.store.swap(prior, "active", { ...prior.value, sourceId: "" });
-    await assert.rejects(scan(first.revision), unavailable);
   }));
