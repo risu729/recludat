@@ -47,6 +47,7 @@ const active = v.object({
     }),
   ]),
 });
+const unused = v.object({ items: v.pipe(v.array(v.unknown()), v.empty()) });
 const newest = v.object({ items: v.looseTuple([v.object({ id: uuid })]) });
 const binding = v.object({ name: v.string(), type: v.string(), text: v.optional(v.string()) });
 const version = v.object({ id: uuid, bindings: v.array(binding) });
@@ -154,8 +155,13 @@ export async function checkDeployment(env, released, request = fetch) {
       throw new Error("Unexpected value of " + text);
 }
 
-/** The settings that GitHub has. A wrong one stops the release, and no error quotes it. */
+/**
+ * The settings that GitHub has. A wrong one stops the release, and no error quotes
+ * it. So does a missing list of Workers, because the Worker would keep the earlier
+ * one and with it a Worker that the owner took off.
+ */
 export function collect(env) {
+  if (!env.LOGIN_WORKERS) throw new Error('Missing LOGIN_WORKERS, which can be "none"');
   const found = settings.filter((name) => env[name]);
   const spaced = found.filter((name) => env[name] !== env[name].trim());
   if (spaced.length > 0) throw new Error("A setting has space around it: " + spaced.join(", "));
@@ -170,11 +176,15 @@ export function collect(env) {
 /**
  * Publishes the first version together with its settings and a new key for the
  * stored data, which nobody sees. A Worker that was ever deployed is left alone,
- * because another key would make its data unreadable.
+ * because another key would make its data unreadable. A version without any
+ * deployment is unexpected and needs a look.
  */
 export async function firstRelease(env, request = fetch, deploy = run) {
-  const current = read(list, await deployments(api(env, request)), "Unavailable deployments");
+  const call = api(env, request);
+  const current = read(list, await deployments(call), "Unavailable deployments");
   if (current.deployments.length > 0) return false;
+  const versions = await call("scripts", "/versions?per_page=1");
+  read(unused, versions, "The Worker has a version but no deployment");
   const values = collect(env);
   const missing = settings.filter((name) => !values[name]);
   if (missing.length > 0)

@@ -8,9 +8,11 @@ name: Release
       - main
   # Deploys again, for example after a setting changed. It publishes no package.
   workflow_dispatch: {}
-# A newer push replaces a waiting run and never stops a running one.
+# A newer push replaces a waiting one and never stops a running one. A run
+# started by hand has its own group, so that it does not replace the package
+# release of a waiting push.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 permissions: {}
 defaults:
@@ -65,13 +67,18 @@ jobs:
           if-no-files-found: error
           # A second attempt builds again under the same name.
           overwrite: true
-          retention-days: 7
+          retention-days: 30
   deploy:
     name: Deploy Worker
     needs:
       - ci
       - packages
     environment: production
+    # A push and a run started by hand take turns here. A step below leaves out
+    # a commit that is no longer the head of main.
+    concurrency:
+      group: deploy-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -139,8 +146,8 @@ jobs:
           LOGIN_WORKERS: ${{ secrets.LOGIN_WORKERS }}
         run: mise exec -- node scripts/deploy.mjs install
       # Every release overwrites the settings with GitHub's values. The Worker
-      # keeps its value for a name that GitHub does not have, except MCP_HOST,
-      # which the checks above need. PROTECTION_KEY never goes here.
+      # keeps its value for a name that GitHub does not have. MCP_HOST and
+      # LOGIN_WORKERS must be there. PROTECTION_KEY never goes here.
       - name: Collect the settings
         id: settings
         if: ${{ steps.current.outputs.release == 'true' }}

@@ -14,10 +14,10 @@ const alias = /^[a-z][a-z0-9-]{0,31}$/u;
 export const isAlias = (text) =>
   alias.test(text) && !id.test(text) && ![...parts, mark].includes(text);
 
-/** The IDs by alias, from "<alias>=<Worker ID>,...". An empty text lists none. */
+/** The IDs by alias, from "<alias>=<Worker ID>,...", or from "none". */
 export function loginWorkers(text) {
   const workers = new Map();
-  for (const entry of text ? text.split(",") : []) {
+  for (const entry of text && text !== "none" ? text.split(",") : []) {
     const [name, worker, ...rest] = entry.split("=");
     check(isAlias(name) && id.test(worker) && rest.length === 0, "invalid LOGIN_WORKERS");
     check(!workers.has(name) && ![...workers.values()].includes(worker), "invalid LOGIN_WORKERS");

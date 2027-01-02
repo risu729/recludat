@@ -393,16 +393,16 @@ alias.
 
 The token names the ID of the [calling Worker](../workers/caller.mjs). The
 setting [`LOGIN_WORKERS`](../workers/login-workers.mjs) lists the Workers that
-may ask at all, as `vpass=<Worker ID>,chat=<Worker ID>`. It turns the verified
-ID into the alias for the items. A Worker that is deleted and created again has
-a new ID, and then only the setting changes. An alias has at most 32 lowercase
-letters, digits and hyphens and begins with a letter. It cannot be one of the
-five names above or look like an ID. Do not use the name of a released field
-either: with a Worker called `pin`, a comma instead of `+` in
-`vpass+username,pin+password` gives it the password. A release with a wrong
-or repeated entry stops. The setting is a secret, because the list tells which
-services the owner uses. Until 2027-01-02 the items had the IDs themselves, and
-nobody could read from an item which Worker it meant.
+may ask at all, as `vpass=<Worker ID>,chat=<Worker ID>`. The text `none` lists
+nobody. It turns the verified ID into the alias for the items. A Worker that is
+deleted and created again has a new ID, and then only the setting changes. An
+alias has at most 32 lowercase letters, digits and hyphens and begins with a
+letter. It cannot be one of the five names above or look like an ID. Do not use
+the name of a released field either: with a Worker called `pin`, a comma instead
+of `+` in `vpass+username,pin+password` gives it the password. A release with a
+wrong or repeated entry stops. The setting is a secret, because the list tells
+which services the owner uses. Until 2027-01-02 the items had the IDs
+themselves, and nobody could read from an item which Worker it meant.
 
 Two places outside the calling Worker must therefore allow it, the setting and
 the item. The setting stays because the change tools can also write the field.

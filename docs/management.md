@@ -408,8 +408,9 @@ main cannot read their data, and nothing here updates them.
    public logs of GitHub Actions would show it, and it tells which services the
    owner uses. Keep all values out of the repository, its issues and the logs.
    Every release sends the values that GitHub has. The Worker keeps its value
-   for a name that is missing there, except `MCP_HOST`, without which no release
-   starts. The variable `LUSTRET_WORKER_ID` names the Worker that hosts
+   for a name that is missing there. A release stops without `MCP_HOST` or
+   `LOGIN_WORKERS`. To let no Worker ask, set the latter to `none`. The variable
+   `LUSTRET_WORKER_ID` names the Worker that hosts
    [managed browsers](design.md#managed-pateat). Without it no browser gets an
    answer.
 

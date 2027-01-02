@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -64,7 +73,10 @@ function api(changes = {}) {
     return answer(results[url.slice(root.length)]);
   };
 }
-const empty = { "scripts/recludat/deployments?per_page=1": { deployments: [] } };
+const empty = {
+  "scripts/recludat/deployments?per_page=1": { deployments: [] },
+  "scripts/recludat/versions?per_page=1": { items: [] },
+};
 const before = (changes) => checkDeployment(env, undefined, api(changes));
 const after = (changes, what = released) => checkDeployment(env, what, api(changes));
 
@@ -77,7 +89,7 @@ test("A released Worker passes before the next upload and after its own", async 
 
 test("Only the check before a release accepts a Worker that was never deployed", async () => {
   await before(empty);
-  await assert.rejects(after(empty), { message: "The latest version is not fully deployed" });
+  await assert.rejects(after(empty), { message: "No valid latest version" });
   await assert.rejects(
     before({ ...empty, "scripts/recludat/subdomain": { enabled: true, previews_enabled: false } }),
     { message: "Unverified development or preview URLs" },
@@ -187,8 +199,15 @@ test("The first release installs the settings and a new key only once", async (t
   let file;
   const deploy = (path) => {
     file = path;
-    assert.equal(statSync(path).mode & 0o777, 0o600);
-    const { PROTECTION_KEY: key, ...rest } = JSON.parse(readFileSync(path, "utf8"));
+    const descriptor = openSync(path, "r");
+    let text;
+    try {
+      assert.equal(fstatSync(descriptor).mode & 0o777, 0o600);
+      text = readFileSync(descriptor, "utf8");
+    } finally {
+      closeSync(descriptor);
+    }
+    const { PROTECTION_KEY: key, ...rest } = JSON.parse(text);
     assert.match(key, /^[a-zA-Z0-9_-]{43}$/u);
     keys.add(key);
     assert.deepEqual(rest, values);
@@ -208,15 +227,18 @@ test("The first release installs the settings and a new key only once", async (t
 
   // Another key would make the stored data unreadable.
   assert.equal(await firstRelease(all, api(), assert.fail), false);
+  const uploaded = { ...empty, "scripts/recludat/versions?per_page=1": { items: [{ id }] } };
+  await assert.rejects(firstRelease(all, api(uploaded), assert.fail), {
+    message: "The Worker has a version but no deployment",
+  });
   const unclear = { "scripts/recludat/deployments?per_page=1": {} };
   await assert.rejects(firstRelease(all, api(unclear), assert.fail), {
     message: "Unavailable deployments",
   });
-  for (const name of ["OWNER_SUBJECT", "LOGIN_WORKERS"])
-    for (const value of [undefined, ""])
-      await assert.rejects(firstRelease({ ...all, [name]: value }, api(empty), assert.fail), {
-        message: "Set these production environment secrets first: " + name,
-      });
+  for (const value of [undefined, ""])
+    await assert.rejects(firstRelease({ ...all, OWNER_SUBJECT: value }, api(empty), assert.fail), {
+      message: "Set these production environment secrets first: OWNER_SUBJECT",
+    });
 
   const directory = mkdtempSync(join(tmpdir(), "recludat-cf-"));
   const path = process.env.PATH;
@@ -246,7 +268,11 @@ test("The first release installs the settings and a new key only once", async (t
 
 test("A release sends the settings that GitHub has and stops at a wrong one", () => {
   assert.deepEqual(collect({ ...access, ...values, OTHER: "x" }), values);
-  assert.deepEqual(collect({ MCP_HOST: host, OWNER_SUBJECT: "" }), { MCP_HOST: host });
+  const few = { MCP_HOST: host, LOGIN_WORKERS: "none" };
+  assert.deepEqual(collect({ ...few, OWNER_SUBJECT: "" }), few);
+  // Otherwise the Worker would keep a list with a Worker that was taken off.
+  for (const value of [undefined, ""])
+    assert.throws(() => collect({ ...values, LOGIN_WORKERS: value }), /Missing LOGIN_WORKERS/u);
   for (const value of [" ", "value\n", "\tvalue"])
     assert.throws(() => collect({ ...values, OWNER_SUBJECT: value }), {
       message: "A setting has space around it: OWNER_SUBJECT",

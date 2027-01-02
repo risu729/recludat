@@ -103,8 +103,8 @@ local tarballs for consumer checks. Remove the temporary output when done.
 
 ## Automatic publication and recovery
 
-The workflow calls CI and CodeQL and releases only after both pass. It
-serializes releases. One job builds and tests both packages on a GitHub-hosted
+The workflow calls CI and CodeQL and releases only after both pass. Releases run
+one at a time. One job builds and tests both packages on a GitHub-hosted
 runner without a cache, and the release job publishes exactly these files. It
 uses the `production` environment and has `contents: write` for the tag, Git
 notes and GitHub Release, and `id-token: write` for npm trusted publishing and
@@ -138,14 +138,14 @@ ordinary `docs:`, `test:` or `chore:` commits do not trigger publication.
    unfinished. Recovery requires a retry, a lightweight tag on the push commit
    and the matching default-channel Git note from semantic-release. The note
    protects against stray tags. Anyone able to write both tags and notes remains
-   trusted. A retry of the job takes the same files, and one of all jobs
-   builds the same commit again. It checks npm integrity and `latest`,
-   and verifies registry signatures and signed npm provenance with
-   `npm audit signatures`. The certificate must identify this repository's main
-   release workflow. The statement must match the archive, repository, workflow,
-   main ref, builder and commit. Only missing packages are published. Recovery
-   uses GitHub-generated notes for the existing tag. Re-run a blocked newer main
-   push afterwards.
+   trusted. A retry of the job takes the same files, and one of all jobs builds
+   the same commit again. The files are kept for 30 days. A retry checks npm
+   integrity and `latest`, and verifies registry signatures and signed npm
+   provenance with `npm audit signatures`. The certificate must identify this
+   repository's main release workflow. The statement must match the archive,
+   repository, workflow, main ref, builder and commit. Only missing packages are
+   published. Recovery uses GitHub-generated notes for the existing tag. Re-run
+   a blocked newer main push afterwards.
 4. The tag and Git note are separate pushes. A failure between them needs
    maintainer review before retrying. Also review a missing original run or
    any mismatch in bytes, signatures or provenance.
