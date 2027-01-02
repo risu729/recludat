@@ -1,0 +1,6 @@
+# The licenses of the crates in the published packages, the preferred one first.
+# scripts/notices.mjs writes NOTICE.md from them and limits the GPL to the SDK.
+accepted = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "GPL-3.0-only"]
+targets = ["wasm32-unknown-unknown"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

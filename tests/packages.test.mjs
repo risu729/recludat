@@ -41,6 +41,8 @@ async function consumer(t, part, license, entries) {
   const notice = readFileSync(join(root, "NOTICE.md"), "utf8");
   assert.match(notice, /archive\/refs\/tags\/v0\.0\.0-development\.tar\.gz/u);
   assert.match(notice, /wasm-bindgen v/u);
+  assert.doesNotMatch(notice, /<(?:year|copyright holders|owner)>|\r/u);
+  assert.equal(notice.includes("GPL-3.0-only"), part === "provider");
   assert.equal(notice.includes("bitwarden-core v"), part === "provider");
   for (const entry of entries) {
     const { types, import: esm } = manifest.exports[entry];
