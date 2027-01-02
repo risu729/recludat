@@ -30,6 +30,7 @@ const ids = {
   MCP_WORKER_ID: "b".repeat(32),
   VAULT_WORKER_ID: "c".repeat(32),
   LUSTRET_WORKER_ID: "f".repeat(32),
+  RECLUDAT_WORKER_ID: "9".repeat(32),
   KOGANE_WORKER_IDS: "d".repeat(32) + "," + "e".repeat(32),
 };
 const plain = (name, value = ids[name]) => ({ type: "plain_text", name, text: value });
@@ -39,6 +40,7 @@ const callers = {
     plain("ACCOUNT_ID", account),
     plain("MCP_WORKER_ID"),
     plain("LUSTRET_WORKER_ID"),
+    plain("RECLUDAT_WORKER_ID"),
     plain("KOGANE_WORKER_IDS"),
     oidc("SOURCE_TOKEN", "recludat-sync/source-v1"),
   ],
@@ -366,9 +368,9 @@ test("Only the version that a release replaces can lack the bindings that identi
           ),
         );
         await assert.rejects(checkDeployment(account, "synthetic", host, request, all), refused);
-        // The ID of Lustret's Worker came later than the other bindings.
+        // The ID of the Worker that replaces these came later than the other bindings.
         const before = checkDeployment(account, "synthetic", host, request);
-        if (name === "LUSTRET_WORKER_ID" && alter === remove) await before;
+        if (name === "RECLUDAT_WORKER_ID" && alter === remove) await before;
         else await assert.rejects(before, refused);
       }
   }
@@ -390,7 +392,10 @@ test("Only the version that a release replaces can lack the bindings that identi
   await checkDeployment(account, "synthetic", host, request);
   await assert.rejects(checkDeployment(account, "synthetic", host, request, all), /for sync/u);
   const unnamed = { ...ids, KOGANE_WORKER_IDS: "" };
-  const without = ["VAULT_WORKER_ID", "LUSTRET_WORKER_ID"].map((name) => ({ ...ids, [name]: "" }));
+  const without = ["VAULT_WORKER_ID", "LUSTRET_WORKER_ID", "RECLUDAT_WORKER_ID"].map((name) => ({
+    ...ids,
+    [name]: "",
+  }));
   for (const wrong of [undefined, {}, ...without, unnamed])
     await assert.rejects(
       checkDeployment(account, "synthetic", host, assert.fail, { ...all, ids: wrong }),
@@ -413,6 +418,19 @@ test("The build gets the ID of a calling Worker from Cloudflare", async () => {
   await assert.rejects(
     read(async () => new Response("private details", { status: 403 })),
     { message: "Unavailable deployment metadata for mcp" },
+  );
+  // The Worker that replaces the three has no suffix in its name.
+  const plainName = (reply) =>
+    workerId(account, "synthetic", "", async (url, options) => {
+      assert.ok(url.endsWith("/accounts/" + account + "/workers/workers/recludat"));
+      return await reply(url, options);
+    });
+  const whole = async () =>
+    Response.json({ success: true, errors: [], result: { id: ids.RECLUDAT_WORKER_ID } });
+  assert.equal(await plainName(whole), ids.RECLUDAT_WORKER_ID);
+  await assert.rejects(
+    plainName(async () => new Response(null, { status: 403 })),
+    { message: "Unavailable deployment metadata for recludat" },
   );
   await assert.rejects(workerId(undefined, "synthetic", "mcp", assert.fail), /configuration/u);
   await assert.rejects(workerId(account, "", "mcp", assert.fail), /configuration/u);

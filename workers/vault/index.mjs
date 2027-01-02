@@ -7,6 +7,7 @@ import { AccountStore } from "../state.mjs";
 import { activate, readAccount } from "./account.mjs";
 import { changeAccount } from "./changes.mjs";
 import { createHost, createTurns, hostOperations } from "./host.mjs";
+import { exportChanges, exportVersions } from "./export.mjs";
 import { readHistory, readItem } from "./history.mjs";
 import { Journal } from "./journal.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
@@ -73,10 +74,20 @@ export class VaultState extends DurableObject {
           this.#browser(known(body?.op, hostOperations), () => this.#host.request(session, body)),
         end: (launchId) => this.#host.end(launchId),
       },
+      "export-v1": reported("history export", {
+        versions: (after) =>
+          this.#source((source) => exportVersions({ source, notes: this.#notes }, after)),
+        changes: (after) => exportChanges(this.#receipts, after),
+        counts: async () => ({
+          versions: await this.#source((source) => source.exportCount()),
+          changes: this.#receipts.count(),
+        }),
+      }),
     };
     check(Object.hasOwn(operations, scope));
-    const { ACCOUNT_ID: account, MCP_WORKER_ID, LUSTRET_WORKER_ID } = this.env;
-    const worker = scope === "browser-v1" ? LUSTRET_WORKER_ID : MCP_WORKER_ID;
+    const { ACCOUNT_ID: account, MCP_WORKER_ID, LUSTRET_WORKER_ID, RECLUDAT_WORKER_ID } = this.env;
+    const others = { "browser-v1": LUSTRET_WORKER_ID, "export-v1": RECLUDAT_WORKER_ID };
+    const worker = Object.hasOwn(others, scope) ? others[scope] : MCP_WORKER_ID;
     const audience = "recludat-vault/" + scope;
     check(await calledBy(token, { account, workers: [worker], audience }));
     return grant(operations[scope]);
@@ -229,6 +240,15 @@ export class Browser extends WorkerEntrypoint {
   async open(token) {
     authorized(this.ctx.props, "lustret-runtime", "browser-v1");
     return primary(this.ctx, "browser-v1", token, ["session", "request", "end"]);
+  }
+}
+
+// For the one Worker that replaces the present three. It takes over the saved
+// history, which only these Workers can open. It gets no login and no key.
+export class Export extends WorkerEntrypoint {
+  async open(token) {
+    authorized(this.ctx.props, "recludat", "export-v1");
+    return primary(this.ctx, "export-v1", token, ["versions", "changes", "counts"]);
   }
 }
 

@@ -18,6 +18,8 @@ const sourceOperations = [
   "versions",
   "version",
   "discard",
+  "exportVersions",
+  "exportCount",
 ];
 
 const stateOf = (exports) => exports.SyncState.getByName("primary");
@@ -104,6 +106,8 @@ export class SyncState extends DurableObject {
       },
       discard: async (id, itemId, versionId) =>
         this.#versions.discard(await owner(store, id), itemId, versionId),
+      exportVersions: (after) => this.#versions.export(after),
+      exportCount: () => this.#versions.count(),
     };
   }
 }

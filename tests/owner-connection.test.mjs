@@ -30,6 +30,7 @@ import {
   lustret,
   mcp as mcpWorker,
   network,
+  recludat as recludatWorker,
   relay,
   signer,
   signingKeys,
@@ -422,6 +423,10 @@ function cloud(base, { records, forwarding, vaultwarden, claims }) {
           ...service("recludat-vault", "Browser"),
           props: { consumer: "lustret-runtime", scope: "browser-v1" },
         },
+        EXPORT: {
+          ...service("recludat-vault", "Export"),
+          props: { consumer: "recludat", scope: "export-v1" },
+        },
         LOGIN: {
           ...service("recludat-vault", "KoganeLogin"),
           props: { consumer: "kogane", url: "https://synthetic.example.test/login" },
@@ -750,6 +755,22 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     const kept = async (op) => await (await submit({ op })).json();
     const { versions, changes } = await kept("saved");
     assert.deepEqual([versions > 0, changes > 0], [changed, changed]);
+    // The Worker that replaces these gets all of it, also without a connection.
+    const taken = async (method, ...args) => {
+      const token = await caller("recludat-vault/export-v1", recludatWorker);
+      return (await call({ target: "EXPORT", token, method, args })).answer;
+    };
+    assert.deepEqual(await taken("counts"), { versions, changes });
+    const moved = {
+      versions: await taken("versions", null),
+      changes: await taken("changes", null),
+    };
+    assert.deepEqual([moved.versions.length, moved.changes.length], [versions, changes]);
+    for (const { itemId, savedAt, record, note } of moved.versions)
+      assert.ok(JSON.parse(record).id === itemId && savedAt > 0 && note.written.length > 0);
+    assert.ok(moved.changes.every(({ value }) => value.operation && value.status));
+    const last = moved.versions.at(-1)?.id ?? moved.changes.at(-1)?.id ?? crypto.randomUUID();
+    assert.deepEqual(await taken("versions", last), []);
     assert.deepEqual(await kept("clear-saved"), { ok: true });
     assert.deepEqual(await kept("saved"), { versions: 0, changes: 0 });
     assert.deepEqual(events, []);

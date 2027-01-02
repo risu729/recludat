@@ -13,7 +13,7 @@ const contract = {
 };
 // Which Workers a Worker recognizes, and the audiences of the tokens it can get.
 const recognized = {
-  vault: ["MCP_WORKER_ID", "LUSTRET_WORKER_ID", "KOGANE_WORKER_IDS"],
+  vault: ["MCP_WORKER_ID", "LUSTRET_WORKER_ID", "RECLUDAT_WORKER_ID", "KOGANE_WORKER_IDS"],
   sync: ["MCP_WORKER_ID", "VAULT_WORKER_ID"],
   mcp: [],
 };
@@ -31,13 +31,13 @@ const hostname = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]+$/u;
 const hex = /^[0-9a-f]{32}$/u;
 // This one can name several Workers.
 const list = "KOGANE_WORKER_IDS";
-const newest = "LUSTRET_WORKER_ID";
+const newest = "RECLUDAT_WORKER_ID";
 const hexes = /^[0-9a-f]{32}(?:,[0-9a-f]{32})*$/u;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
 // The number of bindings that identify callers, or undefined if one is wrong.
 // The version that a release replaces can predate them all, or only the ID of
-// Lustret's Worker. The released version must have them, with the values that
+// the Worker that replaces the three. The released version must have them, with the values that
 // the build received.
 function callerBindings(worker, bindings, ids) {
   const has = (name) => bindings.some((b) => b.name === name);
@@ -147,16 +147,19 @@ async function metadata(account, token, worker, path, resource, request, body, u
   const root = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/";
   // Do not leak API bodies, headers, parser errors or binding names into job logs.
   try {
-    const response = await request(root + resource + "/recludat-" + worker + path, {
-      method: body ? update : "GET",
-      headers: {
-        Authorization: "Bearer " + token,
-        ...(body && { "Content-Type": "application/json" }),
+    const response = await request(
+      root + resource + "/" + (worker ? "recludat-" + worker : "recludat") + path,
+      {
+        method: body ? update : "GET",
+        headers: {
+          Authorization: "Bearer " + token,
+          ...(body && { "Content-Type": "application/json" }),
+        },
+        ...(body && { body: JSON.stringify(body) }),
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
       },
-      ...(body && { body: JSON.stringify(body) }),
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-    });
+    );
     if (response.status === 200) {
       const answer = await response.json();
       // The versions list can omit errors on success.
@@ -170,15 +173,17 @@ async function metadata(account, token, worker, path, resource, request, body, u
   } catch {
     // All transport and parsing failures stop deployment.
   }
-  throw new Error("Unavailable deployment metadata for " + worker);
+  throw new Error("Unavailable deployment metadata for " + (worker || "recludat"));
 }
 
 // The ID that Cloudflare assigned to a Worker. It names the Worker in its tokens.
+// The Worker that replaces the three has no suffix in its name.
 export async function workerId(account, token, worker, request = fetch) {
-  if (!hex.test(account ?? "") || !token || !Object.hasOwn(contract, worker))
+  if (!hex.test(account ?? "") || !token || !(worker === "" || Object.hasOwn(contract, worker)))
     throw new Error("Missing or invalid deployment configuration");
   const { id } = await metadata(account, token, worker, "", "workers", request);
-  if (typeof id !== "string" || !hex.test(id)) throw new Error("Unavailable ID for " + worker);
+  if (typeof id !== "string" || !hex.test(id))
+    throw new Error("Unavailable ID for " + (worker || "recludat"));
   return id;
 }
 
@@ -254,7 +259,7 @@ export async function checkDeployment(
     throw new Error("Missing or invalid deployment configuration");
   }
   const ids = released && { ACCOUNT_ID: account, ...released.ids };
-  const single = [...recognized.sync, newest];
+  const single = [...recognized.sync, ...recognized.vault.filter((name) => name !== list)];
   if (ids && !(single.every((name) => hex.test(ids[name])) && hexes.test(ids[list])))
     throw new Error("Missing or invalid Worker IDs");
   for (const [worker, expected] of Object.entries(contract)) {
