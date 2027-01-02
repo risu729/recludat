@@ -62,14 +62,18 @@ description = "Build the two npm packages and verify SDK revisions."
 depends = ["wasm"]
 run = "node scripts/packages.mjs"
 
-[tasks.build]
-description = "Build the independent browser client and the Worker."
-depends = ["packages"]
+[tasks.worker]
+description = "Build the owner page and the Worker from the compiled packages."
 run = """
 node scripts/workers.mjs
 tsc --noEmit
 cd workers/recludat && vite build --mode production
 """
+
+[tasks.build]
+description = "Build the packages, the owner page and the Worker."
+depends = ["packages"]
+run = [{ task = "worker" }]
 
 [tasks."browser:install"]
 description = "Install the Chromium build used for the extension test."
@@ -97,12 +101,16 @@ run = "node scripts/test.mjs"
 description = "Test the Rust crates, both clients, isolated Vaultwarden and Workers."
 depends = ["test:rust", "test:provider", "test:workers"]
 
-[tasks."check:output"]
-description = "Validate the prebuilt Worker without Cloudflare credentials."
-depends = ["build"]
+[tasks.dry-run]
+description = "Validate the built Worker without Cloudflare credentials."
 run = """
 cd workers/recludat && cf workers versions create --prebuilt --mode production --worker recludat --dry-run
 """
+
+[tasks."check:output"]
+description = "Build and validate the Worker."
+depends = ["build"]
+run = [{ task = "dry-run" }]
 
 [tasks.ci]
 description = "Run the same checks as GitHub Actions."

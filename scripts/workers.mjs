@@ -1,5 +1,5 @@
 import { bundle } from "./bundle.mjs";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 const client = await bundle("packages/client/src/index.ts", "connection", "browser");
 if (
   client.length !== 2 ||
@@ -84,25 +84,3 @@ if (
 ) {
   throw new Error("The provider session cannot acquire any unlock or password-grant code");
 }
-
-const inputs = await bundle("workers/recludat/index.mjs", "recludat");
-if (
-  inputs.some(
-    (path) =>
-      path.includes("__fixtures__") ||
-      path.includes("/tests/") ||
-      path.startsWith(".reference/") ||
-      (path.startsWith("enrollment/") &&
-        !/^enrollment\/provider-(?:sync|session|protocol|relay|order)\.mjs$/u.test(path)) ||
-      // The browser's SDK and the code that handles the master password.
-      path.includes("sdk-internal") ||
-      path.includes("local-crypto.ts") ||
-      path.includes("/auth-crypto.ts") ||
-      // Dependencies of the provider for the local vault in the browser.
-      /node_modules\/(?:otpauth|cbor2)\//u.test(path),
-  )
-)
-  throw new Error("Disallowed provider or fixture import");
-if (!readFileSync(".build/recludat.mjs", "utf8").includes("bw_client_bg.wasm"))
-  throw new Error("Missing Wasm");
-writeFileSync(".build/recludat.inputs.json", JSON.stringify(inputs));

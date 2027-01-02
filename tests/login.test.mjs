@@ -426,7 +426,7 @@ test("Vault takes only options that a browser would answer for the page", () => 
 
 test("The setting names each Worker once, with an alias that is no part of a release", () => {
   const [one, two] = ["a", "0"].map((digit) => digit.repeat(32));
-  assert.deepEqual([...loginWorkers("")], []);
+  for (const nobody of ["", "none"]) assert.deepEqual([...loginWorkers(nobody)], []);
   assert.deepEqual(
     [...loginWorkers(`vpass=${one},chat-2=${two}`)],
     [

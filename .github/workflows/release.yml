@@ -1,21 +1,210 @@
 name: Release
+# Everything that leaves the repository: the Worker and both npm packages. The
+# checks and CodeQL pass first. npm trusts only this file name, and for a called
+# workflow it looks at the caller, so this one calls CI and not the reverse.
 'on':
   push:
     branches:
       - main
+  # Deploys again, for example after a setting changed. It publishes no package.
+  workflow_dispatch: {}
+# A newer push replaces a waiting one and never stops a running one. A run
+# started by hand has its own group, so that it does not replace the package
+# release of a waiting push.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 permissions: {}
 defaults:
   run:
     shell: bash
 jobs:
-  release:
-    name: Release
+  ci:
+    name: CI
+    permissions:
+      actions: read  # CI's own timeline job, which runs only for pull requests.
+      contents: read
+      security-events: write  # Publish CodeQL results.
+    uses: $/.github/workflows/ci.yml
+  # Compiles once for both jobs below and restores no cache. Anyone can download
+  # the artifact, so no ID or setting goes into it.
+  packages:
+    name: Build packages
     if: >-
       ${{ github.repository == 'risu729/recludat'
       && github.ref == 'refs/heads/main' && github.ref_protected }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mise
+        uses: jdx/mise-action@v5.9.0
+        with:
+          version: 2026.12.23
+          cache: false
+      - name: Build both npm packages
+        run: mise run packages
+      - name: Test the packages that are released
+        run: mise exec -- node --test tests/packages.test.mjs
+      - name: Keep the packages and the compiled Rust code
+        id: upload
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: packages
+          path: |-
+            .build/
+            packages/*/dist/
+            packages/*/LICENSE
+            packages/*/NOTICE.md
+          include-hidden-files: true
+          if-no-files-found: error
+          # A second attempt builds again under the same name.
+          overwrite: true
+          retention-days: 30
+  deploy:
+    name: Deploy Worker
+    needs:
+      - ci
+      - packages
+    environment: production
+    # A push and a run started by hand take turns here. A step below leaves out
+    # a commit that is no longer the head of main.
+    concurrency:
+      group: deploy-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the checked commit
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mise
+        uses: jdx/mise-action@v5.9.0
+        with:
+          version: 2026.12.23
+          cache: false
+      # Install the locked dependencies before any step that holds the token.
+      - name: Install locked dependencies
+        run: mise deps
+      - name: Get the compiled Rust code
+        uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.packages.outputs.artifact }}
+      # The deploy action uploads the Build Output; it does not build.
+      - name: Build and validate the production Worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          LUSTRET_WORKER_ID: ${{ vars.LUSTRET_WORKER_ID }}
+        run: |-
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing the account ID}"
+          mise run worker
+          mise run dry-run
+      - name: Release only the current main head
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |-
+          ref="repos/${GITHUB_REPOSITORY}/git/ref/heads/main"
+          current_sha="$(gh api "${ref}" --jq '.object.sha')"
+          if [[ "${current_sha}" == "${GITHUB_SHA}" ]]; then
+            echo "release=true" >> "${GITHUB_OUTPUT}"
+          else
+            # The newer main run can deploy after this one finishes.
+            echo "release=false" >> "${GITHUB_OUTPUT}"
+            echo "Main moved to ${current_sha}. Skipping release." \
+              >> "${GITHUB_STEP_SUMMARY}"
+          fi
+      - name: Check the Worker before uploading a version
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MCP_HOST: ${{ secrets.MCP_HOST }}
+        run: mise exec -- node scripts/deploy.mjs check
+      # An empty Worker has no version to update. This does nothing once the
+      # Worker is deployed.
+      - name: Publish the first version with its settings
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MCP_HOST: ${{ secrets.MCP_HOST }}
+          ACCESS_ISSUER: ${{ secrets.ACCESS_ISSUER }}
+          ACCESS_AUDIENCE: ${{ secrets.ACCESS_AUDIENCE }}
+          ENROLL_AUDIENCE: ${{ secrets.ENROLL_AUDIENCE }}
+          OWNER_SUBJECT: ${{ secrets.OWNER_SUBJECT }}
+          LOGIN_WORKERS: ${{ secrets.LOGIN_WORKERS }}
+        run: mise exec -- node scripts/deploy.mjs install
+      # Every release overwrites the settings with GitHub's values. The Worker
+      # keeps its value for a name that GitHub does not have. MCP_HOST and
+      # LOGIN_WORKERS must be there. PROTECTION_KEY never goes here.
+      - name: Collect the settings
+        id: settings
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          MCP_HOST: ${{ secrets.MCP_HOST }}
+          ACCESS_ISSUER: ${{ secrets.ACCESS_ISSUER }}
+          ACCESS_AUDIENCE: ${{ secrets.ACCESS_AUDIENCE }}
+          ENROLL_AUDIENCE: ${{ secrets.ENROLL_AUDIENCE }}
+          OWNER_SUBJECT: ${{ secrets.OWNER_SUBJECT }}
+          LOGIN_WORKERS: ${{ secrets.LOGIN_WORKERS }}
+        # GitHub masks each value in the log, also inside this JSON.
+        run: >-
+          mise exec -- node scripts/deploy.mjs settings >> "${GITHUB_OUTPUT}"
+      - name: Deploy the Worker
+        id: worker
+        if: ${{ steps.current.outputs.release == 'true' }}
+        uses: risu729/wrangler-deploy-action@v4.2.0
+        with:
+          mode: production
+          working-directory: workers/recludat
+          worker: recludat
+          build-mode: production
+          production-strategy: versions
+          deploy-triggers: 'true'
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          secrets-json: ${{ steps.settings.outputs.json }}
+      - name: Verify the bindings, exports and traffic of the release
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MCP_HOST: ${{ secrets.MCP_HOST }}
+          LUSTRET_WORKER_ID: ${{ vars.LUSTRET_WORKER_ID }}
+          VERSION: ${{ steps.worker.outputs.version-id }}
+          DEPLOYMENT: ${{ steps.worker.outputs.deployment-id }}
+        run: mise exec -- node scripts/deploy.mjs verify
+      - name: Apply the log settings
+        if: ${{ steps.current.outputs.release == 'true' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: mise exec -- node scripts/deploy.mjs logs
+      - name: Record the deployed commit
+        if: ${{ steps.current.outputs.release == 'true' }}
+        run: |-
+          {
+            printf '### Worker deployment\n\n'
+            printf 'Commit: %s\n\n' "${GITHUB_SHA}"
+            printf 'Verified at 100%% traffic.\n'
+          } >> "${GITHUB_STEP_SUMMARY}"
+  release:
+    name: Release packages
+    needs:
+      - ci
+      - packages
+    if: ${{ github.event_name == 'push' }}
     environment: production
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -33,12 +222,10 @@ jobs:
         with:
           version: 2026.12.23
           cache: false
-      - name: Build both npm packages
-        run: mise run packages
-      - name: Test both packages and release recovery
-        run: >-
-          mise exec -- node --test
-          tests/packages.test.mjs tests/release.test.mjs
+      - name: Get both npm packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.packages.outputs.artifact }}
       - name: Release both packages at one version
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -46,6 +233,7 @@ jobs:
   actions-timeline:
     name: Generate Actions Timeline
     needs:
+      - deploy
       - release
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04

@@ -1,17 +1,16 @@
 name: CI
+# Release calls this on main before it publishes anything.
 'on':
   pull_request: {}
-  push:
-    branches:
-      - main
-  workflow_dispatch: {}
+  workflow_call: {}
 permissions: {}
 defaults:
   run:
     shell: bash
-# A newer PR push cancels the old run. A run on main completes.
+# A newer PR push cancels the old run. Every run on main completes, because a
+# release depends on it.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   checks:
@@ -58,7 +57,6 @@ jobs:
           # Test the declarations that only the production build uses.
           CLOUDFLARE_ACCOUNT_ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           LUSTRET_WORKER_ID: ffffffffffffffffffffffffffffffff
-          LOGIN_WORKERS: one=dddddddddddddddddddddddddddddddd
       - name: Validate the Worker
         uses: risu729/wrangler-deploy-action@v4.2.0
         with:
@@ -89,15 +87,12 @@ jobs:
       contents: read
       security-events: write  # Publish CodeQL results.
     uses: $/.github/workflows/codeql.yml
-  # Nothing deploys from here until one Worker replaces the deployed ones,
-  # https://github.com/risu729/recludat/issues/162. They keep their last
-  # release. This code can neither read their stored data nor talk to them.
   actions-timeline:
     name: Generate Actions Timeline
     needs:
       - checks
-      - security
-    if: ${{ !cancelled() }}
+    # On main the calling workflow does this for its whole run.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:

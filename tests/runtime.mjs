@@ -18,6 +18,7 @@ const secrets = [
   "ACCESS_AUDIENCE",
   "ENROLL_AUDIENCE",
   "OWNER_SUBJECT",
+  "LOGIN_WORKERS",
 ];
 const service = (worker, exportName) => ({ type: "worker", worker, exportName });
 const text = (value) => ({ type: "text", value });
@@ -42,7 +43,7 @@ function output(bindings, name = "recludat", runtime = dev) {
   assert.equal(config.routes, undefined);
   assert.equal(config.domains, undefined);
   const none = "0".repeat(32);
-  const { CLOUDFLARE_ACCOUNT_ID = none, LUSTRET_WORKER_ID, LOGIN_WORKERS = "" } = process.env;
+  const { CLOUDFLARE_ACCOUNT_ID = none, LUSTRET_WORKER_ID } = process.env;
   // Check the release contract before substituting synthetic local bindings.
   // The private protocol fixtures run without any connected owner account.
   const env = { ...config.env };
@@ -54,7 +55,6 @@ function output(bindings, name = "recludat", runtime = dev) {
     ASSETS: { type: "assets" },
     ACCOUNT_ID: text(CLOUDFLARE_ACCOUNT_ID),
     LUSTRET_WORKER_ID: text(LUSTRET_WORKER_ID || none),
-    LOGIN_WORKERS: text(LOGIN_WORKERS),
   });
   assert.equal(config.triggers, undefined);
   assert.deepEqual(config.assets, { htmlHandling: "none", runWorkerFirst: true });

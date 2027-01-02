@@ -103,12 +103,12 @@ local tarballs for consumer checks. Remove the temporary output when done.
 
 ## Automatic publication and recovery
 
-The protected main push runs independently of CI. Check the pull request before
-merging. The workflow serializes releases, builds and tests both packages on a
-GitHub-hosted runner and uses the `production` environment. The release job has
-`contents: write` for the tag, Git notes and GitHub Release, and
-`id-token: write` for npm trusted publishing and provenance. It uses no npm
-secret or Cloudflare credential.
+The workflow calls CI and CodeQL and releases only after both pass. Releases run
+one at a time. One job builds and tests both packages on a GitHub-hosted
+runner without a cache, and the release job publishes exactly these files. It
+uses the `production` environment and has `contents: write` for the tag, Git
+notes and GitHub Release, and `id-token: write` for npm trusted publishing and
+provenance. It uses no npm secret or Cloudflare credential.
 
 [semantic-release](../.releaserc.json) derives a single version from the
 commits since the previous release. The first release is `1.0.0`.
@@ -138,13 +138,14 @@ ordinary `docs:`, `test:` or `chore:` commits do not trigger publication.
    unfinished. Recovery requires a retry, a lightweight tag on the push commit
    and the matching default-channel Git note from semantic-release. The note
    protects against stray tags. Anyone able to write both tags and notes remains
-   trusted. A retry rebuilds the same commit, checks npm integrity and `latest`,
-   and verifies registry signatures and signed npm provenance with
-   `npm audit signatures`. The certificate must identify this repository's main
-   release workflow. The statement must match the archive, repository, workflow,
-   main ref, builder and commit. Only missing packages are published. Recovery
-   uses GitHub-generated notes for the existing tag. Re-run a blocked newer main
-   push afterwards.
+   trusted. A retry of the job takes the same files, and one of all jobs builds
+   the same commit again. The files are kept for 30 days. A retry checks npm
+   integrity and `latest`, and verifies registry signatures and signed npm
+   provenance with `npm audit signatures`. The certificate must identify this
+   repository's main release workflow. The statement must match the archive,
+   repository, workflow, main ref, builder and commit. Only missing packages are
+   published. Recovery uses GitHub-generated notes for the existing tag. Re-run
+   a blocked newer main push afterwards.
 4. The tag and Git note are separate pushes. A failure between them needs
    maintainer review before retrying. Also review a missing original run or
    any mismatch in bytes, signatures or provenance.

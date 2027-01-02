@@ -11,6 +11,22 @@ readiness.
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 - [Managed username comparisons, December 21](managed-comparison.md)
 
+## January 2, 2027 · One build for the Worker and the packages
+
+The Worker had been bundled twice, by esbuild and again by Vite. Vite alone now
+takes the sources, and a [plugin](../../workers/recludat/vite.config.ts) stops
+the build at a source that may not be in the Worker. Its code shrank from 947 to
+858 kB. Each push to main compiled the Rust code three times. The
+[release workflow](../../.github/workflows/release.yml) compiles it twice, once
+in CI with its cache and once without any for everything that is published.
+
+npm
+[looks at the calling workflow](https://docs.npmjs.com/trusted-publishers/) if
+one workflow calls another. Therefore `release.yml` calls CI, and its name, the
+push event and the provenance stay as they were. A release started by the end of
+CI would have had another event, and its commit could be newer than the checked
+one.
+
 ## January 2, 2027 · Aliases for Workers that sign in
 
 Items release to an [alias](../design.md#logins-for-workers) instead of a Worker
