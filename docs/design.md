@@ -437,7 +437,7 @@ plain value. It names no other item and no other Worker.
 | `ok` | The answer has `logins` or `assertion`. |
 | `none` | No item matches the page and releases a login, or for `assertion` a passkey, to this Worker. |
 | `missing` | An item lacks what it releases. `field` names it. |
-| `unsupported` | The match cannot be decided, a value cannot be used, several passkeys fit, or the mark of an item is wrong. |
+| `unsupported` | The match cannot be decided, a value cannot be used, several passkeys fit, or the `kogane` field of an item is wrong. |
 | `refused` | The token, the Worker, the property or the options are wrong, or no released passkey fits the options. |
 | `disconnected` | Only a new enrollment by the owner helps. |
 | `unavailable` | Try again later. |
@@ -452,11 +452,20 @@ plain value. It names no other item and no other Worker.
 - A released field must occur once. One that looks like a seed for one-time
   codes is `unsupported`. So is an item with several passkeys, or one whose
   passkey counts its uses.
-- If an item that surely matches the page has a `kogane` field that is hidden,
-  occurs twice or does not have the form above, the whole answer is
-  `unsupported`, for every listed Worker. A mistake then does not look like a
-  missing item. If the item only may match, it is left out instead, because it
-  would stop every page.
+- A mistake in the `kogane` field of an item that surely matches the page
+  reaches only the Workers that it can concern. One in the entry of another
+  Worker, such as `<other ID>+card=`, is ignored. One in the entry of the
+  calling Worker, or in any wrong entry with its ID, makes the whole answer
+  `unsupported`. So does text without a correct ID after the caller's entry,
+  such as `password` in `<Worker ID>+username,password`, because it may belong
+  to the release. Any other mistake that does not tell which Worker it means,
+  such as `main+password`, stops the answer only if that would be `none`. It
+  then does not look like a missing item. A field that is hidden or occurs twice
+  is a mistake as a whole, and names a Worker if its ID is in it.
+- An empty `kogane` field releases nothing and is no mistake, so clearing it
+  takes a release back. If an item only may match the page, its mistakes are
+  ignored, because they would stop every page. A correct entry for the caller
+  still counts there as a released item.
 - One released item that is `unsupported`, or `missing` something that the call
   would use, stops the whole answer, also if the site names the passkey of
   another item.

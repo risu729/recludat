@@ -106,18 +106,18 @@ test("A Worker gets every login for its page that is released to it, and no othe
     assert.deepEqual(await ask([item({ fields: [released(...mark)] })]), ok(login()));
 });
 
-test("A wrong mark stops the answer", async () => {
+// This one may be for any page, so it must not stop them all.
+async function possible(fields) {
+  const wrong = item({ fields, uris: [regex] });
+  assert.deepEqual(await ask([own(), wrong]), ok(login()));
+  assert.deepEqual(await ask([wrong]), none);
+}
+
+test("A mistake that names the asking Worker stops its answer", async () => {
   for (const mark of [
-    [released("main")],
-    [released("")],
-    [text("kogane", null)],
-    [released(worker.slice(1))],
-    [released(worker + "0")],
     [released(worker)],
-    [released(other, withPassword(worker))],
-    [released(withPassword(worker), "")],
-    [released(worker.slice(0, 16) + " " + worker.slice(16))],
-    [released("A".repeat(32))],
+    [released(other + "+totp", worker)],
+    [released(worker + "0")],
     [released("worker:" + worker)],
     [released(worker + ":password")],
     [released("password+" + worker)],
@@ -133,16 +133,85 @@ test("A wrong mark stops the answer", async () => {
     [released(worker + "+card=a+card=b")],
     [released(worker + "+card+card=b")],
     [released(worker + "+totp", withPassword(worker))],
+    // A comma that belongs to a release, or one that is missing.
+    [released(worker + "+username", "password")],
+    [released(worker + "+password+card=a", "b", withPassword(other))],
+    [released(withPassword(worker), "")],
+    [released(other + "+username", worker + "+username", "password")],
+    [released(withPassword(other) + " " + withPassword(worker))],
+    [released(withPassword(other) + "\n" + withPassword(worker))],
     [released(withPassword(worker)), released(withPassword(worker))],
+    [released(withPassword(other)), released(withPassword(worker))],
     [hidden("kogane", withPassword(worker))],
+  ]) {
+    assert.deepEqual(await ask([own(), item({ fields: mark })]), unsupported);
+    assert.deepEqual(await ask([item({ fields: mark })]), unsupported);
+    await possible(mark);
+  }
+  // An ID in the wrong letter case still names its Worker.
+  const id = "a".repeat(32);
+  const right = item({ fields: [released(withPassword(id))] });
+  const asked = loginRequest({ url });
+  for (const field of [released, (value) => hidden("kogane", value)]) {
+    const wrong = item({ fields: [field(withPassword(id.toUpperCase()))] });
+    assert.deepEqual(await collect(provider([right, wrong]), asked, id), unsupported);
+  }
+});
+
+test("A mistake that may be for any Worker counts only if nothing else answers", async () => {
+  const signer = item({ fields: [released(worker + "+passkey")] });
+  for (const mark of [
+    [released("main")],
+    [released(worker.slice(1))],
+    [released(worker.slice(0, 16) + " " + worker.slice(16))],
+    [released("A".repeat(32))],
+    [released(withPassword(other), "")],
+    [released(withPassword(other)), released(withPassword(other))],
+    [hidden("kogane", withPassword(other))],
+    [hidden("kogane", null)],
     [{ ...released(withPassword(worker)), code: true }],
+    [{ name: "kogane", value: "true", type: 2 }],
     [{ name: "kogane", value: null, type: 3 }],
   ]) {
-    const wrong = { fields: mark };
-    assert.deepEqual(await ask([own(), item(wrong)]), unsupported);
-    // This one may be for any page, so it must not stop them all.
-    assert.deepEqual(await ask([own(), item({ ...wrong, uris: [regex] })]), ok(login()));
-    assert.deepEqual(await ask([item({ ...wrong, uris: [regex] })]), none);
+    const wrong = item({ fields: mark });
+    assert.deepEqual(await ask([wrong]), unsupported);
+    assert.deepEqual(await ask([item(), wrong, signer]), unsupported);
+    assert.deepEqual(await ask([own(), wrong]), ok(login()));
+    // It hides no other reason.
+    const missing = { status: "missing", field: "pin" };
+    assert.deepEqual(await ask([own({ also: "+pin" }), wrong]), missing);
+    await possible(mark);
+  }
+  // The rest of the same field still counts.
+  for (const ids of [
+    ["main", withPassword(worker)],
+    [other + "+card=a", "b", withPassword(worker)],
+    [withPassword(worker), other + "+card=a", "b"],
+  ]) {
+    const fields = [released(...ids)];
+    assert.deepEqual(await ask([item({ fields })]), ok(login()));
+    assert.deepEqual(await ask([item({ fields, uris: [regex] })]), unsupported);
+  }
+});
+
+test("A mistake in the entry of another Worker changes nothing", async () => {
+  for (const wrong of ["", "+", "+kogane", "+card=", "+password=x", "+totp+totp"]) {
+    const entry = other + wrong;
+    assert.deepEqual(await ask([item({ fields: [released(entry)] })]), none);
+    const both = item({ fields: [released(entry, withPassword(worker))] });
+    assert.deepEqual(await ask([both]), ok(login()));
+    const asked = loginRequest({ url });
+    assert.deepEqual(await collect(provider([both]), asked, other), unsupported);
+  }
+  const twice = item({ fields: [released(withPassword(other), other, withPassword(worker))] });
+  assert.deepEqual(await ask([twice]), ok(login()));
+});
+
+test("A cleared mark releases nothing and is no mistake", async () => {
+  for (const value of [null, ""]) {
+    const cleared = item({ fields: [text("kogane", value)] });
+    assert.deepEqual(await ask([cleared]), none);
+    assert.deepEqual(await ask([cleared, own()]), ok(login()));
   }
 });
 
@@ -300,6 +369,10 @@ test("Vault signs with the one released passkey that fits, and with no other", a
   ])
     assert.deepEqual(await signed(items), none);
   assert.deepEqual(await signed([held(mine)]), { status: "missing", field: "passkey" });
+  // A mistake counts as for a login.
+  assert.deepEqual(await signed([held(mine, one), held(worker, two)]), unsupported);
+  assert.deepEqual(await signed([held("main+passkey", one)]), unsupported);
+  assert.equal((await signed([held(mine, one), held("main+passkey", two)])).status, "ok");
   for (const items of [
     [held(mine, one, two)],
     [held(mine, one), held(mine, two)],

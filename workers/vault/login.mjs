@@ -78,65 +78,92 @@ function candidates(items, { url, uriContext }) {
   return found;
 }
 
+const readable = ({ type, code }) => Object.values(fieldType).includes(type) && !code;
+const textAt = async (provider, item, index) =>
+  (await readField(provider, item.id, "custom." + index, false, 0)).value || undefined;
+
 // The value of a text or hidden field that occurs once, or undefined if it has
 // none. What looks like a seed for one-time codes is never returned as text.
 async function custom(provider, item, name) {
   const index = item.fields.findIndex((field) => field.name === name);
   if (index < 0) return undefined;
-  const { type, code } = item.fields[index];
   if (item.fields.some((field, other) => other !== index && field.name === name))
     stop("unsupported");
-  if (!Object.values(fieldType).includes(type) || code) stop("unsupported");
-  return (await readField(provider, item.id, "custom." + index, false, 0)).value || undefined;
+  if (!readable(item.fields[index])) stop("unsupported");
+  return await textAt(provider, item, index);
 }
 
-// Every Worker that a mark names, with the names of what it may get, or
-// undefined if the mark is wrong. A name has the text that the mark gives it,
-// or undefined.
-function parse(value) {
-  const released = new Map();
-  for (const entry of value.split(",")) {
-    const [id, ...rest] = entry.split("+").map((part) => part.trim());
-    if (!workerId.test(id) || released.has(id) || rest.length === 0) return undefined;
-    const names = new Map();
-    for (const part of rest) {
-      const [name, ...text] = part.split("=");
-      const fixed = text.length > 0 ? text.join("=").trim() : undefined;
-      const key = name.trim();
-      if (!key || key === mark || names.has(key)) return undefined;
-      if (fixed === "" || (fixed && parts.includes(key))) return undefined;
-      names.set(key, fixed);
-    }
-    released.set(id, names);
+// The names of what one entry of a mark releases, or undefined if the entry is
+// wrong. A name has the text that the mark gives it, or undefined.
+function namesOf(entry) {
+  if (entry.length === 0) return undefined;
+  const names = new Map();
+  for (const part of entry) {
+    const [name, ...text] = part.split("=");
+    const fixed = text.length > 0 ? text.join("=").trim() : undefined;
+    const key = name.trim();
+    if (!key || key === mark || names.has(key)) return undefined;
+    if (fixed === "" || (fixed && parts.includes(key))) return undefined;
+    names.set(key, fixed);
   }
-  return released;
-}
-
-// What the owner released to this Worker, or undefined. If the item is for this
-// page but its mark is wrong, the whole answer stops, so that a mistake does not
-// look like a missing item. One that is only a possible match would stop every
-// page.
-async function releasedTo(provider, { item, sure }, worker) {
-  const marks = item.fields.filter((field) => field.name === mark);
-  if (marks.length === 0) return undefined;
-  const readable = marks.length === 1 && marks[0].type === fieldType.text && !marks[0].code;
-  const value = readable ? await custom(provider, item, mark) : undefined;
-  const released = value && parse(value);
-  if (!released && sure) stop("unsupported");
-  const names = released?.get(worker);
-  if (names && !sure) stop("unsupported");
   return names;
 }
 
+// What a mark says to one Worker. `names` is what it releases to it. `wrong`
+// tells of a mistake that concerns this Worker, and `unclear` of one that may
+// concern any. A mistake in the entry of another Worker is not its business,
+// unless this one's ID is in there, as after a forgotten comma. Text without an
+// ID belongs to the entry before it, because its comma may be part of a release.
+function read(value, worker) {
+  let names;
+  let unclear = false;
+  let owner;
+  for (const entry of value.split(",")) {
+    const [id, ...rest] = entry.split("+").map((part) => part.trim());
+    const known = workerId.test(id);
+    if (known) owner = id;
+    const released = known ? namesOf(rest) : undefined;
+    if (!released && (owner === worker || entry.toLowerCase().includes(worker)))
+      return { wrong: true };
+    if (id === worker) {
+      if (names) return { wrong: true };
+      names = released;
+    }
+    unclear ||= !known;
+  }
+  return { names, unclear };
+}
+
+async function readMarks(provider, item, worker) {
+  const marks = [...item.fields.entries()].filter(([, field]) => field.name === mark);
+  const values = [];
+  for (const [index, field] of marks)
+    if (readable(field)) values.push((await textAt(provider, item, index)) ?? "");
+  const proper = marks.every(([, { type, code }]) => type === fieldType.text && !code);
+  // A cleared field takes back what it released.
+  if (marks.length === 0 || (proper && values.every((value) => value === ""))) return {};
+  if (proper && marks.length === 1) return read(values[0], worker);
+  return values.some((value) => value.toLowerCase().includes(worker))
+    ? { wrong: true }
+    : { unclear: true };
+}
+
+// The items that release something to this Worker. A mistake that names the
+// Worker stops the whole answer. One that may be meant for any Worker counts
+// only if nothing else answers, so that it does not look like a missing item.
+// An item that is only a possible match would stop every page, so its mistakes
+// do not count.
 async function choose(provider, request, worker) {
   const chosen = [];
+  let unclear = false;
   const context = { ...request, uriContext: provider.uriContext };
-  for (const candidate of candidates(provider.items, context)) {
-    const names = await releasedTo(provider, candidate, worker);
-    if (names) chosen.push({ item: candidate.item, names });
+  for (const { item, sure } of candidates(provider.items, context)) {
+    const marked = await readMarks(provider, item, worker);
+    if (sure ? marked.wrong : marked.names) stop("unsupported");
+    if (marked.names) chosen.push({ item, names: marked.names });
+    unclear ||= sure && marked.unclear === true;
   }
-  if (chosen.length === 0) stop("none");
-  return chosen;
+  return { chosen, unclear };
 }
 
 async function currentCode(provider, item, now) {
@@ -170,12 +197,14 @@ async function values(provider, { item, names }, now) {
 }
 
 const answering = (work) => async (provider, request, worker, binding) => {
+  let unclear = false;
   try {
-    const chosen = await choose(provider, request, worker);
-    return { status: "ok", ...(await work(provider, request, chosen, binding)) };
+    const found = await choose(provider, request, worker);
+    ({ unclear } = found);
+    return { status: "ok", ...(await work(provider, request, found.chosen, binding)) };
   } catch (error) {
-    if (error instanceof Stop) return error.answer;
-    throw error;
+    if (!(error instanceof Stop)) throw error;
+    return unclear && error.answer.status === "none" ? { status: "unsupported" } : error.answer;
   }
 };
 
