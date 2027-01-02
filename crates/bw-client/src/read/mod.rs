@@ -4,13 +4,17 @@ use std::collections::{HashMap, HashSet};
 
 use bitwarden_core::Client;
 use bitwarden_vault::{Cipher, CipherType, CipherView};
-use recludat_core::error::Denied;
+use recludat_core::{
+    error::Denied,
+    search::{Found, Search},
+};
 use serde_json::{Value, json};
 use wire_types::MAX_ITEMS;
 
 mod code;
 mod management;
 mod newer;
+mod search;
 mod values;
 
 pub(crate) use code::current_code;
@@ -68,6 +72,11 @@ pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
         Some(read) => read.start(&client, account.ciphers.len())?,
         None => Vec::new(),
     };
+    // The rows that match, and how many items do not open.
+    let mut search = match &account.management {
+        Some(Read::Search { filter, .. }) => Some((Search::new(filter), 0_usize)),
+        _ => None,
+    };
     let mut ciphers = HashMap::new();
     let mut projected = HashSet::new();
     for cipher in account.ciphers {
@@ -84,7 +93,13 @@ pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
             // One item of a newer type that does not open must not block the
             // account. Null keeps its place, so that the host can count it.
             Err(_) if is_newer(cipher.r#type) => {
-                items.push(Value::Null);
+                match &mut search {
+                    Some((search, unopened)) => {
+                        search.skip();
+                        *unopened += 1;
+                    }
+                    None => items.push(Value::Null),
+                }
                 continue;
             }
             Err(error) => return Err(error),
@@ -95,13 +110,27 @@ pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
             if !projected.insert(id) {
                 return Err(Denied);
             }
-            items.push(read.project(&view, &cipher)?);
+            let detail = read.project(&view, &cipher)?;
+            match &mut search {
+                Some((search, _)) => search::offer(search, &detail)?,
+                None => items.push(serde_json::to_value(detail).map_err(|_| Denied)?),
+            }
         } else {
             items.push(values::describe(&view));
             ciphers.insert(id, cipher);
         }
     }
-    let metadata = json!({"securityVersion": version, "items": items}).to_string();
+    let metadata = match search {
+        Some((search, unopened)) => {
+            let Found { rows, scanned } = search.finish();
+            json!({
+                "securityVersion": version, "items": rows,
+                "scanned": scanned, "unopened": unopened,
+            })
+        }
+        None => json!({"securityVersion": version, "items": items}),
+    };
+    let metadata = metadata.to_string();
     Ok(Session {
         client,
         ciphers,

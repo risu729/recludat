@@ -9,7 +9,9 @@ use bitwarden_vault::{
     Cipher, CipherRepromptType, CipherType, CipherView, FieldType, Folder, FolderView,
     IdentityView, UriMatchType,
 };
-use recludat_core::{card::CardNumber, error::Denied, hidden::Hidden, history, totp, uri};
+use recludat_core::{
+    card::CardNumber, error::Denied, hidden::Hidden, history, search::Filter, totp, uri,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -28,10 +30,11 @@ use super::{
     deny_unknown_fields
 )]
 pub(crate) enum Read {
-    /// The values and names that `Item` shows, without a code, dates, files and
-    /// earlier passwords. The host searches them and releases what matches.
+    /// Find items by the values and names that `Item` shows, without a code,
+    /// dates, files and earlier passwords. Only what matches is released.
     Search {
         collections: HashMap<String, String>,
+        filter: Filter,
     },
     Item {
         collections: HashMap<String, String>,
@@ -56,55 +59,55 @@ struct FolderRow {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Summary<'a> {
-    id: String,
-    name: &'a str,
-    r#type: CipherType,
-    folder_id: Option<String>,
-    organization_id: Option<String>,
-    collection_ids: Vec<String>,
-    favorite: bool,
-    revision_date: String,
-    archived: bool,
-    deleted: bool,
-    username: Option<&'a str>,
-    uris: Vec<Uri<'a>>,
-    has_totp: bool,
-    card_number: Option<CardNumber>,
+pub(super) struct Summary<'a> {
+    pub(super) id: String,
+    pub(super) name: &'a str,
+    pub(super) r#type: CipherType,
+    pub(super) folder_id: Option<String>,
+    pub(super) organization_id: Option<String>,
+    pub(super) collection_ids: Vec<String>,
+    pub(super) favorite: bool,
+    pub(super) revision_date: String,
+    pub(super) archived: bool,
+    pub(super) deleted: bool,
+    pub(super) username: Option<&'a str>,
+    pub(super) uris: Vec<Uri<'a>>,
+    pub(super) has_totp: bool,
+    pub(super) card_number: Option<CardNumber>,
 }
 
 /// A URI without text is one for an authenticator key.
 #[derive(Serialize)]
-struct Uri<'a> {
-    uri: Option<&'a str>,
-    r#match: Option<UriMatchType>,
+pub(super) struct Uri<'a> {
+    pub(super) uri: Option<&'a str>,
+    pub(super) r#match: Option<UriMatchType>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Detail<'a> {
+pub(super) struct Detail<'a> {
     #[serde(flatten)]
-    summary: Summary<'a>,
-    notes: Option<&'a str>,
-    fields: Vec<CustomField<'a>>,
-    card: Option<Card<'a>>,
-    identity: Option<Identity<'a>>,
+    pub(super) summary: Summary<'a>,
+    pub(super) notes: Option<&'a str>,
+    pub(super) fields: Vec<CustomField<'a>>,
+    pub(super) card: Option<Card<'a>>,
+    pub(super) identity: Option<Identity<'a>>,
     /// The properties of the newer item types, by the name of the type.
     #[serde(flatten)]
-    newer: BTreeMap<&'static str, Option<Map<String, Value>>>,
-    passkeys: Vec<Passkey<'a>>,
-    totp: Option<CurrentCode>,
+    pub(super) newer: BTreeMap<&'static str, Option<Map<String, Value>>>,
+    pub(super) passkeys: Vec<Passkey<'a>>,
+    pub(super) totp: Option<CurrentCode>,
     #[serde(flatten)]
-    record: Option<Record<'a>>,
+    pub(super) record: Option<Record<'a>>,
     /// Names that several custom fields share. Hidden fields count too.
     #[serde(skip_serializing_if = "Option::is_none")]
-    repeated: Option<HashSet<&'a str>>,
+    pub(super) repeated: Option<HashSet<&'a str>>,
 }
 
 /// What only the read of one item needs.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Record<'a> {
+pub(super) struct Record<'a> {
     /// The built-in values that are never shown, by the name that a change
     /// uses. Null means that there is none.
     hidden: BTreeMap<&'static str, Option<Hidden>>,
@@ -168,17 +171,17 @@ impl<'a> Earlier<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Passkey<'a> {
-    rp_id: &'a str,
-    rp_name: Option<&'a str>,
-    user_name: Option<&'a str>,
-    user_display_name: Option<&'a str>,
-    creation_date: String,
+pub(super) struct Passkey<'a> {
+    pub(super) rp_id: &'a str,
+    pub(super) rp_name: Option<&'a str>,
+    pub(super) user_name: Option<&'a str>,
+    pub(super) user_display_name: Option<&'a str>,
+    pub(super) creation_date: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Card<'a> {
+pub(super) struct Card<'a> {
     cardholder_name: Option<&'a str>,
     brand: Option<&'a str>,
     exp_month: Option<&'a str>,
@@ -187,7 +190,7 @@ struct Card<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Identity<'a> {
+pub(super) struct Identity<'a> {
     title: Option<&'a str>,
     first_name: Option<&'a str>,
     middle_name: Option<&'a str>,
@@ -234,26 +237,36 @@ impl<'a> From<&'a IdentityView> for Identity<'a> {
 }
 
 #[derive(Serialize)]
-struct CustomField<'a> {
-    r#type: &'static str,
-    name: Option<&'a str>,
+pub(super) struct CustomField<'a> {
+    pub(super) r#type: &'static str,
+    pub(super) name: Option<&'a str>,
     #[serde(rename = "linkedId", skip_serializing_if = "Option::is_none")]
-    linked_id: Option<u32>,
+    pub(super) linked_id: Option<u32>,
     #[serde(flatten)]
-    content: Content<'a>,
+    pub(super) content: Content<'a>,
 }
 
 /// Every field has either a readable value or what `Hidden` tells.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Content<'a> {
+pub(super) enum Content<'a> {
     Value(FieldValue<'a>),
     Hidden(Option<Hidden>),
 }
 
+impl Content<'_> {
+    pub(super) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Value(FieldValue::Text(text)) => *text,
+            Self::Value(FieldValue::Linked(text)) => text.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
-enum FieldValue<'a> {
+pub(super) enum FieldValue<'a> {
     Text(Option<&'a str>),
     /// Null if the stored value is neither true nor false.
     Boolean(Option<bool>),
@@ -349,9 +362,13 @@ impl Read {
         }
     }
 
-    pub(super) fn project(&self, item: &CipherView, stored: &Cipher) -> Result<Value, Denied> {
+    pub(super) fn project<'a>(
+        &self,
+        item: &'a CipherView,
+        stored: &Cipher,
+    ) -> Result<Detail<'a>, Denied> {
         let collections = match self {
-            Self::Search { collections } | Self::Item { collections, .. } => collections,
+            Self::Search { collections, .. } | Self::Item { collections, .. } => collections,
             Self::Folders { .. } => return Err(Denied),
         };
         let login = match item.r#type {
@@ -571,6 +588,11 @@ impl Read {
                 // text can be a copy of the secret there.
                 _ => Content::Hidden(conceal(raw)),
             };
+            // No part of a URL with credentials is described.
+            let content = match content.text() {
+                Some(text) if !uri::is_plain(text) => Content::Hidden(Some(Hidden::unknown())),
+                _ => content,
+            };
             detail.fields.push(CustomField {
                 r#type: match field.r#type {
                     FieldType::Text => "text",
@@ -586,6 +608,6 @@ impl Read {
                 content,
             });
         }
-        serde_json::to_value(detail).map_err(|_| Denied)
+        Ok(detail)
     }
 }

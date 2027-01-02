@@ -71,6 +71,7 @@ function choice(pkg) {
     case "MIT/Apache-2.0":
     case "Unlicense OR MIT":
     case "BSD-2-Clause OR Apache-2.0 OR MIT":
+    case "Zlib OR Apache-2.0 OR MIT":
       return "MIT";
     case "(MIT OR Apache-2.0) AND Unicode-3.0":
       return "MIT AND Unicode-3.0";
@@ -164,7 +165,8 @@ export function thirdPartyNotices(crate) {
       ["MIT OR Apache-2.0", "Apache-2.0 OR MIT"].includes(pkg.license);
     if (missingFiles) license = "Apache-2.0";
     if (license.startsWith("MIT")) {
-      let document = licenseFile(pkg, "LICENSE-MIT", "LICENSE_MIT", "LICENSE", "LICENSE.txt");
+      const names = ["LICENSE-MIT", "LICENSE-MIT.md", "LICENSE_MIT", "LICENSE", "LICENSE.txt"];
+      let document = licenseFile(pkg, ...names);
       if (pkg.name === "chrono") {
         const [intro, terms] = document.split("~~~~");
         document = `${intro.split("[1]:")[0].trim()}\n${terms}`.trim();

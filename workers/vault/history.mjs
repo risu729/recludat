@@ -6,7 +6,6 @@
 import { openCopies, openNames } from "../provider.mjs";
 import { generation } from "../ticket.mjs";
 import { secretNames, slots } from "../values.mjs";
-import { shownField } from "../visible.mjs";
 import { check, exact } from "../wire.mjs";
 import { log } from "../log.mjs";
 import { manage, snapshotOf } from "./management.mjs";
@@ -107,10 +106,7 @@ async function describeFolder(copies, found, open) {
 }
 
 async function describeItem(copies, found, open) {
-  const opened = await open(openCopies, found, copies);
-  const [current, ...views] = opened.map(
-    (view) => view && { ...view, fields: view.fields.map(shownField) },
-  );
+  const [current, ...views] = await open(openCopies, found, copies);
   check(current);
   return (index) => ({
     readable: views[index] !== null,
