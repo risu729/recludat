@@ -17,7 +17,8 @@ import {
   normalizeBitwardenProfile,
 } from "./environment.js";
 import { bitwardenEmail } from "./email.js";
-import { failure, type BitwardenErrorCode, type BitwardenResult } from "./errors.js";
+import { failure, type BitwardenResult } from "./errors.js";
+import { exchange, ExchangeError } from "./http.js";
 import {
   encryptedSyncEnvelopeSchema,
   parsePreloginResponse,
@@ -85,119 +86,28 @@ export function createBitwardenTransport(
     bodyless: readonly number[] = [],
   ): Promise<BitwardenResult<T>> {
     if (signal !== undefined && !(signal instanceof AbortSignal)) return failure("invalid-request");
-    if (signal?.aborted) return failure("cancelled");
-    const controller = new AbortController();
-    let stopCode: BitwardenErrorCode | undefined;
-    const { promise: stopped, reject: rejectStopped } = Promise.withResolvers<never>();
-    function stop(code: "cancelled" | "timeout") {
-      if (stopCode) return;
-      stopCode = code;
-      // Caller reasons may contain secrets; never propagate them to fetch or errors.
-      controller.abort();
-      rejectStopped(undefined);
-    }
-    const cancel = () => stop("cancelled");
-    signal?.addEventListener("abort", cancel, { once: true });
-    const timer = setTimeout(() => stop("timeout"), timeoutMs);
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    let responseBody: ReadableStream<Uint8Array> | null = null;
-    let finished = false;
+    const headers = {
+      ...init.headers,
+      "Bitwarden-Client-Version": BITWARDEN_READ_PROTOCOL.clientVersion,
+      "Device-Type": String(BITWARDEN_READ_PROTOCOL.deviceType),
+    };
     try {
-      const pending = fetchResponse(url, {
-        ...init,
-        headers: {
-          ...init.headers,
-          "Bitwarden-Client-Version": BITWARDEN_READ_PROTOCOL.clientVersion,
-          "Device-Type": String(BITWARDEN_READ_PROTOCOL.deviceType),
+      const data = await exchange(
+        url,
+        { ...init, headers },
+        { fetch: fetchResponse, signal, timeoutMs, redirect: "error" },
+        async (response, json) => {
+          const { status } = response;
+          if (!acceptedStatuses.includes(status)) throw new ExchangeError("http-error", status);
+          // ASP.NET answers a null result with an empty 204; only callers that accept it see it.
+          const empty = status === 204 || bodyless.includes(status);
+          return parse(empty ? null : await json(maxResponseBytes), status);
         },
-        signal: controller.signal,
-        redirect: "error",
-        credentials: "omit",
-        cache: "no-store",
-        referrerPolicy: "no-referrer",
-      });
-      // Even a non-cooperative injected fetch must not leave a late body open.
-      void pending.then(
-        (response) => {
-          if (controller.signal.aborted) void response.body?.cancel().catch(() => {});
-          return undefined;
-        },
-        () => undefined,
       );
-      const response = await Promise.race([pending, stopped]);
-      responseBody = response.body;
-      if (
-        response.redirected ||
-        (response.status >= 300 && response.status < 400) ||
-        (response.url && response.url !== url)
-      )
-        return failure("redirect");
-      if (!acceptedStatuses.includes(response.status))
-        return failure("http-error", response.status);
-      // ASP.NET answers a null result with an empty 204; only callers that accept it see it.
-      if (response.status === 204 || bodyless.includes(response.status)) {
-        const data = parse(null, response.status);
-        return data === undefined ? failure("invalid-response") : { ok: true, data };
-      }
-      const contentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
-      if (!contentType || !/^application\/(?:json|[a-z0-9!#$&^_.+-]+\+json)$/.test(contentType))
-        return failure("invalid-response");
-      const length = response.headers.get("content-length");
-      if (length !== null) {
-        if (!/^\d+$/.test(length) || !Number.isSafeInteger(Number(length)))
-          return failure("invalid-response");
-        if (Number(length) > maxResponseBytes) return failure("response-too-large");
-      }
-      if (!responseBody) return failure("invalid-response");
-      reader = responseBody.getReader();
-      const decoder = new TextDecoder("utf-8", { fatal: true });
-      const parts: string[] = [];
-      let part = "";
-      let bytes = 0;
-      let chunks = 0;
-      // Sequential reads enforce the byte budget before decoding or JSON allocation.
-      for (let chunk = await Promise.race([reader.read(), stopped]); !chunk.done;) {
-        if (!(chunk.value instanceof Uint8Array)) return failure("invalid-response");
-        bytes += chunk.value.byteLength;
-        if (bytes > maxResponseBytes) return failure("response-too-large");
-        try {
-          part += decoder.decode(chunk.value, { stream: true });
-        } catch {
-          return failure("invalid-response");
-        }
-        // Tiny chunks must not allocate one retained string-array entry per byte.
-        if (part.length >= 65536) {
-          parts.push(part);
-          part = "";
-        }
-        chunks += 1;
-        if (chunks % 256 === 0) {
-          // Yield a task so an immediately readable stream cannot starve abort/timeout.
-          await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, 0)), stopped]);
-        }
-        chunk = await Promise.race([reader.read(), stopped]);
-      }
-      finished = true;
-      let decoded: unknown;
-      try {
-        parts.push(part + decoder.decode());
-        decoded = JSON.parse(parts.join(""));
-      } catch {
-        return failure("invalid-response");
-      }
-      const data = parse(decoded, response.status);
       return data === undefined ? failure("invalid-response") : { ok: true, data };
-    } catch {
-      return failure(stopCode ?? "network");
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", cancel);
-      if (reader) {
-        if (!finished) void reader.cancel().catch(() => {});
-        reader.releaseLock();
-      } else if (responseBody) void responseBody.cancel().catch(() => {});
-      // Stop the browser fetch/body after any rejection, including header/schema failures.
-      controller.abort();
+    } catch (error) {
+      if (error instanceof ExchangeError) return failure(error.code, error.status);
+      return failure("network");
     }
   }
 

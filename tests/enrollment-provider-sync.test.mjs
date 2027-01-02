@@ -6,6 +6,7 @@ import { Log, LogLevel, Miniflare } from "miniflare";
 import { accountProfile, syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { admitProviderSession, refreshProvider } from "../enrollment/provider-sync.mjs";
+import { reasonOf } from "../workers/wire.mjs";
 import { prepare, rawFixture } from "./fixtures.mjs";
 import { fixture, text } from "./runtime.mjs";
 
@@ -273,6 +274,38 @@ test("Sync refuses malformed, partial, mismatched or redirected data and honors 
   await assert.rejects(refreshProvider(session, options), denied);
   await assert.rejects(refreshProvider(session, options), denied);
   assert.equal(calls, 1);
+});
+
+test("The log learns why a request ended, without the text of a foreign error", async (t) => {
+  const { session, sync } = active();
+  const large = JSON.stringify(sync) + " ".repeat(16 * 1024 * 1024);
+  const json = { headers: { "Content-Type": "application/json" } };
+  const endings = [
+    [() => new Response(null, { status: 503 }), "sync: status 503"],
+    [() => Response.redirect(syncUrl), "sync: redirected"],
+    [
+      () => new Response("{}", { headers: { "Content-Type": "text/html" } }),
+      "sync: invalid-response",
+    ],
+    [() => new Response("{", json), "sync: invalid-response"],
+    [() => new Response(large, json), "sync: response-too-large"],
+    [() => Promise.reject(new TypeError("must be withheld")), "sync: TypeError"],
+  ];
+  const ends = (options, reason) =>
+    assert.rejects(refreshProvider(session, options), (error) => {
+      assert.equal(error.message, "unavailable");
+      assert.equal(reasonOf(error), reason);
+      return true;
+    });
+  for (const [answer, reason] of endings) await ends({ fetch: async () => answer() }, reason);
+  const signal = AbortSignal.abort(new Error("must be withheld"));
+  await ends({ signal, fetch: assert.fail }, "sync: aborted");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const fetch = () => {
+    queueMicrotask(() => t.mock.timers.tick(15_000));
+    return new Promise(() => {});
+  };
+  await ends({ fetch }, "sync: no answer in time");
 });
 
 test("The standalone Sync adapter performs renewal in workerd with no SDK or browser transport", async () => {

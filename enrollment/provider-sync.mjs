@@ -1,7 +1,6 @@
 // The account of one session: the access-token read, the refresh grant and the fixed changes at
-// the end of this file. Its fetch runs in workerd, where redirect: "manual"
-// lets us reject every redirect before following it. Do not import the
-// extension's password transport here.
+// the end of this file. Its fetch runs in workerd. Do not import the extension's
+// password transport here, only the exchange that both share.
 import { bitwardenEndpoints } from "../packages/provider/src/environment.ts";
 import {
   cipherDto,
@@ -11,6 +10,7 @@ import {
   record,
   tokenClaims,
 } from "../packages/provider/src/account-response.ts";
+import { exchange, ExchangeError } from "../packages/provider/src/http.ts";
 import { check, concealed, exact, step, unavailable } from "../workers/wire.mjs";
 import { complete, contentOf, digestOf, foldersOf } from "../workers/cipher.mjs";
 import { protocolHeaders, PROVIDER_RESPONSE_LIMIT } from "./provider-protocol.mjs";
@@ -18,69 +18,19 @@ import { admitProviderSession, prepareAccount, sessionTokens } from "./provider-
 
 export { admitProviderSession };
 
-async function readJson(response, url, limit) {
+const json = (limit) => (response, body) => {
   check(response.status === 200, "status " + response.status);
-  check(!response.redirected && (!response.url || response.url === url), "redirected");
-  const type = response.headers.get("Content-Type")?.split(";")[0]?.trim();
-  check(/^application\/(?:json|[a-z0-9!#$&^_.+-]+\+json)$/iu.test(type));
-  const size = response.headers.get("Content-Length");
-  check(size === null || (/^\d+$/u.test(size) && Number(size) <= limit));
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  const reader = response.body.getReader();
-  let length = 0;
-  let text = "";
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      check(chunk.value instanceof Uint8Array && chunk.value.length > 0);
-      length += chunk.value.byteLength;
-      check(length <= limit);
-      text += decoder.decode(chunk.value, { stream: true });
-    }
-    return JSON.parse(text + decoder.decode());
-  } finally {
-    reader.releaseLock();
-  }
-}
+  return body(limit);
+};
 
+const endings = { cancelled: "aborted", timeout: "no answer in time", redirect: "redirected" };
 async function request(url, init, { fetch, signal, clientId }, read) {
-  check(!signal?.aborted);
-  const controller = new AbortController();
-  const { promise, reject } = Promise.withResolvers();
-  const stop = (reason) => {
-    controller.abort();
-    reject(unavailable(reason));
-  };
-  const aborted = () => stop("aborted");
-  const timer = setTimeout(() => stop("no answer in time"), 15_000);
-  signal?.addEventListener("abort", aborted, { once: true });
+  const headers = { Accept: "application/json", ...protocolHeaders(clientId), ...init.headers };
+  const options = { fetch, signal, timeoutMs: 15_000, redirect: "manual" };
   try {
-    const pending = fetch(url, {
-      ...init,
-      headers: {
-        Accept: "application/json",
-        ...protocolHeaders(clientId),
-        ...init.headers,
-      },
-      signal: controller.signal,
-      credentials: "omit",
-      cache: "no-store",
-      referrerPolicy: "no-referrer",
-      redirect: "manual",
-    }).then(async (response) => {
-      try {
-        check(!controller.signal.aborted);
-        return await read(response, url);
-      } finally {
-        void response.body?.cancel().catch(() => {});
-      }
-    });
-    return await Promise.race([pending, promise]);
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", aborted);
-    controller.abort();
+    return await exchange(url, { ...init, headers }, options, read);
+  } catch (error) {
+    throw error instanceof ExchangeError ? unavailable(endings[error.code] ?? error.code) : error;
   }
 }
 
@@ -124,7 +74,7 @@ export async function refreshProvider(input, options = {}) {
         apiUrl + "/sync",
         { method: "GET", headers: { Authorization: "Bearer " + session.accessToken } },
         transport,
-        (response, url) => readJson(response, url, PROVIDER_RESPONSE_LIMIT),
+        json(PROVIDER_RESPONSE_LIMIT),
       );
       check(!signal?.aborted, "aborted");
       return prepareAccount(session, authentication(session), sync);
@@ -149,7 +99,7 @@ async function renew(session, identityUrl, transport) {
       }).toString(),
     },
     transport,
-    (response, url) => readJson(response, url, 256 * 1024),
+    json(256 * 1024),
   );
   // Keep auth-models' password and challenge schemas out of this module.
   check(reply.error === undefined && reply.token_type.toLowerCase() === "bearer");
@@ -289,7 +239,7 @@ export async function sendChange(input, change, options = {}) {
         apiUrl + "/sync",
         { method: "GET", headers },
         transport,
-        (response, url) => readJson(response, url, PROVIDER_RESPONSE_LIMIT),
+        json(PROVIDER_RESPONSE_LIMIT),
       );
       const problem = await checkEmpty(raw, change);
       if (problem) return problem;
@@ -298,7 +248,7 @@ export async function sendChange(input, change, options = {}) {
         apiUrl + "/config",
         { method: "GET", headers },
         transport,
-        (response, url) => readJson(response, url, 1024 * 1024),
+        json(1024 * 1024),
       );
       if (!offered(raw)) return "unoffered";
     } else if (change.id !== undefined) {
@@ -309,7 +259,7 @@ export async function sendChange(input, change, options = {}) {
         apiUrl + (folder ? "/folders/" : "/ciphers/") + change.id,
         { method: "GET", headers },
         transport,
-        (response, url) => readJson(response, url, 4 * 1024 * 1024),
+        json(4 * 1024 * 1024),
       );
       check(typeof raw.id === "string" && raw.id.toLowerCase() === change.id);
       const item = folder ? folderDto(raw) : cipherDto(raw, raw.type, change.id);
@@ -333,10 +283,8 @@ export async function sendChange(input, change, options = {}) {
           return fetch(...args);
         },
       },
-      async (response, url) => {
-        check(!response.redirected && (!response.url || response.url === url));
-        if (response.status >= 200 && response.status < 300) return "accepted";
-        const { status } = response;
+      ({ status }) => {
+        if (status >= 200 && status < 300) return "accepted";
         check(status >= 400 && status < 500 && status !== 408, "status " + status);
         report?.({ status });
         return "rejected";
