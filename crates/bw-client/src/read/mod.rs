@@ -6,6 +6,7 @@ use bitwarden_core::Client;
 use bitwarden_vault::{Cipher, CipherType, CipherView};
 use recludat_core::error::Denied;
 use serde_json::{Value, json};
+use wire_types::MAX_ITEMS;
 
 mod code;
 mod management;
@@ -48,7 +49,7 @@ impl Session {
 
 pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
     let account: Account = serde_json::from_str(input).map_err(|_| Denied)?;
-    if account.ciphers.len() > 10_000 || account.change.is_some() {
+    if account.ciphers.len() > MAX_ITEMS || account.change.is_some() {
         return Err(Denied);
     }
     let organizations: HashSet<_> = account

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/bw-client", "crates/credential-client", "crates/recludat-core"]
+members = ["crates/bw-client", "crates/credential-client", "crates/recludat-core", "crates/wire-types"]
 
 [workspace.package]
 version = "0.0.0"
@@ -27,9 +27,11 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.158"
 sha2 = "=0.11.3"
 thiserror = "=2.0.30"
+ts-rs = { version = "=12.0.1", features = ["no-serde-warnings"] }
 url = "=2.5.9"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
+wire-types = { path = "crates/wire-types" }
 zeroize = "=1.9.2"
 
 [workspace.lints.clippy]

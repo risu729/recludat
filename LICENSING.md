@@ -4,10 +4,11 @@ Copyright (c) 2026 Recludat contributors.
 
 Original independent Recludat code and documentation are available under the
 [MIT License](LICENSE-MIT.txt). This includes the standalone
-`crates/credential-client` library, its [npm client](packages/client), the rules
-for values in `crates/recludat-core`, the MCP tools in `workers/mcp`, the
-standalone page UI and the generic state, protection and caller code. The MIT
-grant for earlier versions of Sync remains in place.
+`crates/credential-client` library, its [npm client](packages/client), the wire
+shapes in `crates/wire-types`, the rules for values in `crates/recludat-core`,
+the MCP tools in `workers/mcp`, the standalone page UI and the generic state,
+protection and caller code. The MIT grant for earlier versions of Sync remains
+in place.
 
 The [npm provider](packages/provider) including the code migrated from
 Pateat, the Bitwarden provider in `crates/bw-client`, the application in

@@ -65,8 +65,8 @@ impl Snapshot {
         code: bool,
         now_ms: f64,
     ) -> Result<String, JsValue> {
-        let value = self.0.read(id, slot, code, now_ms).await;
-        value.map(|value| value.to_string()).map_err(failed)
+        let value = self.0.read(id, slot, code, now_ms).await.map_err(failed)?;
+        serde_json::to_string(&value).map_err(|_| failed(Denied))
     }
 
     #[wasm_bindgen(js_name = signAssertion)]

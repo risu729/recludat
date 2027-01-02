@@ -3,19 +3,9 @@
 use bitwarden_vault::{CipherRepromptType, CipherType, CipherView, FieldType};
 use recludat_core::{error::Denied, text, totp};
 use serde_json::{Value, json};
+use wire_types::{Credential, Field, OWN_SLOTS, Outcome, Uri};
 
 use super::{Session, code::code_value};
-
-// The own fields of a card and an identity that `own_value` releases.
-const OWN_SLOTS: [&str; 7] = [
-    "card.cardholderName",
-    "card.brand",
-    "card.number",
-    "card.expMonth",
-    "card.expYear",
-    "card.code",
-    "identity.phone",
-];
 
 fn present(value: &Option<String>) -> bool {
     value.as_ref().is_some_and(|s| !s.is_empty())
@@ -27,28 +17,37 @@ pub(super) fn describe(item: &CipherView) -> Value {
     for f in item.fields.iter().flatten() {
         let code = matches!(f.r#type, FieldType::Text | FieldType::Hidden)
             && totp::is_seed(f.value.as_deref().unwrap_or_default());
-        fields.push(json!({
-            "type": f.r#type, "name": f.name, "linkedId": f.linked_id, "code": code
-        }));
+        fields.push(Field {
+            name: f.name.clone(),
+            r#type: f.r#type as u8,
+            linked_id: f.linked_id.map(Into::into),
+            code,
+        });
     }
     let credentials: Vec<_> = login
         .and_then(|l| l.fido2_credentials.as_ref())
         .into_iter()
         .flatten()
-        .map(|c| {
-            json!({
-                "credentialId": c.credential_id, "keyType": c.key_type,
-                "keyAlgorithm": c.key_algorithm, "keyCurve": c.key_curve,
-                "rpId": c.rp_id, "userHandle": c.user_handle, "userName": c.user_name,
-                "counter": c.counter, "discoverable": c.discoverable,
-            })
+        .map(|c| Credential {
+            credential_id: c.credential_id.clone(),
+            key_type: c.key_type.clone(),
+            key_algorithm: c.key_algorithm.clone(),
+            key_curve: c.key_curve.clone(),
+            rp_id: c.rp_id.clone(),
+            user_handle: c.user_handle.clone(),
+            user_name: c.user_name.clone(),
+            counter: c.counter.clone(),
+            discoverable: c.discoverable.clone(),
         })
         .collect();
     let uris: Vec<_> = login
         .and_then(|l| l.uris.as_ref())
         .into_iter()
         .flatten()
-        .map(|uri| json!({"uri": uri.uri, "match": uri.r#match}))
+        .map(|uri| Uri {
+            uri: uri.uri.clone(),
+            r#match: uri.r#match.map(|rule| rule as u8),
+        })
         .collect();
     let mut described = json!({
         "id": item.id, "name": item.name, "type": item.r#type,
@@ -82,7 +81,7 @@ impl Session {
         slot: &str,
         code: bool,
         now_ms: f64,
-    ) -> Result<Value, Denied> {
+    ) -> Result<Outcome, Denied> {
         let item = self.active(id).await?;
         // Secure notes and newer types release nothing, nor does an item without
         // the content of its own type.
@@ -123,7 +122,9 @@ impl Session {
                         if code {
                             code_value(text::trim(value), now_ms)?
                         } else {
-                            json!({"kind":"text", "value":value})
+                            Outcome::Text {
+                                value: value.to_owned(),
+                            }
                         }
                     }
                     FieldType::Boolean if !code => {
@@ -132,7 +133,7 @@ impl Session {
                             Some("false") | None => false,
                             _ => return Err(Denied),
                         };
-                        json!({"kind":"boolean", "checked":checked})
+                        Outcome::Boolean { checked }
                     }
                     _ => return Err(Denied),
                 }
@@ -171,6 +172,7 @@ fn own_value<'a>(item: &'a CipherView, slot: &str) -> Option<&'a Option<String>>
     }
 }
 
-fn text_value(value: &Option<String>) -> Result<Value, Denied> {
-    Ok(json!({"kind":"text", "value": value.as_ref().ok_or(Denied)?}))
+fn text_value(value: &Option<String>) -> Result<Outcome, Denied> {
+    let value = value.clone().ok_or(Denied)?;
+    Ok(Outcome::Text { value })
 }
