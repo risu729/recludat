@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*! Copyright (c) 2026 Pateat contributors.
  * Adapted for Recludat on 2026-12-20 from Pateat c109752:
- * apps/extension/src/connections/field-evidence.ts, packages/contracts/src/canonical-json.ts
- * and the timestamp check in packages/contracts/src/settings/schema-primitives.ts
+ * apps/extension/src/connections/field-evidence.ts and packages/contracts/src/canonical-json.ts
  */
 
 import type { PreparedBitwardenAccount } from "./account-types.js";
+import { serverInstant } from "./instant.js";
 
 /**
  * Canonical JSON for plain JSON-shaped data, without cycles or custom toJSON methods.
@@ -23,19 +23,6 @@ function canonicalJson(value: unknown): string | undefined {
       .map(([key, member]) => `${JSON.stringify(key)}:${canonicalJson(member)}`)
       .join(",")}}`;
   return JSON.stringify(value);
-}
-
-/** Accept the provider's zoned timestamp, preserving up to nine fractional digits. */
-function validInstant(value: string): boolean {
-  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(
-    value,
-  );
-  if (!match) return false;
-  const milliseconds = Date.parse(`${match[1]}${match[3]}`);
-  if (Number.isNaN(milliseconds)) return false;
-  // Date.parse rolls a day past the month's end over (February 30 is March 2).
-  const [year, month, day] = value.slice(0, 10).split("-").map(Number) as [number, number, number];
-  return new Date(Date.UTC(year, month - 1, day)).getUTCDate() === day;
 }
 
 type Cipher = PreparedBitwardenAccount["ciphers"][number];
@@ -76,7 +63,7 @@ export async function cipherFieldEvidence(cipher: Cipher): Promise<ItemEvidence 
   const revisionDate =
     typeof cipher.revisionDate === "string" &&
     cipher.revisionDate.length <= 64 &&
-    validInstant(cipher.revisionDate)
+    serverInstant(cipher.revisionDate)
       ? cipher.revisionDate
       : undefined;
   return {

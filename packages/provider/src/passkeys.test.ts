@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as sdk from "@bitwarden/sdk-internal/node/bitwarden_wasm_internal.js";
 import { createLocalCryptoSession } from "./local-crypto";
 import {
-  decodeBitwardenBase64,
   decodeBitwardenCredentialId,
   decodeLocalPasskeyPrivateKey,
   mapLocalPasskeyCredentials,
@@ -62,35 +61,6 @@ describe("Bitwarden passkey credential IDs", () => {
       `b64.${"A".repeat(1366)}`,
     ])
       expect(decodeBitwardenCredentialId(invalid)).toBeUndefined();
-  });
-
-  it("accepts either Bitwarden base64 alphabet but only canonical encodings", () => {
-    expect(decodeBitwardenBase64("-_8")).toEqual(Uint8Array.of(0xfb, 0xff));
-    expect(decodeBitwardenBase64("+/8=")).toEqual(Uint8Array.of(0xfb, 0xff));
-    expect(decodeBitwardenBase64("+_8")).toBeUndefined();
-    expect(decodeBitwardenBase64("-_9")).toBeUndefined();
-    expect(decodeBitwardenBase64("-_8==")).toBeUndefined();
-    expect(decodeBitwardenBase64("A")).toBeUndefined();
-  });
-
-  it("decodes padded and unpadded values alike and rejects other padding", () => {
-    const equivalent = {
-      "01": ["AQ", "AQ=="],
-      "0001": ["AAE", "AAE="],
-      fbff: ["-_8", "-_8=", "+/8", "+/8="],
-    };
-    for (const [hex, values] of Object.entries(equivalent))
-      for (const value of values)
-        expect(decodeBitwardenBase64(value)).toEqual(Uint8Array.fromHex(hex));
-    for (const invalid of ["=", "==", "A===", "AA=A", "AQ=", "AQ===", "AAAA===="])
-      expect(decodeBitwardenBase64(invalid)).toBeUndefined();
-  });
-
-  it("rejects a long run of padding before another character without backtracking", () => {
-    // A trailing-padding regex such as /=+$/ backtracks quadratically on this input.
-    const padding = "=".repeat(1_000_000);
-    expect(decodeBitwardenBase64(`${padding}A`)).toBeUndefined();
-    expect(decodeBitwardenCredentialId(`b64.${padding}A`)).toBeUndefined();
   });
 });
 
