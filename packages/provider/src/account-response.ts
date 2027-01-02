@@ -3,6 +3,7 @@ import * as v from "valibot";
 import { decodeBase64, decodeBase64Url } from "./base64.js";
 import { bitwardenEmail as email } from "./email.js";
 import type { BitwardenErrorCode, BitwardenMismatchCheck } from "./errors.js";
+import { serverInstant } from "./instant.js";
 import { admitLocalCryptoCipher } from "./local-crypto.js";
 
 export type RecordValue = Record<string, unknown>;
@@ -60,24 +61,14 @@ export function same(a: unknown, b: unknown): boolean {
   }
   return a === b;
 }
-const isoDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]\d{2}:\d{2})$/;
-/** The epoch milliseconds of a server date, or `undefined` for other text. */
-function dateMs(text: string): number | undefined {
-  if (!isoDate.test(text)) return undefined;
-  try {
-    return Temporal.Instant.from(text).epochMilliseconds;
-  } catch {
-    return undefined;
-  }
-}
 /** Server-stored legacy cipher Data omits nulls and may format dates differently from the
  * response model built from it. Present values must still agree. */
 function sameStored(a: unknown, b: unknown): boolean {
   if (a == null && b == null) return true;
   if (typeof a === "string" && typeof b === "string") {
     if (a === b) return true;
-    const ms = dateMs(a);
-    return ms !== undefined && ms === dateMs(b);
+    const ms = serverInstant(a)?.epochMilliseconds;
+    return ms !== undefined && ms === serverInstant(b)?.epochMilliseconds;
   }
   if (Array.isArray(a) && Array.isArray(b))
     return a.length === b.length && a.every((entry, i) => sameStored(entry, b[i]));

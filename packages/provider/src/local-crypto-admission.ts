@@ -1,6 +1,7 @@
 import type * as Sdk from "./crypto-types.js";
 import * as v from "valibot";
 import { failure, type BitwardenResult } from "./errors.js";
+import { instantOf } from "./instant.js";
 
 const text = v.pipe(v.string(), v.minLength(1), v.maxLength(1_048_576));
 const identifier = v.pipe(v.string(), v.minLength(1), v.maxLength(128));
@@ -91,15 +92,7 @@ const nullable = <TSchema extends v.GenericSchema>(schema: TSchema) =>
 const date = v.pipe(
   v.string(),
   v.isoTimestamp(),
-  // Temporal reads only a date that exists, such as no February 29 outside a leap year.
-  v.check((value) => {
-    try {
-      Temporal.Instant.from(value);
-      return true;
-    } catch {
-      return false;
-    }
-  }),
+  v.check((value) => instantOf(value) !== undefined),
 );
 const groupEncryption = v.pipe(
   text,

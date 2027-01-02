@@ -1,5 +1,6 @@
 import * as v from "valibot";
 
+import { decodeBitwardenBase64 } from "./base64.js";
 import { failure, type BitwardenResult } from "./errors.js";
 
 /** Secret-free metadata for one stored passkey. The private key stays encrypted in the item. */
@@ -56,32 +57,6 @@ const MAX_COUNTER = 0xff_ff_ff_ff;
 const MAX_CREDENTIAL_ID_BYTES = 1023;
 const MAX_USER_HANDLE_BYTES = 64;
 const MAX_USER_NAME_CHARACTERS = 256;
-
-/**
- * Decode Bitwarden's base64 storage in either the URL-safe or standard alphabet, with optional
- * padding. Pateat is stricter than Bitwarden's tolerant decoder: mixed alphabets, bad padding and
- * non-canonical trailing bits are rejected rather than reinterpreted.
- */
-export function decodeBitwardenBase64(value: string): Uint8Array | undefined {
-  if (typeof value !== "string" || value.length === 0 || value.length > 1_400_000) return undefined;
-  const urlSafe = /[-_]/u.test(value);
-  if (urlSafe && /[+/]/u.test(value)) return undefined;
-  // Take off at most two `=`; any further `=` stays in the body and fails the alphabet check.
-  // A regex like /=+$/ would backtrack quadratically on a long run of `=` before another character.
-  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  if (padding > 0 && value.length % 4 !== 0) return undefined;
-  const body = value.slice(0, value.length - padding);
-  if (!/^[A-Za-z0-9+/_-]*$/u.test(body)) return undefined;
-  try {
-    // Strict decoding rejects a one-character final chunk and non-zero trailing bits.
-    return Uint8Array.fromBase64(body.padEnd(Math.ceil(body.length / 4) * 4, "="), {
-      alphabet: urlSafe ? "base64url" : "base64",
-      lastChunkHandling: "strict",
-    });
-  } catch {
-    return undefined;
-  }
-}
 
 export function encodeBase64Url(bytes: Uint8Array): string {
   return bytes.toBase64({ alphabet: "base64url", omitPadding: true });
