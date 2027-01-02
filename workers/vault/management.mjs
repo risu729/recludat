@@ -35,7 +35,9 @@ function makeReply(snapshot, request, data, { items, scanned, unopened }) {
   if (request.op === "item") {
     check(items.length === 1 && items[0].id === request.id);
     check(request.totp || items[0].totp === null);
-    return { snapshot, unsupportedCount, item: items[0] };
+    // Only the history needs these names. They come with the copies.
+    const { repeated: _repeated, ...item } = items[0];
+    return { snapshot, unsupportedCount, item };
   }
   const { offset } = request;
   const source = request.op === "folders" ? data.encryptedMetadata.folders : data.ciphers;
@@ -78,7 +80,20 @@ export function snapshotOf({ keyGeneration, snapshotId }) {
 }
 
 /** Answers one read from a state. `confirm` has the last word before it leaves. */
-export async function manage({ state, confirm, openSnapshot }, request, clock = Date.now) {
+export async function manage(deps, request, clock = Date.now) {
+  return (await readWith(deps, request, [], clock)).reply;
+}
+
+/**
+ * The same with kept copies of the item that `request` reads. Also gives the views
+ * of the copies, and the `current` view that can be compared with them.
+ */
+export async function readWith(
+  { state, confirm, openSnapshot },
+  request,
+  copies,
+  clock = Date.now,
+) {
   try {
     const read = structuredClone(request);
     validateRequest(read);
@@ -87,7 +102,7 @@ export async function manage({ state, confirm, openSnapshot }, request, clock = 
     check(read.snapshot === null || read.snapshot === snapshot, "stale snapshot");
     const selection =
       read.op === "item"
-        ? { op: read.op, item: read.id, totp: read.totp, nowMs: read.totp ? clock() : 0 }
+        ? { op: read.op, item: read.id, totp: read.totp, nowMs: read.totp ? clock() : 0, copies }
         : { op: read.op, offset: read.offset, filter: read.filter };
     const provider = await openProvider(openSnapshot, data, enrollment, selection);
     let reply;
@@ -99,7 +114,7 @@ export async function manage({ state, confirm, openSnapshot }, request, clock = 
     check(new TextEncoder().encode(JSON.stringify(reply)).byteLength <= 2 * 1024 * 1024);
     confirm(state);
     if (reply.item?.totp != null) checkCode(reply.item.totp, clock());
-    return reply;
+    return { reply, current: provider.items[0], views: provider.copies };
   } catch (error) {
     // Discard errors from the SDK and parsers before RPC.
     throw concealed(error);

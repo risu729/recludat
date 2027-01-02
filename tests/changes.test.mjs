@@ -546,8 +546,10 @@ test("A folder stays while an item can still arrive in it", (t) =>
 
 test("An earlier folder name that cannot be opened is withheld", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { read, raw, versions } = await open(t, "v1", enrollment);
+    const { read, raw, versions, change, opened } = await open(t, "v1", enrollment);
     const { userId } = enrollment.metadata;
+    const [{ name }] = (await readTool("list_folders", {}, read)).folders;
+    assert.equal((await change("rename-folder", { id: folder, name: "Trips" })).status, "done");
     // The name as it was before the account got another key.
     const foreign = nodeSdk.PureCrypto.symmetric_encrypt_string("Travel", randomBytes(64));
     const record = { ...raw.folders[0], name: foreign };
@@ -559,10 +561,16 @@ test("An earlier folder name that cannot be opened is withheld", (t) =>
       op: "rename-folder",
       written: [{ field: "name", name: null }],
     });
+    const before = opened.length;
     const page = await readTool("list_item_history", { id: folder }, read);
-    const [{ readable, written }] = page.versions;
-    assert.equal(readable, false);
-    assert.deepEqual(written, [{ field: "name", withheld: true }]);
+    assert.deepEqual(
+      page.versions.map((version) => [version.readable, version.written]),
+      [
+        [false, [{ field: "name", withheld: true }]],
+        [true, [{ field: "name", oldValue: name, withheld: false }]],
+      ],
+    );
+    assert.equal(opened.length, before + 1);
   }));
 
 test("A favorite set during another client's edit is a conflict", (t) =>

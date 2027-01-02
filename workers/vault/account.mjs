@@ -3,7 +3,7 @@
 import * as compare from "../cipher.mjs";
 import { refreshProvider, sendChange } from "../../enrollment/provider-sync.mjs";
 import { log, timed } from "../log.mjs";
-import { openCatalog, openProvider } from "../provider.mjs";
+import { admitAccount, openCatalog, openProvider } from "../provider.mjs";
 import { lost } from "../state.mjs";
 import { check, concealed, fingerprint, parse, stampOf, step, unavailable } from "../wire.mjs";
 import { Gate } from "./gate.mjs";
@@ -41,9 +41,11 @@ function pinOf(data) {
 // The account as the provider has it now, with the digest that names its content.
 async function fetchAccount(session, options) {
   const { prepared, session: current } = await refreshProvider(session, options);
+  // Read, hash and admit the account once. Every reader shares the result.
   const text = JSON.stringify(prepared);
   const digest = await fingerprint(text);
-  return { digest, data: parse(text, 16 * 1024 * 1024), session: current };
+  const data = admitAccount(parse(text, 16 * 1024 * 1024), current.profile);
+  return { digest, data, session: current };
 }
 
 // Opens every item once. Only a complete account can supply Pateat's catalog.
