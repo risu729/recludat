@@ -161,7 +161,8 @@ export async function open(t, name, enrollment, edit) {
     journal,
     versions,
     receipts,
-    scheduleExpiry: async () => {},
+    schedule: async () => {},
+    follow: async () => {},
   };
   const confirm = (state) => deps.account.confirm(state);
   const read = (request) => {

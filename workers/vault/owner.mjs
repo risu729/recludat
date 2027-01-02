@@ -16,7 +16,8 @@ function revisionOf(id) {
 
 /**
  * `deps` has the store, the account, its history and journal, and what asks the
- * provider and opens items. `scheduleExpiry` sets the alarm for an attempt.
+ * provider and opens items. `schedule` sets the alarm
+ * after a write, and `follow` does so without failing.
  */
 export function createOwner(deps) {
   const { store, account, journal, versions, receipts, storage } = deps;
@@ -62,12 +63,13 @@ export function createOwner(deps) {
     // Both outlive a revocation, so the owner needs a way to delete them.
     "clear-saved": [
       [],
-      () => {
+      async () => {
         storage.transactionSync(() => {
           versions.clear();
           receipts.clear();
           giveUp(storage);
         });
+        await deps.follow();
         return { ok: true };
       },
     ],
@@ -78,7 +80,7 @@ export function createOwner(deps) {
         check(state === "empty");
         const ticket = newTicket(server);
         await store.begin(id, ticket);
-        await storage.setAlarm(ticket.expiresAt);
+        await deps.schedule();
         // Lets the page clear this attempt, and no other one, if it fails.
         return { id: ticket.id, pending: await revisionOf(ticket.id) };
       },
@@ -89,6 +91,7 @@ export function createOwner(deps) {
         const { id } = await seen(revision);
         check(account.revoke(id));
         journal.clear();
+        await deps.follow();
         return { ok: true };
       },
     ],
@@ -104,6 +107,7 @@ export function createOwner(deps) {
       async ({ id, ...unlocked }) => {
         generation(id);
         check(await finish(deps, id, unlocked));
+        await deps.follow();
         return { ok: true, revision: await revisionOf(id) };
       },
     ],

@@ -7,12 +7,10 @@ import { log } from "../log.mjs";
 import { generation } from "../ticket.mjs";
 import { accountTypes, contents, slotNames } from "../values.mjs";
 import { check, exact, fingerprint } from "../wire.mjs";
+import { lostMs } from "./journal.mjs";
 import { snapshotOf } from "./management.mjs";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
-// A request gives up after 30 seconds. A request that still has no effect after
-// this time never reached the provider or was dropped there.
-const lostMs = 60_000;
 
 function isId(value) {
   return typeof value === "string" && uuid.test(value);
@@ -535,7 +533,7 @@ async function look({ store, journal, receipts, versions, read, renew }, clock, 
 }
 
 async function attempt(deps, request, intent, progress, clock) {
-  const { store, journal, receipts, versions, submit, prepareChange, scheduleExpiry } = deps;
+  const { store, journal, receipts, versions, submit, prepareChange, schedule } = deps;
   const { op, args, snapshot: expected } = request;
   const target = args.id ?? null;
   const { state, entries, snapshot } = await look(deps, clock);
@@ -603,14 +601,16 @@ async function attempt(deps, request, intent, progress, clock) {
     },
   });
   await journal.save(store, id, [entry, ...entries], sentAt, () => receipts.insert(receipt));
-  await scheduleExpiry();
+  // Also wakes the object for this change, should it end here.
+  progress.recorded = true;
+  await schedule();
   let answer = "unknown";
   progress.sent = true;
   // Nothing is sent if the old item cannot be stored.
   const keep = plan.version
     ? async (owner, item) => {
         await versions.save({ ...plan.version, userId: owner, itemId: target, item });
-        await scheduleExpiry();
+        await schedule();
       }
     : undefined;
   try {
@@ -638,6 +638,16 @@ async function attempt(deps, request, intent, progress, clock) {
   return outcome(status, changed, seen ? after.snapshot : null);
 }
 
+/**
+ * Settles earlier changes without making one. It never refreshes the session. A lost
+ * answer to that would end the connection, although nobody has asked for anything.
+ */
+export async function settleChanges({ account, ...deps }, clock = Date.now) {
+  await account.change(({ read, ...access }) =>
+    look({ ...deps, ...access, read: () => read({ refresh: false }) }, clock),
+  );
+}
+
 /** Makes one change. `account` lets nothing else happen meanwhile. */
 export async function changeAccount({ account, ...deps }, input, clock = Date.now) {
   const { store, journal } = deps;
@@ -649,7 +659,7 @@ export async function changeAccount({ account, ...deps }, input, clock = Date.no
   }
   const { op, args, snapshot } = request;
   const intent = await fingerprint(JSON.stringify(canonicalArgs(op, args)));
-  const progress = { sent: false };
+  const progress = { recorded: false, sent: false };
   try {
     return await account.change((access) =>
       attempt({ ...deps, ...access }, request, intent, progress, clock),
@@ -663,6 +673,9 @@ export async function changeAccount({ account, ...deps }, input, clock = Date.no
     const entry = entries.find((item) => item.intent === intent && item.expected === snapshot);
     if (entry) return outcome("unknown", entry.id);
     return outcome("refused", args.id ?? null, null, "unavailable");
+  } finally {
+    // The result is known by now, whatever happens here.
+    if (progress.recorded) await deps.follow();
   }
 }
 

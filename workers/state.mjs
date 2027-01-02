@@ -57,16 +57,13 @@ export class AccountStore {
       return { id, phase: "unusable" };
     }
   }
-  async expire(storage) {
-    const prior = this.status();
-    if (prior.phase !== "pending") return;
+  /** Ends an attempt past its time. Resolves to the end of a running one, or null. */
+  async expire() {
+    if (this.status().phase !== "pending") return null;
     const current = await this.load();
-    if (current.phase !== "pending" || current.id !== prior.id) return;
+    if (current.phase !== "pending") return null;
     const expiry = current.value.ticket.expiresAt;
-    if (Date.now() < expiry) {
-      await storage.setAlarm(expiry);
-      return;
-    }
+    if (Date.now() < expiry) return expiry;
     // Compare the exact revision so an alarm cannot clear an activation
     // which committed while the protected pending record was opening.
     this.#sql.exec(
@@ -75,6 +72,7 @@ export class AccountStore {
       crypto.randomUUID(),
       current.version,
     );
+    return null;
   }
   async #update(previous, id, phase, value) {
     const version = crypto.randomUUID();

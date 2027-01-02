@@ -106,8 +106,12 @@ export class Account {
   /** The reads that run and that wait for their turn. */
   #running = null;
   #queued = null;
-  constructor(store, { openSnapshot, fetch = globalThis.fetch.bind(globalThis) }) {
+  #onRead;
+  /** `onRead` runs after each read for a reader, which has kept the session alive. */
+  constructor(store, options) {
+    const { openSnapshot, fetch = globalThis.fetch.bind(globalThis), onRead } = options;
     this.#store = store;
+    this.#onRead = onRead;
     this.#openSnapshot = openSnapshot;
     this.#fetch = fetch;
   }
@@ -184,6 +188,7 @@ export class Account {
         const state = await this.#read();
         this.#keep(state, read.started);
         this.#gate.enter(read.readers);
+        this.#onRead?.();
         return state;
       } finally {
         this.#running = null;
@@ -200,7 +205,7 @@ export class Account {
     return await this.#gate.admit(() =>
       this.#gate.alone(() =>
         run({
-          read: () => this.#read(),
+          read: (options) => this.#read(options),
           submit: (...args) => this.#submit(...args),
           renew: (state) => this.#renew(state),
         }),
@@ -241,14 +246,15 @@ export class Account {
     return state;
   }
 
-  async #read() {
+  // Without `refresh` it fails if the session is about to expire.
+  async #read({ refresh = true } = {}) {
     try {
-      return await timed("provider read", {}, () => this.#latest());
+      return await timed("provider read", {}, () => this.#latest(refresh));
     } catch (error) {
       throw concealed(error);
     }
   }
-  async #latest() {
+  async #latest(refresh) {
     let row = await this.#store.load();
     check(row.phase === "active" && !lost(row.value) && row.value.session, "not connected");
     let received = false;
@@ -266,11 +272,13 @@ export class Account {
           if (init.method === "GET" && response.status === 200) received = true;
           return response;
         },
-        onRotate: async (replacement) => {
-          const { until: _until, ...rest } = row.value;
-          row = await this.#swap(row, { ...rest, session: replacement });
-          return true;
-        },
+        onRotate: refresh
+          ? async (replacement) => {
+              const { until: _until, ...rest } = row.value;
+              row = await this.#swap(row, { ...rest, session: replacement });
+              return true;
+            }
+          : undefined,
       });
       const { value } = row;
       check(this.#store.status().id === row.id, "connection changed");

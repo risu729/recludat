@@ -152,6 +152,7 @@ export async function setup(t, name, enrollment) {
   const outside = {
     fetch: (...args) => upstream.fetch(...args),
     openSnapshot: (...args) => upstream.openSnapshot(...args),
+    onRead: () => upstream.onRead?.(),
   };
   const account = new Account(store, outside);
   const deps = { store, account, ...outside };

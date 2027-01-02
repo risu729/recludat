@@ -35,7 +35,7 @@ const descriptions = {
   ].join("\n\n"),
   list_changes: [
     "List the changes that Recludat sent for this account, newest first, for one year. Use it to see what was changed and whether it worked. Each entry has the operation, the ID of the item or folder, the time and the result, but no name or value: list_item_history has the old values. Edits made in other apps are not listed, so an empty list does not mean that nothing changed.",
-    "changedBy is recludat only if the provider accepted Recludat's request or its own ciphertext was found. client is always unknown, because all clients share one grant. revisionBefore and revisionAfter are the provider's revision dates that Recludat saw just before and just after the change, or null. Some changes do not advance that date, so never infer an item's editor from equal or different dates. A later change call can settle an entry with status unknown. For a replaced value, operationId is also the version in list_item_history.",
+    "changedBy is recludat only if the provider accepted Recludat's request or its own ciphertext was found. client is always unknown, because all clients share one grant. revisionBefore and revisionAfter are the provider's revision dates that Recludat saw just before and just after the change, or null. Some changes do not advance that date, so never infer an item's editor from equal or different dates. An entry with status unknown is settled later, often within minutes. For a replaced value, operationId is also the version in list_item_history.",
   ].join("\n\n"),
 };
 // What every tool that changes something has in common.
