@@ -11,6 +11,7 @@ use recludat_core::{
 use serde_json::{Value, json};
 use wire_types::MAX_ITEMS;
 
+mod catalog;
 mod code;
 mod management;
 mod newer;
@@ -20,7 +21,7 @@ mod values;
 pub(crate) use code::current_code;
 pub(crate) use management::Read;
 
-use self::newer::is_newer;
+use self::{catalog::Catalog, newer::is_newer};
 use crate::{
     Account,
     crypto::{unlock, verify},
@@ -53,7 +54,10 @@ impl Session {
 
 pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
     let account: Account = serde_json::from_str(input).map_err(|_| Denied)?;
-    if account.ciphers.len() > MAX_ITEMS || account.change.is_some() {
+    if account.ciphers.len() > MAX_ITEMS
+        || account.change.is_some()
+        || (account.catalog && account.management.is_some())
+    {
         return Err(Denied);
     }
     let organizations: HashSet<_> = account
@@ -77,11 +81,15 @@ pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
         Some(Read::Search { filter, .. }) => Some((Search::new(filter), 0_usize)),
         _ => None,
     };
+    let mut catalog = match account.catalog {
+        true => Some(Catalog::new(input)?),
+        false => None,
+    };
     let mut ciphers = HashMap::new();
-    let mut projected = HashSet::new();
+    let mut seen = HashSet::new();
     for cipher in account.ciphers {
         let id = cipher.id.ok_or(Denied)?.to_string();
-        if ciphers.contains_key(&id)
+        if !seen.insert(id.clone())
             || cipher
                 .organization_id
                 .is_some_and(|id| !organizations.contains(&id))
@@ -93,12 +101,13 @@ pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
             // One item of a newer type that does not open must not block the
             // account. Null keeps its place, so that the host can count it.
             Err(_) if is_newer(cipher.r#type) => {
-                match &mut search {
-                    Some((search, unopened)) => {
+                match (&mut search, &mut catalog) {
+                    (Some((search, unopened)), _) => {
                         search.skip();
                         *unopened += 1;
                     }
-                    None => items.push(Value::Null),
+                    (None, Some(catalog)) => catalog.offer(|| Value::Null)?,
+                    (None, None) => items.push(Value::Null),
                 }
                 continue;
             }
@@ -107,28 +116,29 @@ pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
         if let Some(read) = &account.management {
             // Never retain a cipher for later field or signing operations on
             // a management snapshot.
-            if !projected.insert(id) {
-                return Err(Denied);
-            }
             let detail = read.project(&view, &cipher)?;
             match &mut search {
                 Some((search, _)) => search::offer(search, &detail)?,
                 None => items.push(serde_json::to_value(detail).map_err(|_| Denied)?),
             }
+        } else if let Some(catalog) = &mut catalog {
+            // Nor on a catalog. It answers nothing else.
+            catalog.offer(|| values::describe(&view))?;
         } else {
             items.push(values::describe(&view));
             ciphers.insert(id, cipher);
         }
     }
-    let metadata = match search {
-        Some((search, unopened)) => {
+    let metadata = match (search, catalog) {
+        (Some((search, unopened)), _) => {
             let Found { rows, scanned } = search.finish();
             json!({
                 "securityVersion": version, "items": rows,
                 "scanned": scanned, "unopened": unopened,
             })
         }
-        None => json!({"securityVersion": version, "items": items}),
+        (None, Some(catalog)) => json!({"securityVersion": version, "pages": catalog.finish()?}),
+        (None, None) => json!({"securityVersion": version, "items": items}),
     };
     let metadata = metadata.to_string();
     Ok(Session {

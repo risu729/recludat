@@ -68,6 +68,11 @@ function unlockInput(data, { metadata: own, userKey }) {
   };
 }
 
+function organizationsOf({ organizationKeys }) {
+  const keys = organizationKeys.map(({ organizationId, key }) => [organizationId, key]);
+  return { organizationKeys: Object.fromEntries(keys) };
+}
+
 // Encrypt one change to the personal vault. The item comes from the verified
 // envelope. No organization key is loaded, and nothing stays open afterwards.
 export async function encryptChange(prepareChange, envelope, enrollment, change, item) {
@@ -132,6 +137,28 @@ export async function openNames(openSnapshot, envelope, enrollment, copies) {
   return names;
 }
 
+// Open every item once for managed Pateat. Returns the pages of its catalog, which
+// has only the item types that Pateat knows, or null instead of them if an item is
+// too large for a page. Keeps nothing open.
+export async function openCatalog(openSnapshot, envelope, enrollment) {
+  const data = admit(envelope, enrollment, false);
+  const opened = await openSnapshot(
+    JSON.stringify({
+      ...unlockInput(data, enrollment),
+      organizations: organizationsOf(data),
+      ciphers: data.ciphers,
+      catalog: true,
+    }),
+  );
+  try {
+    const { securityVersion, pages } = JSON.parse(opened.describe());
+    const uriContext = data.uriMatchContext;
+    return { securityVersion, pages: pages && pages.map((page) => ({ ...page, uriContext })) };
+  } finally {
+    opened.free();
+  }
+}
+
 export async function openProvider(openSnapshot, envelope, enrollment, selection) {
   const verifyManagement = selection?.op === "verify-management";
   const managementReadOnly = ["folders", "search", "item"].includes(selection?.op);
@@ -167,11 +194,7 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
   }
   const args = {
     ...unlockInput(data, enrollment),
-    organizations: {
-      organizationKeys: Object.fromEntries(
-        data.organizationKeys.map((o) => [o.organizationId, o.key]),
-      ),
-    },
+    organizations: organizationsOf(data),
     ciphers,
     management,
   };

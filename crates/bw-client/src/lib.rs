@@ -24,6 +24,9 @@ pub(crate) struct Account {
     organizations: InitOrgCryptoRequest,
     minimum_security_version: u64,
     ciphers: Vec<Cipher>,
+    /// Asks for the catalog of managed Pateat.
+    #[serde(default)]
+    catalog: bool,
     management: Option<read::Read>,
     change: Option<write::Change>,
 }

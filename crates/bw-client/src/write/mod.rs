@@ -421,6 +421,7 @@ pub(crate) async fn prepare(input: &str) -> Result<Value, Stop> {
     let account: Account = serde_json::from_str(input).map_err(|_| Denied)?;
     // Changes stay inside the personal vault. No organization key is loaded.
     if account.management.is_some()
+        || account.catalog
         || account.ciphers.len() > 1
         || !account.organizations.organization_keys.is_empty()
         || account

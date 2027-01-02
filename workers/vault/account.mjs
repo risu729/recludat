@@ -3,11 +3,10 @@
 import * as compare from "../cipher.mjs";
 import { refreshProvider, sendChange } from "../../enrollment/provider-sync.mjs";
 import { log, timed } from "../log.mjs";
-import { openProvider } from "../provider.mjs";
+import { openCatalog, openProvider } from "../provider.mjs";
 import { lost } from "../state.mjs";
 import { check, concealed, fingerprint, parse, stampOf, step, unavailable } from "../wire.mjs";
 import { Gate } from "./gate.mjs";
-import { catalogInput } from "./operations.mjs";
 
 // How long a refresh of the session can take. After a crash in it, the spent
 // credential counts as lost.
@@ -50,16 +49,15 @@ async function fetchAccount(session, options) {
 // Opens every item once. Only a complete account can supply Pateat's catalog.
 async function verify(openSnapshot, data, enrollment) {
   const whole = data.unavailableItems.length === 0;
-  const selection = whole ? undefined : { op: "verify-management" };
-  const provider = await step("open", () =>
-    openProvider(openSnapshot, data, enrollment, selection),
-  );
-  try {
-    check(provider.securityVersion === enrollment.metadata.securityVersion);
-    return whole ? catalogInput(provider, data) : undefined;
-  } finally {
+  const { securityVersion, pages } = await step("open", async () => {
+    if (whole) return await openCatalog(openSnapshot, data, enrollment);
+    const selection = { op: "verify-management" };
+    const provider = await openProvider(openSnapshot, data, enrollment, selection);
     provider.close();
-  }
+    return provider;
+  });
+  check(securityVersion === enrollment.metadata.securityVersion);
+  return pages;
 }
 
 /**
@@ -78,7 +76,7 @@ export async function firstState({ fetch, openSnapshot }, { session, enrollment,
 /**
  * What a reader gets: `id` is the enrollment and `snapshotId` names the content.
  * `data` is the encrypted account, which readers share and never change. `listing`
- * is its opened catalog, only for who asked before a read that found a new content.
+ * has the pages of its catalog, only for who asked before a read that found a new content.
  */
 function stateOf({ id, value }, data, listing) {
   const { enrollment, snapshotId, digest } = value;
