@@ -1,5 +1,6 @@
 //! Private signing primitive called only by the in-Vault assertion builder.
 //! The client has no interface for supplying a digest, flags or signing bytes.
+
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
@@ -10,28 +11,12 @@ use p256::{
 };
 use recludat_core::error::Denied;
 use sha2::{Digest, Sha256};
-use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-use super::{Snapshot, failed};
+use crate::read::Session;
 
-#[wasm_bindgen]
-impl Snapshot {
-    #[wasm_bindgen(js_name = signAssertion)]
-    pub async fn sign_assertion(
-        &self,
-        id: &str,
-        rp: &str,
-        authenticator: &[u8],
-        hash: &[u8],
-    ) -> Result<Vec<u8>, JsValue> {
-        let signature = self.sign(id, rp, authenticator, hash).await;
-        signature.map_err(failed)
-    }
-}
-
-impl Snapshot {
-    async fn sign(
+impl Session {
+    pub(crate) async fn sign(
         &self,
         id: &str,
         rp: &str,

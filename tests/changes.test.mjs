@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { cipherDto } from "../packages/provider/src/account-response.ts";
-import { contentOf, digestOf } from "../workers/cipher.mjs";
+import { contentOf, digestOf, foldersOf } from "../workers/cipher.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
 import { api, decrypt, folder, login, open } from "./changes.mjs";
 import { Journal } from "../workers/vault/journal.mjs";
@@ -359,7 +359,7 @@ test("A rename that never happened keeps no earlier name", (t) =>
 test("Only the folder that was read is renamed, and only with a copy", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { raw, send, upstream } = await open(t, "v1", enrollment);
-    const base = await digestOf(raw.folders[0]);
+    const base = digestOf(raw.folders[0]);
     const body = { name: raw.ciphers[0].name };
     const valid = { op: "rename-folder", id: folder, base, body };
     const copies = [];
@@ -546,8 +546,10 @@ test("A folder stays while an item can still arrive in it", (t) =>
 
 test("An earlier folder name that cannot be opened is withheld", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { read, raw, versions } = await open(t, "v1", enrollment);
+    const { read, raw, versions, change, opened } = await open(t, "v1", enrollment);
     const { userId } = enrollment.metadata;
+    const [{ name }] = (await readTool("list_folders", {}, read)).folders;
+    assert.equal((await change("rename-folder", { id: folder, name: "Trips" })).status, "done");
     // The name as it was before the account got another key.
     const foreign = nodeSdk.PureCrypto.symmetric_encrypt_string("Travel", randomBytes(64));
     const record = { ...raw.folders[0], name: foreign };
@@ -559,10 +561,16 @@ test("An earlier folder name that cannot be opened is withheld", (t) =>
       op: "rename-folder",
       written: [{ field: "name", name: null }],
     });
+    const before = opened.length;
     const page = await readTool("list_item_history", { id: folder }, read);
-    const [{ readable, written }] = page.versions;
-    assert.equal(readable, false);
-    assert.deepEqual(written, [{ field: "name", withheld: true }]);
+    assert.deepEqual(
+      page.versions.map((version) => [version.readable, version.written]),
+      [
+        [false, [{ field: "name", withheld: true }]],
+        [true, [{ field: "name", oldValue: name, withheld: false }]],
+      ],
+    );
+    assert.equal(opened.length, before + 1);
   }));
 
 test("A favorite set during another client's edit is a conflict", (t) =>
@@ -580,7 +588,7 @@ test("A favorite set during another client's edit is a conflict", (t) =>
       assert.equal((await change("favorite", { id, favorite })).status, "conflict");
     }
     // The folder that is sent along must be the one that the item has.
-    const base = await digestOf(contentOf(cipherDto(raw.ciphers[0], 1, id)));
+    const base = contentOf(cipherDto(raw.ciphers[0], 1, id));
     const wrong = { op: "favorite", id, base, favorite: true, folderId: null };
     const sent = upstream.requests.length;
     assert.equal(await send(wrong), "refused");
@@ -1150,6 +1158,37 @@ test("Text that the hosted provider would reject is refused before sending", (t)
       "done",
     );
   }));
+
+test("A new field does not depend on the length of the fields that are already there", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const { raw, change, upstream, id } = await open(t, "uri-totp", enrollment);
+    const [item] = raw.ciphers;
+    const user = Uint8Array.fromBase64(enrollment.userKey);
+    const key = item.key ? nodeSdk.PureCrypto.unwrap_symmetric_key(item.key, user) : user;
+    const value = nodeSdk.PureCrypto.symmetric_encrypt_string("a".repeat(4000), key);
+    assert.ok(value.length > 5000);
+    const long = { name: item.name, value, type: 1, linkedId: null };
+    // Without the second copy in `data`, which would have to hold it as well.
+    Object.assign(item, { fields: [long], data: null });
+    const field = { id, name: "Region", type: "text", value: "Tokyo", generate: null };
+    assert.equal((await change("add-field", field)).status, "done");
+    assert.deepEqual(upstream.requests[0].body.fields[0], long);
+  }));
+
+test("The digests are those that Recludat stored before the WASM module made them", () => {
+  const item = {
+    type: 1,
+    revisionDate: "2024-01-02T03:04:05.1234567Z",
+    login: { uris: [{ uri: "2.a|b|c", match: null }] },
+  };
+  const stored = "6e08a8b118e859abc6854af1154a2a890f501fda6cd85e88c5848477f33d1fe9";
+  assert.equal(digestOf(item), stored);
+  // The order of the properties, empty ones and what is no content do not count.
+  const same = { fields: [], notes: null, edit: true, folderId: "a", ...item };
+  assert.equal(contentOf(same, ["folderId"]), stored);
+  const folders = [{ id: "b" }, { id: "a" }];
+  assert.equal(foldersOf(folders), digestOf(folders.toReversed()));
+});
 
 test("A new field names each file with its own key and leaves older files alone", (t) =>
   compare("v1", async ({ enrollment }) => {

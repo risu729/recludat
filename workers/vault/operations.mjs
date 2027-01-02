@@ -1,11 +1,6 @@
 import { check, exact, identifier, parse, sameStamp, stampOf } from "../wire.mjs";
 import { openProvider, readField, signSelection } from "../provider.mjs";
 import { connectionId } from "../ticket.mjs";
-import { cipherFieldEvidence } from "../../packages/provider/src/field-evidence.ts";
-
-// Pateat fills only from the first four item types and refuses a page with
-// another one. The others hold no login, so its catalog leaves them out.
-const forPateat = ({ type }) => type <= 4;
 
 // A login's own fields, a card's, an identity's phone number and custom fields.
 const slotName =
@@ -44,55 +39,6 @@ export function parseRequest(raw, assertion) {
   }
   check(assertion === undefined);
   return { request };
-}
-
-// A scan opens the whole account once and passes successive slices here.
-async function catalogPage(items, uriContext, data, offset) {
-  const total = data.ciphers.length;
-  check(offset < total || (offset === 0 && total === 0));
-  const page = [];
-  let size = 0;
-  for (const [index, item] of items.entries()) {
-    const cipher = data.ciphers[offset + index];
-    check(cipher.id.toLowerCase() === item.id);
-    const metadata = { ...item, ...(await cipherFieldEvidence(cipher)) };
-    size += new TextEncoder().encode(JSON.stringify(metadata)).byteLength;
-    if (size > 1024 * 1024) break;
-    page.push(metadata);
-  }
-  check(page.length > 0 || total === 0);
-  return { kind: "page", offset, total, items: page, uriContext };
-}
-
-// Verify every identity before publishing a change. Only retain the
-// metadata and encrypted evidence inputs needed after the SDK closes.
-export function catalogInput({ items, uriContext }, { ciphers }) {
-  check(items.length === ciphers.length);
-  // Null stands for an item of a newer type that does not open.
-  const own = items.filter((_, index) => forPateat(ciphers[index]));
-  const kept = ciphers.filter(forPateat);
-  check(own.every((item, index) => kept[index].id.toLowerCase() === item.id));
-  return { items: own, uriContext, ciphers: kept };
-}
-
-// The most items that the client accepts in one page.
-const pageItems = 1000;
-
-export async function catalogPages(data) {
-  const { items, uriContext } = data;
-  const pages = [];
-  let offset = 0;
-  do {
-    const page = await catalogPage(
-      items.slice(offset, offset + pageItems),
-      uriContext,
-      data,
-      offset,
-    );
-    pages.push(page);
-    offset += page.items.length;
-  } while (offset < items.length);
-  return pages;
 }
 
 export function encodeReply({ v, id, connectionId, userId }, stamp, result) {

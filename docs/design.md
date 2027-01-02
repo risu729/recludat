@@ -533,19 +533,29 @@ data. Never search a secret as a yes/no oracle.
 The owner chose on 2026-12-24 to describe them. Before, a hidden field left no
 trace in a result, so a client could not tell a missing field from a hidden one
 and learned only from a refused change that a name was in use. The WASM module
-computes the description, so these values never leave it. Vault itself withholds
-a field that is a URL with credentials. An item read returns the item together
+computes the description, so these values never leave it. It also withholds a
+field that is a URL with credentials. An item read returns the item together
 with the newest kept versions from one fetch of the account, so both belong to
 the same snapshot.
 
-Vault runs the search, not the tool. One request reads the account once
-and opens its items once. The WASM module first reduces each item to what an
-item read shows, and the [search](../workers/vault/search.mjs) sees only that.
-Only matching items and the values that matched leave Vault. The tool and
-Vault check the request against the [same schema](../workers/filter.mjs). In a
-local test in Node, a search of 371 synthetic logins took about 0.1 seconds and
-one of 2,000 about 0.7 seconds, without network time. The limit of 2,000 bounds
-the CPU time and memory of one call.
+Vault runs the search, not the tool. One request reads the account once.
+The WASM module opens one item at a time, reduces it to what an item read shows,
+and passes only that to the [search](../crates/recludat-core/src/search.rs).
+Only matching items and the values that matched leave the module. The tool and
+Vault check the request against the [same schema](../workers/filter.mjs).
+
+Memory, not CPU time, is the reason for the limit of 2,000 items. In a local
+test in Node on 2027-01-02, without network time, each synthetic item had
+about 2,300 bytes of stored data:
+
+| Items | CPU time without a match | Memory of the WASM module |
+| --- | --- | --- |
+| 2,000 | 0.4 seconds | 55 MB |
+| 4,000 | 0.8 seconds | 108 MB |
+
+A Worker has 128 MB, which also hold the account as text. The module parses all
+items of a call before it opens the first. Raise the limit only after it reads
+them one after another.
 
 ### Changes to personal items
 

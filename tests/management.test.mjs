@@ -4,11 +4,11 @@ import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { fidoPrivateKey } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { openSnapshot } from "../.build/bw_client.js";
 import { createBitwardenAccountMapper } from "../packages/provider/src/account.ts";
-import { openProvider } from "../workers/provider.mjs";
+import { cipherFieldEvidence } from "../packages/provider/src/field-evidence.ts";
+import { admitAccount, openCatalog, openProvider } from "../workers/provider.mjs";
 import { manage } from "../workers/vault/management.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { now, page, prepare, rawFixture, repeatCipher, rp } from "./fixtures.mjs";
-import { catalogInput } from "../workers/vault/operations.mjs";
 import { localValue } from "./local.mjs";
 import { setupSnapshot } from "./managed.mjs";
 import { compare } from "./setup.mjs";
@@ -498,6 +498,38 @@ test("Search reads what get_item shows and ignores every hidden or secret value"
       assert.equal(place.length, first.value === changed ? 1 : 0);
       const missing = await search({ fields: [{ name: marker, match: "missing" }] });
       assert.equal(missing.length, others.some(({ name }) => name === changed) ? 0 : 1);
+    }
+  }));
+
+test("A search withholds a field with URL credentials or an authenticator key but finds its name", () =>
+  compare("uri-totp", async ({ prepared, enrollment }) => {
+    const user = ["owner", "needle"].join(":") + "@";
+    const nothing = { length: null, characters: null };
+    const key = { length: 31, characters: ["lowercase", "uppercase", "symbols"] };
+    for (const [value, hidden] of [
+      ["https://" + user + "link.example.test/", nothing],
+      // These hosts are not valid, so not every parser sees the credentials.
+      ["https:/" + user + "xn--a.test/", nothing],
+      ["https:\\\\" + user + "xn--a.test/", nothing],
+      ["otpauth://totp/needle?secret=AB", key],
+    ]) {
+      const data = structuredClone(prepared);
+      data.ciphers[0].fields = [
+        { name: seal(enrollment, "Link"), type: 0, linkedId: null, value: seal(enrollment, value) },
+      ];
+      const api = await service(data, enrollment);
+      const search = async (input) =>
+        (await readTool("search_items", input, api.read, clock)).items;
+      for (const input of [
+        { query: "needle" },
+        { query: "owner" },
+        { fields: [{ name: "link", value: "needle" }] },
+        { fields: [{ name: "link", match: "missing" }] },
+      ])
+        assert.deepEqual(await search(input), [], value);
+      const [row, ...others] = await search({ fields: [{ name: "link" }] });
+      assert.equal(others.length, 0);
+      assert.deepEqual(row.fields, [{ type: "text", name: "Link", hidden }]);
     }
   }));
 
@@ -1003,12 +1035,55 @@ test("A value of a newer type that cannot be opened is reported, and Pateat neve
 
     raw.sync.ciphers.pop();
     const whole = newerTypes(raw);
-    const { items: shown } = await openProvider(openSnapshot, whole, enrollment);
-    const catalog = catalogInput({ items: shown }, whole);
+    // Items that the catalog leaves out stand before and between the others.
+    const [own, unopened, ...rest] = whole.ciphers;
+    const other = { ...own, id: passport.id, revisionDate: "2024-02-29T00:00:00Z", fields: [] };
+    whole.ciphers = [unopened, own, ...rest, other];
+    const { pages } = await openCatalog(openSnapshot, whole, enrollment);
+    const [{ total, items: shown }] = pages;
+    assert.deepEqual([pages.length, total], [1, 2]);
     assert.deepEqual(
-      [catalog.items, catalog.ciphers].map((rows) => rows.map(({ type }) => type)),
-      [[1], [1]],
+      shown.map(({ id, type, evidence, revisionDate }) => ({ id, type, evidence, revisionDate })),
+      await Promise.all(
+        [own, other].map(async (cipher) => ({
+          id: cipher.id,
+          type: 1,
+          ...(await cipherFieldEvidence(cipher)),
+        })),
+      ),
     );
+  }));
+
+test("An account is admitted once for the profile that it was received with", () =>
+  compare("v1", async ({ prepared, enrollment }) => {
+    const { profile } = enrollment;
+    const list = { op: "folders", offset: 0 };
+    const data = admitAccount(prepared, profile);
+    assert.deepEqual(data, prepared);
+    // Nothing but the admitted object itself is taken without another look.
+    const spoil = (account) => Object.assign(account, { coverage: "other" });
+    await assert.rejects(openProvider(openSnapshot, spoil({ ...data }), enrollment, list));
+    const other = { ...enrollment, profile: { ...profile, connectionId: crypto.randomUUID() } };
+    await assert.rejects(openProvider(openSnapshot, data, other, list));
+    (await openProvider(openSnapshot, spoil(data), enrollment, list)).close();
+    assert.throws(() => admitAccount(data, profile));
+    const unknown = { ...enrollment, profile: undefined };
+    await assert.rejects(openProvider(openSnapshot, spoil({ ...data }), unknown, list));
+  }));
+
+test("A read of values opens an item once, when it gives the value", () =>
+  compare("v1", async ({ prepared, enrollment }) => {
+    const [{ id }] = prepared.ciphers;
+    for (const selection of [
+      { op: "field", item: id },
+      { op: "fields", items: [id] },
+    ]) {
+      const provider = await openProvider(openSnapshot, prepared, enrollment, selection);
+      assert.deepEqual(provider.items, []);
+      assert.ok(await provider.opened.field(id, "login.password", false, now));
+      await assert.rejects(provider.opened.copy(JSON.stringify(prepared.ciphers[0])));
+      provider.close();
+    }
   }));
 
 test("Unsupported type markers do not excuse malformed or over-limit snapshots", () =>

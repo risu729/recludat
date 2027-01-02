@@ -22,6 +22,8 @@ pub enum Refusal {
     NameInUse,
     #[error("not-empty")]
     NotEmpty,
+    #[error("too-long")]
+    TooLong,
     #[error("unreadable-version")]
     UnreadableVersion,
     #[error("unsupported-field")]

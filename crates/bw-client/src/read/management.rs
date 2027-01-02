@@ -9,11 +9,17 @@ use bitwarden_vault::{
     Cipher, CipherRepromptType, CipherType, CipherView, FieldType, Folder, FolderView,
     IdentityView, UriMatchType,
 };
-use recludat_core::{card::CardNumber, error::Denied, hidden::Hidden, history, totp, uri};
+use recludat_core::{
+    card::CardNumber, error::Denied, hidden::Hidden, history, search::Filter, totp, uri,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{CurrentCode, current_code};
+use super::{
+    code::{CurrentCode, current_code},
+    newer::{NEWER, Properties},
+};
+use crate::crypto::verify;
 
 /// Only the private host builds this input from the admitted envelope.
 /// A collection is mapped to its organization only if it allows disclosure.
@@ -24,11 +30,12 @@ use super::{CurrentCode, current_code};
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-pub(super) enum Read {
-    /// The values and names that `Item` shows, without a code, dates, files and
-    /// earlier passwords. The host searches them and releases what matches.
+pub(crate) enum Read {
+    /// Find items by the values and names that `Item` shows, without a code,
+    /// dates, files and earlier passwords. Only what matches is released.
     Search {
         collections: HashMap<String, String>,
+        filter: Filter,
     },
     Item {
         collections: HashMap<String, String>,
@@ -53,55 +60,55 @@ struct FolderRow {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Summary<'a> {
-    id: String,
-    name: &'a str,
-    r#type: CipherType,
-    folder_id: Option<String>,
-    organization_id: Option<String>,
-    collection_ids: Vec<String>,
-    favorite: bool,
-    revision_date: String,
-    archived: bool,
-    deleted: bool,
-    username: Option<&'a str>,
-    uris: Vec<Uri<'a>>,
-    has_totp: bool,
-    card_number: Option<CardNumber>,
+pub(super) struct Summary<'a> {
+    pub(super) id: String,
+    pub(super) name: &'a str,
+    pub(super) r#type: CipherType,
+    pub(super) folder_id: Option<String>,
+    pub(super) organization_id: Option<String>,
+    pub(super) collection_ids: Vec<String>,
+    pub(super) favorite: bool,
+    pub(super) revision_date: String,
+    pub(super) archived: bool,
+    pub(super) deleted: bool,
+    pub(super) username: Option<&'a str>,
+    pub(super) uris: Vec<Uri<'a>>,
+    pub(super) has_totp: bool,
+    pub(super) card_number: Option<CardNumber>,
 }
 
 /// A URI without text is one for an authenticator key.
 #[derive(Serialize)]
-struct Uri<'a> {
-    uri: Option<&'a str>,
-    r#match: Option<UriMatchType>,
+pub(super) struct Uri<'a> {
+    pub(super) uri: Option<&'a str>,
+    pub(super) r#match: Option<UriMatchType>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Detail<'a> {
+pub(super) struct Detail<'a> {
     #[serde(flatten)]
-    summary: Summary<'a>,
-    notes: Option<&'a str>,
-    fields: Vec<CustomField<'a>>,
-    card: Option<Card<'a>>,
-    identity: Option<Identity<'a>>,
+    pub(super) summary: Summary<'a>,
+    pub(super) notes: Option<&'a str>,
+    pub(super) fields: Vec<CustomField<'a>>,
+    pub(super) card: Option<Card<'a>>,
+    pub(super) identity: Option<Identity<'a>>,
     /// The properties of the newer item types, by the name of the type.
     #[serde(flatten)]
-    newer: BTreeMap<&'static str, Option<Map<String, Value>>>,
-    passkeys: Vec<Passkey<'a>>,
-    totp: Option<CurrentCode>,
+    pub(super) newer: BTreeMap<&'static str, Option<Map<String, Value>>>,
+    pub(super) passkeys: Vec<Passkey<'a>>,
+    pub(super) totp: Option<CurrentCode>,
     #[serde(flatten)]
-    record: Option<Record<'a>>,
+    pub(super) record: Option<Record<'a>>,
     /// Names that several custom fields share. Hidden fields count too.
     #[serde(skip_serializing_if = "Option::is_none")]
-    repeated: Option<HashSet<&'a str>>,
+    pub(super) repeated: Option<HashSet<&'a str>>,
 }
 
 /// What only the read of one item needs.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Record<'a> {
+pub(super) struct Record<'a> {
     /// The built-in values that are never shown, by the name that a change
     /// uses. Null means that there is none.
     hidden: BTreeMap<&'static str, Option<Hidden>>,
@@ -165,17 +172,17 @@ impl<'a> Earlier<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Passkey<'a> {
-    rp_id: &'a str,
-    rp_name: Option<&'a str>,
-    user_name: Option<&'a str>,
-    user_display_name: Option<&'a str>,
-    creation_date: String,
+pub(super) struct Passkey<'a> {
+    pub(super) rp_id: &'a str,
+    pub(super) rp_name: Option<&'a str>,
+    pub(super) user_name: Option<&'a str>,
+    pub(super) user_display_name: Option<&'a str>,
+    pub(super) creation_date: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Card<'a> {
+pub(super) struct Card<'a> {
     cardholder_name: Option<&'a str>,
     brand: Option<&'a str>,
     exp_month: Option<&'a str>,
@@ -184,7 +191,7 @@ struct Card<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Identity<'a> {
+pub(super) struct Identity<'a> {
     title: Option<&'a str>,
     first_name: Option<&'a str>,
     middle_name: Option<&'a str>,
@@ -231,168 +238,40 @@ impl<'a> From<&'a IdentityView> for Identity<'a> {
 }
 
 #[derive(Serialize)]
-struct CustomField<'a> {
-    r#type: &'static str,
-    name: Option<&'a str>,
+pub(super) struct CustomField<'a> {
+    pub(super) r#type: &'static str,
+    pub(super) name: Option<&'a str>,
     #[serde(rename = "linkedId", skip_serializing_if = "Option::is_none")]
-    linked_id: Option<u32>,
+    pub(super) linked_id: Option<u32>,
     #[serde(flatten)]
-    content: Content<'a>,
+    pub(super) content: Content<'a>,
 }
 
 /// Every field has either a readable value or what `Hidden` tells.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Content<'a> {
+pub(super) enum Content<'a> {
     Value(FieldValue<'a>),
     Hidden(Option<Hidden>),
 }
 
+impl Content<'_> {
+    pub(super) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Value(FieldValue::Text(text)) => *text,
+            Self::Value(FieldValue::Linked(text)) => text.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
-enum FieldValue<'a> {
+pub(super) enum FieldValue<'a> {
     Text(Option<&'a str>),
     /// Null if the stored value is neither true nor false.
     Boolean(Option<bool>),
     Linked(Option<String>),
-}
-
-/// An item type that Bitwarden added after the first four.
-struct Newer {
-    r#type: CipherType,
-    name: &'static str,
-    /// The properties that a client may read. Every other one stays behind.
-    shown: &'static [&'static str],
-    secret: Option<&'static str>,
-}
-
-const NEWER: [Newer; 4] = [
-    Newer {
-        r#type: CipherType::SshKey,
-        name: "sshKey",
-        shown: &["publicKey", "fingerprint"],
-        secret: Some("privateKey"),
-    },
-    Newer {
-        r#type: CipherType::BankAccount,
-        name: "bankAccount",
-        shown: &[
-            "bankName",
-            "nameOnAccount",
-            "accountType",
-            "accountNumber",
-            "routingNumber",
-            "branchNumber",
-            "swiftCode",
-            "iban",
-            "bankContactPhone",
-        ],
-        secret: Some("pin"),
-    },
-    Newer {
-        r#type: CipherType::DriversLicense,
-        name: "driversLicense",
-        shown: &[
-            "firstName",
-            "middleName",
-            "lastName",
-            "dateOfBirth",
-            "licenseNumber",
-            "issuingCountry",
-            "issuingState",
-            "issueDate",
-            "expirationDate",
-            "issuingAuthority",
-            "licenseClass",
-        ],
-        secret: None,
-    },
-    Newer {
-        r#type: CipherType::Passport,
-        name: "passport",
-        shown: &[
-            "surname",
-            "givenName",
-            "dateOfBirth",
-            "sex",
-            "birthPlace",
-            "nationality",
-            "issuingCountry",
-            "passportNumber",
-            "passportType",
-            "nationalIdentificationNumber",
-            "issuingAuthority",
-            "issueDate",
-            "expirationDate",
-        ],
-        secret: None,
-    },
-];
-
-pub(super) fn is_newer(r#type: CipherType) -> bool {
-    NEWER.iter().any(|kind| kind.r#type == r#type)
-}
-
-/// What an item of a newer type contributes to its own read.
-#[derive(Default)]
-struct Properties {
-    shown: Option<Map<String, Value>>,
-    hidden: BTreeMap<&'static str, Option<Hidden>>,
-    unreadable: Vec<&'static str>,
-}
-
-impl Newer {
-    /// Take only the named properties out of the SDK's object. The pinned SDK
-    /// opens a bank account, license or passport leniently: a value that it
-    /// cannot open is missing from the view, although the stored item has one.
-    fn read(&self, item: &CipherView, stored: &Cipher) -> Result<Properties, Denied> {
-        let (view, stored) = match self.r#type {
-            CipherType::SshKey => (
-                serde_json::to_value(&item.ssh_key),
-                serde_json::to_value(&stored.ssh_key),
-            ),
-            CipherType::BankAccount => (
-                serde_json::to_value(&item.bank_account),
-                serde_json::to_value(&stored.bank_account),
-            ),
-            CipherType::DriversLicense => (
-                serde_json::to_value(&item.drivers_license),
-                serde_json::to_value(&stored.drivers_license),
-            ),
-            CipherType::Passport => (
-                serde_json::to_value(&item.passport),
-                serde_json::to_value(&stored.passport),
-            ),
-            _ => return Err(Denied),
-        };
-        let view = view.map_err(|_| Denied)?;
-        let stored = stored.map_err(|_| Denied)?;
-        // The object is null if the item has no content of its type.
-        let text = |name| view.get(name).and_then(Value::as_str);
-        let absent = |object: &Value, name| object.get(name).is_none_or(Value::is_null);
-        let lost = |name| absent(&view, name) && !absent(&stored, name);
-        let shown = self.shown.iter().map(|&name| {
-            let value = text(name).filter(|value| !value.is_empty());
-            (name.to_owned(), value.into())
-        });
-        Ok(Properties {
-            // An item without any property of its type is empty, not broken.
-            shown: Some(shown.collect()),
-            hidden: self
-                .secret
-                .into_iter()
-                .map(|name| {
-                    let hidden = if lost(name) {
-                        Some(Hidden::unknown())
-                    } else {
-                        Hidden::new(text(name), item.view_password)
-                    };
-                    (name, hidden)
-                })
-                .collect(),
-            unreadable: self.shown.iter().copied().filter(|&n| lost(n)).collect(),
-        })
-    }
 }
 
 impl Detail<'_> {
@@ -453,6 +332,21 @@ impl Detail<'_> {
     }
 }
 
+/// The pinned SDK turns a folder name that it cannot decrypt into an empty
+/// string. Such a name cannot be trusted.
+fn folder_row(client: &Client, folder: &Folder) -> Result<FolderRow, Denied> {
+    let store = client.internal.get_key_store();
+    let view: FolderView = store.decrypt(folder).map_err(|_| Denied)?;
+    if view.name.is_empty() {
+        return Err(Denied);
+    }
+    Ok(FolderRow {
+        id: view.id.ok_or(Denied)?.to_string(),
+        name: view.name,
+        revision_date: view.revision_date.to_rfc3339(),
+    })
+}
+
 impl Read {
     pub(super) fn start(&self, client: &Client, count: usize) -> Result<Vec<Value>, Denied> {
         match self {
@@ -460,23 +354,14 @@ impl Read {
             Self::Item { .. } if count == 1 => Ok(Vec::with_capacity(1)),
             Self::Folders { folders } if count == 0 && folders.len() <= 64 => {
                 let mut seen = HashSet::new();
-                let store = client.internal.get_key_store();
                 folders
                     .iter()
                     .map(|folder| {
-                        let view: FolderView = store.decrypt(folder).map_err(|_| Denied)?;
-                        let id = view.id.ok_or(Denied)?.to_string();
-                        // The pinned SDK converts a folder name decryption error
-                        // into an empty string. Such a page cannot be trusted.
-                        if view.name.is_empty() || !seen.insert(id.clone()) {
+                        let row = folder_row(client, folder)?;
+                        if !seen.insert(row.id.clone()) {
                             return Err(Denied);
                         }
-                        serde_json::to_value(FolderRow {
-                            id,
-                            name: view.name,
-                            revision_date: view.revision_date.to_rfc3339(),
-                        })
-                        .map_err(|_| Denied)
+                        serde_json::to_value(row).map_err(|_| Denied)
                     })
                     .collect()
             }
@@ -484,9 +369,36 @@ impl Read {
         }
     }
 
-    pub(super) fn project(&self, item: &CipherView, stored: &Cipher) -> Result<Value, Denied> {
+    /// The view of an earlier encrypted state of the item or folder, by the same
+    /// rules as the view of the present one. The host has kept this copy.
+    pub(super) async fn open_copy(&self, client: &Client, copy: &str) -> Result<String, Denied> {
+        let view = match self {
+            Self::Search { .. } => return Err(Denied),
+            Self::Item { .. } => {
+                let cipher: Cipher = serde_json::from_str(copy).map_err(|_| Denied)?;
+                // Recludat changes only personal items.
+                if cipher.organization_id.is_some() {
+                    return Err(Denied);
+                }
+                let view = verify(client, &cipher).await?;
+                serde_json::to_string(&self.project(&view, &cipher, false)?)
+            }
+            Self::Folders { .. } => {
+                let folder = serde_json::from_str(copy).map_err(|_| Denied)?;
+                serde_json::to_string(&folder_row(client, &folder)?)
+            }
+        };
+        view.map_err(|_| Denied)
+    }
+
+    pub(super) fn project<'a>(
+        &self,
+        item: &'a CipherView,
+        stored: &Cipher,
+        present: bool,
+    ) -> Result<Detail<'a>, Denied> {
         let collections = match self {
-            Self::Search { collections } | Self::Item { collections, .. } => collections,
+            Self::Search { collections, .. } | Self::Item { collections, .. } => collections,
             Self::Folders { .. } => return Err(Denied),
         };
         let login = match item.r#type {
@@ -557,7 +469,7 @@ impl Read {
                 now_ms,
                 repeated,
                 ..
-            } => (*totp, *now_ms, *repeated, false),
+            } => (*totp && present, *now_ms, *repeated, false),
             _ => (false, 0, false, true),
         };
         let code = if totp && let Some(secret) = secret {
@@ -706,6 +618,11 @@ impl Read {
                 // text can be a copy of the secret there.
                 _ => Content::Hidden(conceal(raw)),
             };
+            // No part of a URL with credentials is described.
+            let content = match content.text() {
+                Some(text) if !uri::is_plain(text) => Content::Hidden(Some(Hidden::unknown())),
+                _ => content,
+            };
             detail.fields.push(CustomField {
                 r#type: match field.r#type {
                     FieldType::Text => "text",
@@ -721,6 +638,6 @@ impl Read {
                 content,
             });
         }
-        serde_json::to_value(detail).map_err(|_| Denied)
+        Ok(detail)
     }
 }

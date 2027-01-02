@@ -25,6 +25,7 @@ serde_json.workspace = true
 sha2.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
+wire-types.workspace = true
 zeroize.workspace = true
 
 [lints]

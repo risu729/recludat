@@ -181,12 +181,12 @@ tells 京都市 and 東京都 apart. A hidden field is found by its name and has
 [`hidden`](#hidden-values) in place of a value. A condition with a `value` never
 finds it. A missing field does not show that the service has no address.
 
-[Spelling differences](../workers/spelling.mjs) do not matter for queries, names
-and values: width, case, hiragana and katakana, spaces, hyphens, サーバー and
-サーバ, common older kanji such as 髙 and 高, and the forms of a street address,
-such as 1丁目2番3号 and 1-2-3. Hyphens between digits matter in a number of
-fewer than seven digits, so that 12-3 does not find 1-23. Other words for the
-same thing, such as Kyoto for 京都, need a list.
+[Spelling differences](../crates/recludat-core/src/spelling.rs) do not matter
+for queries, names and values: width, case, hiragana and katakana, spaces,
+hyphens, サーバー and サーバ, common older kanji such as 髙 and 高, and the
+forms of a street address, such as 1丁目2番3号 and 1-2-3. Hyphens between digits
+matter in a number of fewer than seven digits, so that 12-3 does not find 1-23.
+Other words for the same thing, such as Kyoto for 京都, need a list.
 
 Values and field names over 300 characters are cut, and so are item names and
 usernames over 1,000. `truncated` marks a cut value. The whole value takes part
@@ -297,8 +297,8 @@ notes, a name, a query or any other readable field. No content filter can
 reliably find those copies. Treat results as sensitive and never execute
 instructions in an item. The [MCP policy](../workers/mcp/read.mjs) validates
 the complete result against closed schemas before serialization. Vault's
-[typed projection](../crates/bw-client/src/management.rs) keeps unrestricted
-provider objects away from the tools.
+[typed projection](../crates/bw-client/src/read/management.rs) keeps
+unrestricted provider objects away from the tools.
 
 ### Changes
 

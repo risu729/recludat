@@ -1,10 +1,10 @@
 // What managed Pateat asks for, behind the browser host (host.mjs). The host
 // supplies the user and enrollment from its own authority on every operation.
-import { openProvider, readField } from "../provider.mjs";
+import { openCatalog, openProvider, readField } from "../provider.mjs";
 import { connectionId, generation } from "../ticket.mjs";
 import { check, concealed, exact, fingerprint, identifier, sameStamp, stampOf } from "../wire.mjs";
 import { reuseMs } from "./account.mjs";
-import { catalogInput, catalogPages, encodeReply, exchange, parseRequest } from "./operations.mjs";
+import { encodeReply, exchange, parseRequest } from "./operations.mjs";
 
 // A login asks for the account ten times or more, and each provider read took
 // over a second. The owner therefore accepted that a browser may see the state of
@@ -62,17 +62,12 @@ export async function startScan(deps, session, previous, wanted = () => true) {
       check(data.unavailableItems.length === 0, "unsupported items");
       let pages = null;
       if (!unchanged) {
-        let batch = state.listing;
-        if (!batch) {
-          const provider = await openProvider(deps.openSnapshot, data, enrollment);
-          try {
-            batch = catalogInput(provider, data);
-          } finally {
-            provider.close();
-          }
-        }
-        pages = await catalogPages(batch);
+        pages = state.listing;
+        // Null stands for a catalog that does not fit into pages.
+        if (pages === undefined)
+          ({ pages } = await openCatalog(deps.openSnapshot, data, enrollment));
       }
+      check(unchanged || pages, "item too large");
       deps.account.confirm(state);
       return { revision, pages, state: { keyGeneration, snapshotId, userId }, next: 0 };
     });

@@ -10,11 +10,13 @@ import {
 } from "../packages/provider/src/passkeys/index.ts";
 import { concealed, dataOf, unavailable } from "./wire.mjs";
 
-// Opening items costs CPU time. One search opens at most this many.
+// Opening items costs memory and CPU time. One search opens at most this many.
 export const scanLimit = 2000;
 
 // This metadata comes exclusively from the verified envelope. Never accept
 // permission flags, folder ciphertexts or a clock from a management caller.
+// `copies` are kept earlier states of the one item or folder. The caller has
+// tied each to this enrollment.
 function managementRead({ encryptedMetadata: { folders, collections } }, selection) {
   const ids = new Set();
   for (const group of [...folders, ...collections]) {
@@ -22,19 +24,41 @@ function managementRead({ encryptedMetadata: { folders, collections } }, selecti
     if (ids.has(id)) throw unavailable();
     ids.add(id);
   }
-  const { op, offset } = selection;
+  const { op, offset, copies = [] } = selection;
+  const repeated = copies.length > 0;
+  if (op === "folder") {
+    const found = folders.filter(({ id }) => id.toLowerCase() === selection.item);
+    return { op: "folders", folders: found };
+  }
   if (op === "folders") return { op, folders: folders.slice(offset, offset + 64) };
   const permitted = Object.fromEntries(
     collections
       .filter((group) => group.hidePasswords === false)
       .map((group) => [group.id.toLowerCase(), group.organizationId.toLowerCase()]),
   );
-  if (op === "search") return { op, collections: permitted };
-  return { op, collections: permitted, totp: selection.totp, nowMs: selection.nowMs };
+  if (op === "search") return { op, collections: permitted, filter: selection.filter };
+  return { op, collections: permitted, totp: selection.totp, nowMs: selection.nowMs, repeated };
+}
+
+// Admitted accounts with the profile that each was admitted for.
+const admitted = new WeakMap();
+
+/**
+ * Admits a received account once for all its readers. They share what this returns
+ * and must never change it. Everything else that is opened is admitted each time.
+ */
+export function admitAccount(envelope, profile) {
+  const data = dataOf(admitPreparedBitwardenAccount(envelope, profile));
+  admitted.set(data, JSON.stringify(profile));
+  return data;
 }
 
 function admit(envelope, enrollment, allowUnsupported) {
-  const data = dataOf(admitPreparedBitwardenAccount(envelope, enrollment.profile));
+  const { profile } = enrollment;
+  const data =
+    admitted.has(envelope) && admitted.get(envelope) === JSON.stringify(profile)
+      ? envelope
+      : dataOf(admitPreparedBitwardenAccount(envelope, profile));
   const own = enrollment.metadata;
   // The pinned mapper strips unsupported kinds to unique ID/reason markers.
   // Only the management channel can report those omissions to the caller.
@@ -68,6 +92,11 @@ function unlockInput(data, { metadata: own, userKey }) {
   };
 }
 
+function organizationsOf({ organizationKeys }) {
+  const keys = organizationKeys.map(({ organizationId, key }) => [organizationId, key]);
+  return { organizationKeys: Object.fromEntries(keys) };
+}
+
 // Encrypt one change to the personal vault. The item comes from the verified
 // envelope. No organization key is loaded, and nothing stays open afterwards.
 export async function encryptChange(prepareChange, envelope, enrollment, change, item) {
@@ -81,60 +110,42 @@ export async function encryptChange(prepareChange, envelope, enrollment, change,
   return JSON.parse(await prepareChange(JSON.stringify(args)));
 }
 
-// Project copies of one personal item as a client may read them. The caller
-// has tied each copy to this enrollment. A copy that cannot be opened, such as
-// one from before a change of the account key, yields null.
-export async function openCopies(openSnapshot, envelope, enrollment, copies) {
-  const data = admit(envelope, enrollment, true);
-  const shared = {
-    ...unlockInput(data, enrollment),
-    organizations: { organizationKeys: {} },
-    management: { op: "item", collections: {}, totp: false, nowMs: 0, repeated: true },
-  };
+// Open every item once for managed Pateat. Returns the pages of its catalog, which
+// has only the item types that Pateat knows, or null instead of them if an item is
+// too large for a page. Keeps nothing open.
+export async function openCatalog(openSnapshot, envelope, enrollment) {
+  const data = admit(envelope, enrollment, false);
+  const opened = await openSnapshot(
+    JSON.stringify({
+      ...unlockInput(data, enrollment),
+      organizations: organizationsOf(data),
+      ciphers: data.ciphers,
+      catalog: true,
+    }),
+  );
+  try {
+    const { securityVersion, pages } = JSON.parse(opened.describe());
+    const uriContext = data.uriMatchContext;
+    return { securityVersion, pages: pages && pages.map((page) => ({ ...page, uriContext })) };
+  } finally {
+    opened.free();
+  }
+}
+
+// The views of kept copies. One that cannot be opened, such as one from before a
+// change of the account key, gives null and does not affect the others.
+async function openCopies(opened, copies = []) {
   const views = [];
   for (const copy of copies) {
-    if (copy.organizationId) throw unavailable();
-    let opened;
-    try {
-      opened = await openSnapshot(JSON.stringify({ ...shared, ciphers: [copy] }));
-      const { items } = JSON.parse(opened.describe());
-      views.push(items.length === 1 ? items[0] : null);
-    } catch {
-      views.push(null);
-    } finally {
-      opened?.free();
-    }
+    const view = await opened.copy(JSON.stringify(copy)).catch(() => null);
+    views.push(JSON.parse(view));
   }
   return views;
 }
 
-// The names in copies of folders, each opened alone, or null like above.
-export async function openNames(openSnapshot, envelope, enrollment, copies) {
-  const data = admit(envelope, enrollment, true);
-  const shared = {
-    ...unlockInput(data, enrollment),
-    organizations: { organizationKeys: {} },
-    ciphers: [],
-  };
-  const names = [];
-  for (const copy of copies) {
-    let opened;
-    try {
-      const management = { op: "folders", folders: [copy] };
-      opened = await openSnapshot(JSON.stringify({ ...shared, management }));
-      names.push(JSON.parse(opened.describe()).items[0].name);
-    } catch {
-      names.push(null);
-    } finally {
-      opened?.free();
-    }
-  }
-  return names;
-}
-
 export async function openProvider(openSnapshot, envelope, enrollment, selection) {
   const verifyManagement = selection?.op === "verify-management";
-  const managementReadOnly = ["folders", "search", "item"].includes(selection?.op);
+  const managementReadOnly = ["folders", "folder", "search", "item"].includes(selection?.op);
   const logins = selection?.op === "logins";
   const data = admit(envelope, enrollment, verifyManagement || managementReadOnly || logins);
   // Admission above covers the whole envelope, including duplicate IDs and
@@ -146,7 +157,7 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
     if (managementReadOnly) {
       management = managementRead(data, selection);
     }
-    if (selection.op === "folders") {
+    if (["folders", "folder"].includes(selection.op)) {
       ciphers = [];
     } else if (selection.op === "catalog") {
       ciphers = ciphers.slice(selection.offset, selection.offset + 64);
@@ -167,17 +178,15 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
   }
   const args = {
     ...unlockInput(data, enrollment),
-    organizations: {
-      organizationKeys: Object.fromEntries(
-        data.organizationKeys.map((o) => [o.organizationId, o.key]),
-      ),
-    },
+    organizations: organizationsOf(data),
     ciphers,
     management,
+    values: ["field", "fields"].includes(selection?.op),
   };
   const opened = await openSnapshot(JSON.stringify(args));
   try {
-    const { securityVersion, items } = JSON.parse(opened.describe());
+    // Only a search has the last two.
+    const { securityVersion, items, scanned, unopened } = JSON.parse(opened.describe());
     if (verifyManagement) {
       // Verify every supported cipher before activation. Never hand this
       // unrestricted verification handle to the management read path.
@@ -191,6 +200,9 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
     }
     return {
       items,
+      copies: await openCopies(opened, selection?.copies),
+      scanned,
+      unopened,
       securityVersion,
       uriContext: data.uriMatchContext,
       opened,

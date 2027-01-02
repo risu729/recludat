@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
@@ -310,6 +311,48 @@ test("A copy that no longer opens is listed without values and cannot be restore
     const back = { version: versionId, fields: [{ field: "notes" }] };
     const refused = await call("restore_item_values", back);
     assert.deepEqual(outcome(refused), ["refused", "unreadable-version"]);
+  }));
+
+test("One unlock opens an item with all its copies, and a lost one leaves the others", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const account = await edit(t, "uri-totp", enrollment);
+    const { call, get, history, item, versions, id, opened } = account;
+    const region = (value) => [{ field: "custom", name: "Region", value }];
+    for (const value of ["Osaka", "Nagoya", "Kobe"])
+      assert.equal((await call(...set(region(value), true))).status, "done");
+    // From before the account got another key, and one that is no item at all.
+    const foreign = nodeSdk.PureCrypto.symmetric_encrypt_string("x", randomBytes(64));
+    const written = [{ field: "custom", name: "Region" }];
+    for (const broken of [
+      { ...item(), name: foreign },
+      { id: item().id, type: 1 },
+    ])
+      await versions.save({
+        id: crypto.randomUUID(),
+        userId: enrollment.metadata.userId,
+        itemId: id,
+        item: broken,
+        op: "set-values",
+        written,
+      });
+    await history();
+    const before = opened.length;
+    const { item: shown, history: recent } = await get();
+    assert.equal(opened.length, before + 1);
+    const page = await history();
+    assert.equal(opened.length, before + 2);
+    assert.deepEqual(recent.versions, page.versions);
+    assert.ok(!("repeated" in shown));
+    assert.deepEqual(
+      page.versions.map(({ readable, written: [entry] }) => [readable, entry.oldValue]),
+      [
+        [false, undefined],
+        [false, undefined],
+        [true, "Nagoya"],
+        [true, "Osaka"],
+        [true, "Tokyo"],
+      ],
+    );
   }));
 
 test("The earlier item is stored before the provider is asked to replace it", (t) =>

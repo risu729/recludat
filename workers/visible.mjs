@@ -1,6 +1,7 @@
-// What a client may see of a stored URI or custom field. Vault applies these
-// rules before it searches, and the MCP Worker before it answers. A field has
-// either a `value` or, if that is withheld, `hidden` in its place.
+// What a client may see of a stored URI or custom field. Vault has the same
+// rules in crates/recludat-core/src/uri.rs, and applies them to item reads and
+// searches. The MCP Worker checks an item read again before it answers. A field has either a `value` or, if that is withheld,
+// `hidden` in its place.
 function otpUri(text, url) {
   return (
     ["otpauth:", "otpauth-migration:", "steam:"].includes(url?.protocol) ||
@@ -37,14 +38,4 @@ export function visibleUri(raw) {
   url.username = "";
   url.password = "";
   return [url.href];
-}
-
-export function domains(uris) {
-  const hosts = new Set();
-  for (const uri of uris) {
-    if (!URL.canParse(uri)) continue;
-    const url = new URL(uri);
-    if (url.protocol === "https:" || url.protocol === "http:") hosts.add(url.hostname);
-  }
-  return [...hosts];
 }

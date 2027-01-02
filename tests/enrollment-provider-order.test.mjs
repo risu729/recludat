@@ -151,7 +151,7 @@ test("Vault opens and presents exactly the snapshot order covered by the owner's
     raw.sync.ciphers.reverse();
     const second = map(raw);
     assert.equal(await fingerprint(JSON.stringify(second)), digest);
-    const selection = { op: "search", offset: 0 };
+    const selection = { op: "search", offset: 0, filter: {} };
     const provider = await openProvider(openSnapshot, second, enrollment, selection);
     try {
       assert.ok(

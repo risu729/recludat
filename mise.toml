@@ -7,6 +7,7 @@ bun = "1.5.0"
 node = "26.15.1"
 rust = { version = "1.101.0", profile = "minimal", components = "clippy,rustfmt", targets = "wasm32-unknown-unknown" }
 cargo-deny = "0.22.3"
+"github:EmbarkStudios/cargo-about" = "0.9.3"
 "github:wasm-bindgen/wasm-bindgen" = "0.2.130"
 "github:WebAssembly/binaryen" = { version = "133", version_prefix = "version_" }
 hk = "2.19.0"
@@ -81,7 +82,7 @@ run = "playwright install {% if usage.with_deps %}--with-deps{% endif %} --no-sh
 
 [tasks."test:rust"]
 description = "Test the crates without the SDK: the wire protocol and the rules for values."
-run = "cargo test --locked -p credential-client -p recludat-core"
+run = "cargo test --locked -p credential-client -p recludat-core -p wire-types --features wire-types/ts-export"
 
 [tasks."test:provider"]
 description = "Check and test the provider package."

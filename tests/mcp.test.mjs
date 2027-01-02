@@ -5,7 +5,6 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { changeTool } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
-import { search } from "../workers/vault/search.mjs";
 import { compare } from "./setup.mjs";
 import { register } from "./account.mjs";
 import { repeatCipher } from "./fixtures.mjs";
@@ -159,23 +158,26 @@ const detail = {
 const data = (value) => async () => value;
 const history = { versions: [], more: false };
 const reply = (item) => ({ snapshot: snap, unsupportedCount: 0, history, item });
-// Answer a search as Vault does for these opened items.
-function pageOf(rows, filter = {}) {
-  const opened = rows.map((row) => ({ ...detail, ...row }));
-  const { rows: items, scanned } = search(opened, filter);
-  return {
-    items,
-    offset: 0,
-    total: rows.length,
-    next: scanned,
-    snapshot: snap,
-    unsupportedCount: 0,
-  };
+// Answer a search as Vault does if it finds these items.
+function pageOf(rows) {
+  const items = rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    folderId: row.folderId,
+    favorite: row.favorite,
+    revisionDate: row.revisionDate,
+    username: row.username,
+    hasTotp: row.hasTotp,
+    cardNumber: row.cardNumber,
+    state: "active",
+    hosts: row.uris.map(({ uri }) => new URL(uri).hostname),
+    matches: [],
+    fields: [],
+  }));
+  const { length } = rows;
+  return { items, offset: 0, total: length, next: length, snapshot: snap, unsupportedCount: 0 };
 }
-const vault =
-  (rows) =>
-  async ({ filter }) =>
-    pageOf(rows, filter);
 test("The tools have closed input and response schemas, including links", async () => {
   const unavailable = async (patch, input = { id }) =>
     assert.rejects(readTool("get_item", input, data(reply({ ...detail, ...patch }))));
@@ -225,7 +227,7 @@ test("The tools have closed input and response schemas, including links", async 
   ])
     await unavailable({}, args);
   const page = pageOf([entry]);
-  const first = await readTool("search_items", { query: "EXAMPLE.TEST" }, vault([entry]));
+  const first = await readTool("search_items", { query: "EXAMPLE.TEST" }, data(pageOf([entry])));
   assert.equal(first.items.length, 1);
   assert.deepEqual(first.items[0].hosts, ["example.test"]);
   assert.deepEqual(first.items[0].matches, []);
@@ -253,7 +255,7 @@ test("The tools have closed input and response schemas, including links", async 
   await assert.rejects(readTool("read_field", {}, data(page)));
 });
 
-test("MCP accepts only the fixed parts of a card number and never searches them", async () => {
+test("MCP accepts only the fixed parts of a card number", async () => {
   const cardNumber = { first6: "411111", last4: "1111" };
   const card = { cardholderName: null, brand: null, expMonth: null, expYear: null };
   const row = { ...entry, type: 3, username: null, uris: [], cardNumber };
@@ -270,9 +272,6 @@ test("MCP accepts only the fixed parts of a card number and never searches them"
     const read = await readTool("get_item", { id }, single(item));
     assert.deepEqual(read.item.cardNumber, parts);
   }
-  for (const query of ["1111", "411111"]) {
-    assert.deepEqual((await readTool("search_items", { query }, vault([row]))).items, []);
-  }
   for (const parts of [
     undefined,
     "4111111111111111",
@@ -287,64 +286,6 @@ test("MCP accepts only the fixed parts of a card number and never searches them"
   }
   // Only a card may carry them.
   await assert.rejects(readTool("search_items", {}, page({ ...entry, cardNumber })));
-});
-
-async function searchIds(rows, args) {
-  const result = await readTool("search_items", args, vault(rows));
-  return result.items.map((row) => row.id);
-}
-
-test("Search defaults to a single literal substring and combines terms only within one item", async () => {
-  const rows = [
-    {
-      ...entry,
-      name: "Ｆｕｌｌ Cafe\u0301",
-      username: "Ｔｒａｖｅｌ",
-      uris: [
-        ...entry.uris,
-        ...["http://portal.test/login", "ftp://outside.test"].map((uri) => ({ uri, match: null })),
-      ],
-    },
-    { ...entry, id: id.slice(0, -1) + "2", name: "Other", username: null, uris: [] },
-  ];
-  for (const mode of [{}, { queryMode: "literal" }]) {
-    assert.deepEqual(await searchIds(rows, { ...mode, query: "full CAFÉ" }), [id]);
-    assert.deepEqual(await searchIds(rows, { ...mode, query: "café travel" }), []);
-  }
-  const terms = (query) => searchIds(rows, { queryMode: "allTerms", query });
-  assert.deepEqual(await terms("  example\tTRAVEL　café\nPORTAL.test  "), [id]);
-  for (const query of ["travel other", "cafétravel", "travel .*", "travel user:"]) {
-    assert.deepEqual(await terms(query), []);
-  }
-});
-
-test("Favorite filtering composes with lifecycle state and unfiled selection", async () => {
-  const rows = [];
-  for (const state of ["active", "archived", "trash"]) {
-    for (const favorite of [true, false]) {
-      rows.push({
-        ...entry,
-        id: id.slice(0, -1) + String(rows.length + 1),
-        favorite,
-        archived: state === "archived",
-        deleted: state === "trash",
-      });
-    }
-    const [starred, other] = rows.slice(-2);
-    assert.deepEqual(await searchIds(rows, { state }), [starred.id, other.id]);
-    assert.deepEqual(await searchIds(rows, { state, favorite: true }), [starred.id]);
-    assert.deepEqual(await searchIds(rows, { state, favorite: false }), [other.id]);
-  }
-  rows[1].folderId = id;
-  assert.deepEqual(await searchIds(rows, {}), [rows[0].id, rows[1].id]);
-  assert.deepEqual(
-    await searchIds(rows, { state: "all" }),
-    rows.map((row) => row.id),
-  );
-  assert.deepEqual(await searchIds(rows, { folderId: null, favorite: false, state: "all" }), [
-    rows[3].id,
-    rows[5].id,
-  ]);
 });
 
 test("Invalid query modes and favorite filters are rejected before reading", async () => {
@@ -406,7 +347,10 @@ test("Vault must declare bounded, snapshot-wide coverage on every response", asy
   assert.equal(omitted.complete, false);
   assert.equal(omitted.unsupportedCount, 10_000);
   for (const count of [0, 1, 9999]) {
-    const source = async ({ filter }) => ({ ...pageOf([entry], filter), unsupportedCount: count });
+    const source = async ({ filter }) => ({
+      ...pageOf(filter.query ? [] : [entry]),
+      unsupportedCount: count,
+    });
     const found = await readTool("search_items", {}, source);
     const empty = await readTool("search_items", { query: "not present" }, source);
     const single = await readTool("get_item", { id }, data({ ...row, unsupportedCount: count }));
