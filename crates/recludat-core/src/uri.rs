@@ -45,6 +45,8 @@ mod tests {
             assert!(is_otp(uri), "{uri}");
             assert_eq!(visible(uri), None, "{uri}");
         }
+        // Parsing drops the tab and uncovers the scheme.
+        assert_eq!(visible("otp\tauth://totp/a?secret=b"), None);
         assert!(!is_otp("https://example.com/otpauth:"));
         assert!(!is_otp("otpauthé"));
     }

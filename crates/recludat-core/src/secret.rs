@@ -87,6 +87,15 @@ mod tests {
     }
 
     #[test]
+    fn the_order_does_not_show_the_classes() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let policy = policy(8, [true, false, true, false]);
+        let first = (0..50).filter_map(|_| policy.generate(&mut rng).ok()?.chars().next());
+        let digits = first.filter(char::is_ascii_digit).count();
+        assert!((1..50).contains(&digits));
+    }
+
+    #[test]
     fn refuses_an_unusable_policy() {
         let mut rng = StdRng::seed_from_u64(1);
         for (length, classes) in [(3, [true; 4]), (129, [true; 4]), (20, [false; 4])] {

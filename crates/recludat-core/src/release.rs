@@ -11,7 +11,7 @@ pub const MARK: &str = "kogane";
 pub const PARTS: [&str; 4] = ["username", "password", "totp", "passkey"];
 
 /// What one Worker may get, by name. A name has the text that the field gives
-/// it, or none if the item's own value counts.
+/// it, or none if the item's own value counts. The order of the text is lost.
 pub type Released<'a> = BTreeMap<&'a str, Option<&'a str>>;
 
 fn is_worker_id(text: &str) -> bool {
