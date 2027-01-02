@@ -11,6 +11,24 @@ readiness.
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 - [Managed username comparisons, December 21](managed-comparison.md)
 
+## January 2, 2027 · Smaller WASM modules
+
+[The build](../../scripts/wasm.mjs) runs `wasm-opt -Oz` from Binaryen 133 on
+both modules. Measured on Linux x64 with Node 26.15.1 and Rust 1.101.0:
+
+| Module | Bytes before | Bytes after | `gzip -9` before | `gzip -9` after |
+| --- | ---: | ---: | ---: | ---: |
+| `bw_client_bg.wasm` | 3,237,966 | 2,999,435 (-7.4%) | 1,143,454 | 1,149,144 (+0.5%) |
+| `credential_client_bg.wasm` | 202,802 | 185,587 (-8.5%) | 67,744 | 69,107 (+2.0%) |
+
+The uncompressed size is what counts for a Worker, against a
+[limit](https://developers.cloudflare.com/workers/platform/limits/#worker-size)
+of 64 MiB. A compressed download gets no smaller. The Rust build already
+optimizes for size over the whole program. `-Os` and `-O3` left the provider
+1.9% and 2.0% larger than `-Oz`. Repeated runs in Node showed no clear
+difference in the time to compile the provider. The start at Cloudflare was not
+measured. Two runs on the same input gave the same bytes.
+
 ## December 26 · Logs without values
 
 Workers Logs had been off in all three Workers. Before they were turned on,
