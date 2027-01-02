@@ -364,9 +364,10 @@ and passkeys, and that each item alone says which Worker gets what.
 
 On 2026-12-28 the owner decided that one Worker outside Kogane uses the same
 entrypoint, for a username and a one-time code, and accepted that a mistake in
-an item's field could release more to it. It is a caller like every other. The
-names with `kogane` stay for all of them, because they are in the bindings and
-in the owner's items. They do not tell who calls.
+an item's field could release more to it. On 2027-01-02 the owner also released
+a password to it, for a service that asks for one. It is a caller like every
+other. The names with `kogane` stay for all of them, because they are in the
+bindings and in the owner's items. They do not tell who calls.
 
 The owner releases an item with a text field called `kogane`:
 
