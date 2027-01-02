@@ -11,6 +11,7 @@ const released = phase
         VAULT_WORKER_ID: env.VAULT_WORKER_ID,
         // As in the build, no Worker by default.
         LUSTRET_WORKER_ID: env.LUSTRET_WORKER_ID || "0".repeat(32),
+        RECLUDAT_WORKER_ID: env.RECLUDAT_WORKER_ID,
         KOGANE_WORKER_IDS: env.KOGANE_WORKER_IDS || "0".repeat(32),
       },
       vault: { version: env.VAULT_VERSION, deployment: env.VAULT_DEPLOYMENT },

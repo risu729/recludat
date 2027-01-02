@@ -39,8 +39,9 @@ token is valid for five minutes. The Durable Object
 and the ID of the Worker, and accepts only a deployed Worker. Its method `open`
 takes the token and returns the operations of that one permission, for as long
 as the caller holds them. Each operation on an account still checks the current
-enrollment. The audiences are `read-v1`, `write-v1`, `enroll-v1` and
-`browser-v1` at Vault and `source-v1` and `enroll-v1` at Sync. Without a valid
+enrollment. The audiences are `read-v1`, `write-v1`, `enroll-v1`,
+`browser-v1` and, until the [move](management.md#move-to-one-worker) ends,
+`export-v1` at Vault and `source-v1` and `enroll-v1` at Sync. Without a valid
 token there is no answer, also while Cloudflare's signing keys cannot be read.
 The owner page is then unavailable too, and the owner can end the session at the
 provider instead. Receivers keep the keys for up to an hour to bridge a short
@@ -189,6 +190,7 @@ connection.
 | Management Worker or enrollment publisher | Assume exposure of all permitted reads and unwanted use of the typed changes. A changed publisher could also tamper with the next registration page. Disable access, revoke sessions and verify code and configuration before reconnecting. |
 | Listed Worker of Kogane | It could use what the items release to it, and act in the accounts that it signs in to. Remove its ID from those items and from the list, end its sessions at the sites and look for passkeys added there, and replace the released passwords. |
 | Lustret's Worker, or a credential that can deploy it | It could read the whole catalog and every password, current TOTP code and passkey assertion in it, every card with its number and security code, and the phone number and custom fields of every identity. Vault cannot tell an invented launch from a real one. Unset `LUSTRET_WORKER_ID`, release, replace every login in the vault and have the cards reissued. |
+| The Worker `recludat`, until the [move](management.md#move-to-one-worker) ends | It can read the kept item versions, which stay encrypted with the account key, their notes and the change records. It gets no login, key or provider session. |
 | Site cookie, Chrome or site TLS termination | Revoke affected site sessions and assess any values visible while filling. |
 | Sync token | Revoke the provider connection. Review the upstream actions authorized by the token. |
 | Authorization signing key or epoch | Invalidate affected grants and generations independently of the stored records. |

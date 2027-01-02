@@ -12,6 +12,7 @@ import {
   lustret,
   mcp,
   network,
+  recludat,
   relay,
   rsa,
   signer,
@@ -40,9 +41,21 @@ const legs = [
     "SOURCE",
     "recludat-sync/source-v1",
     vault,
-    ["pull", "confirm", "lost", "submit", "replace", "versions", "version", "discard"],
+    [
+      "pull",
+      "confirm",
+      "lost",
+      "submit",
+      "replace",
+      "versions",
+      "version",
+      "discard",
+      "exportVersions",
+      "exportCount",
+    ],
   ],
   ["BROWSER", "recludat-vault/browser-v1", lustret, ["session", "request", "end"]],
+  ["EXPORT", "recludat-vault/export-v1", recludat, ["versions", "changes", "counts"]],
 ];
 // An operation of each leg that needs no connected account. The object checks the
 // token before it, also where the entrypoint has already given its operations.
@@ -54,6 +67,7 @@ const harmless = {
   ENROLL_SYNC: { method: "status" },
   SOURCE: { method: "lost", args: [id] },
   BROWSER: { method: "session" },
+  EXPORT: { method: "versions", args: [null] },
 };
 // Whether a call got an answer. A caller cannot tell why it got none.
 function accepted(reply) {
@@ -101,6 +115,7 @@ async function running({ claims, keys = signingKeys }, check) {
     ENROLL_VAULT: bound("vault", "Enrollment", "recludat-owner", "enroll-v1"),
     ENROLL_SYNC: bound("sync", "Enrollment", "recludat-owner", "enroll-v1"),
     BROWSER: bound("vault", "Browser", "lustret-runtime", "browser-v1"),
+    EXPORT: bound("vault", "Export", "recludat", "export-v1"),
     SOURCE: bound("sync", "Refresh", "recludat-vault", "source-v1"),
     VAULT_STATE: { type: "durable-object", worker: "recludat-vault", exportName: "VaultState" },
     SYNC_STATE: { type: "durable-object", worker: "recludat-sync", exportName: "SyncState" },
@@ -119,6 +134,7 @@ async function running({ claims, keys = signingKeys }, check) {
         ENROLL_VAULT_NO_PROPS: service("recludat-vault", "Enrollment"),
         ENROLL_SYNC_NO_PROPS: service("recludat-sync", "Enrollment"),
         BROWSER_NO_PROPS: service("recludat-vault", "Browser"),
+        EXPORT_NO_PROPS: service("recludat-vault", "Export"),
         SOURCE_NO_PROPS: service("recludat-sync", "Refresh"),
         LOGIN: login({ consumer: "kogane", url: "https://bank.example.test/login" }),
         LOGIN_NO_PROPS: login(undefined),
@@ -178,6 +194,7 @@ test("Each private entrypoint opens only for the Worker that may call it", () =>
     for (const [target, scope, audience, worker] of [
       ["VAULT_STATE", "write-v1", "recludat-vault/write-v1", mcp],
       ["VAULT_STATE", "browser-v1", "recludat-vault/browser-v1", lustret],
+      ["VAULT_STATE", "export-v1", "recludat-vault/export-v1", recludat],
       ["SYNC_STATE", "source-v1", "recludat-sync/source-v1", vault],
     ]) {
       const token = await issue(audience, worker);
@@ -200,6 +217,7 @@ test("The exported classes have no other remote method", async () => {
       Browser: open,
       Changes: open,
       Enrollment: open,
+      Export: open,
       KoganeLogin: ["assertion", "constructor", "login"],
       Management: open,
       VaultState: ["alarm", "assertion", "constructor", "login", "open"],

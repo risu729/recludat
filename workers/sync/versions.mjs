@@ -2,6 +2,7 @@
 // The record stays encrypted with the account key, which Sync never has.
 // Vault, which has the key, never stores a record. The note is sealed by
 // Vault and opaque here: it names the written fields.
+import { log } from "../log.mjs";
 import { protectVersion, unprotectVersion } from "../protection.mjs";
 import { retention } from "../retention.mjs";
 import { generation } from "../ticket.mjs";
@@ -114,6 +115,26 @@ export class VersionStore {
       .toArray();
     check(row);
     return this.#open(row);
+  }
+  /** Every user's rows in the order of their IDs, for the move to one Worker. */
+  async export(after) {
+    const rows = this.#sql
+      .exec(
+        "SELECT id, user, item, saved, protected AS body FROM version WHERE id>? ORDER BY id LIMIT ?",
+        after,
+        pageSize,
+      )
+      .toArray();
+    const opened = async (row) => {
+      const { id, user: userId, item: itemId, saved: savedAt } = row;
+      // One broken row must not hold back the others.
+      const { record, note } = await this.#open(row).catch((error) => {
+        log("kept version not exported", { error });
+        return { record: null, note: null };
+      });
+      return { id, userId, itemId, savedAt, record, note };
+    };
+    return await Promise.all(rows.map(opened));
   }
   count() {
     return this.#sql.exec("SELECT COUNT(*) AS total FROM version").one().total;

@@ -402,7 +402,7 @@ password or hidden field where possible.
    deployment IDs with the release outputs so far. The API can omit service
    properties. The build tests check the declared properties separately.
    Before the build, the job [reads the IDs](../scripts/worker-ids.mjs) that
-   Cloudflare gave the MCP and Vault Workers. The build puts them and the
+   Cloudflare gave the calling Workers. The build puts them and the
    account ID into the Workers that identify their callers, and the checks
    after each deployment compare them. Vault and Sync read Cloudflare's public
    signing keys from `oidc.cloudflare.com`.
@@ -416,11 +416,12 @@ password or hidden field where possible.
    detaches it. Give Sync and Vault no host. Changing the host needs separate
    maintenance: until a release sends the new `MCP_HOST`, the Worker denies
    every request at the new host, and nothing reports that. Limit the production
-   token to Individual Workers Editor on these three existing Workers. Every
-   release overwrites the five settings with the secrets of the GitHub
-   `production` environment that have the same names. The Worker keeps its value
-   for a name that GitHub does not have, except `MCP_HOST`, without which no
-   release starts. An empty Worker has no version to update, so the
+   token to Individual Workers Editor on these three existing Workers and, for
+   the [move](#move-to-one-worker), on `recludat`. Every release overwrites the
+   five settings with the secrets of the GitHub `production` environment that
+   have the same names. The Worker keeps its value for a name that GitHub does
+   not have, except `MCP_HOST`, without which no release starts. An empty Worker
+   has no version to update, so the
    [first release](../scripts/first-release.mjs) uses `cf deploy` with the
    settings in a temporary file and needs all five. The check before the first
    upload accepts an MCP Worker that was never deployed. This step runs after
@@ -491,6 +492,36 @@ account data.
 
 Review the [verification record](research/README.md) before enabling real
 traffic. Keep enrollment outside AI-controlled clients and previews.
+
+### Move to one Worker
+
+One Worker with one Durable Object
+[replaces](https://github.com/risu729/recludat/issues/159) the present three.
+The owner connects the account there once more. The saved history moves, which
+is the kept item versions and the change records. Only the present Workers can
+open these rows, because each one is protected with a key that nobody can read.
+
+1. Create the empty Worker `recludat` and let the production token edit it. Keep
+   it until the move ends, because another one would have another ID.
+2. The last release of the present Workers has the entrypoint `Export`. It gives
+   the history to `recludat` only, whose ID the release reads from Cloudflare as
+   `RECLUDAT_WORKER_ID`. The caller proves itself with a token, as on every
+   other entrypoint. It gets the number of rows, each version with the encrypted
+   item, its note and the time, and each change record. It gets no key, login or
+   provider session. What no longer opens is null in its row, and the
+   [logs](logs.md) have the reason.
+3. Deploy `recludat` next to them and copy the rows. It protects them with its
+   own key and compares the numbers before and after.
+4. Move the callers. The present Workers keep answering until the last one has
+   moved.
+5. Settle what is still `unknown`: a minute after the last change, call a
+   changing tool of the old MCP Worker with an outdated `snapshot`. It reads the
+   account, settles the open changes and refuses the call. Then copy again from
+   the beginning. This copy replaces the rows of the first one by ID and deletes
+   those that are gone, because a change that was not applied takes its rows
+   with it. It never touches rows that `recludat` wrote itself, and never
+   replaces a value with null.
+6. Revoke the account on the old owner page and delete the three Workers.
 
 ### Initial private keys
 

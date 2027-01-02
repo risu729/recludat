@@ -45,6 +45,9 @@ the operation took, including its wait for others.
 | `enrollment` | Vault, Sync | `operation`, `ms`, `error` | An operation of the owner page |
 | `caller refused` | Vault, Sync | `audience`, `error` | The [token of the caller](design.md#responsibilities) was not accepted |
 | `signing keys not read` | Vault, Sync | `audience`, `error` | The token could not be checked |
+| `history export` | Vault | `operation`, `ms`, `error` | A page of the [history that moves](management.md#move-to-one-worker) to the new Worker |
+| `kept version not exported` | Sync | `error` | A version that no longer opens |
+| `note of a kept version not exported`, `change record not exported` | Vault | `error` | A note or record that no longer opens |
 | `alarm` | Vault, Sync | `ms`, `error` | Expired data was removed |
 
 An `error` is a fixed text of Recludat, such as `stale snapshot`, or the name of
