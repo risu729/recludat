@@ -709,7 +709,6 @@ dependencies = [
  "bitwarden-vault",
  "chrono",
  "ciborium",
- "js-sys",
  "p256",
  "recludat-core",
  "serde",

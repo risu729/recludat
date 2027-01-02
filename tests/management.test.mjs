@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { fidoPrivateKey } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
-import { isTotpSeed } from "pateat/packages/bitwarden/src/totp";
 import { openSnapshot } from "../.build/bw_client.js";
 import { createBitwardenAccountMapper } from "../packages/provider/src/account.ts";
 import { openProvider } from "../workers/provider.mjs";
@@ -173,9 +172,7 @@ test("Management snapshots cannot redeem a Pateat field or expand unbounded link
     const selection = { op: "item", item: cipher.id, totp: false, nowMs: now };
     const projection = await openProvider(openSnapshot, prepared, enrollment, selection);
     try {
-      await assert.rejects(
-        projection.opened.field(cipher.id, "login.password", false, now, isTotpSeed),
-      );
+      await assert.rejects(projection.opened.field(cipher.id, "login.password", false, now));
     } finally {
       projection.close();
     }

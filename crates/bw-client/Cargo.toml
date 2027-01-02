@@ -18,7 +18,6 @@ bitwarden-ssh.workspace = true
 bitwarden-vault.workspace = true
 chrono.workspace = true
 ciborium.workspace = true
-js-sys.workspace = true
 p256.workspace = true
 recludat-core.workspace = true
 serde.workspace = true

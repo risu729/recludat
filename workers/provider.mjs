@@ -1,7 +1,6 @@
 // The only module that opens items. Neither the MCP Worker nor the credential client
 // imports it.
 import { admitPreparedBitwardenAccount } from "../packages/provider/src/account.ts";
-import { isTotpSeed } from "../packages/provider/src/totp.ts";
 import { mapLocalPasskeyCredentials } from "../packages/provider/src/passkeys.ts";
 import {
   INITIAL_PASSKEY_POLICY,
@@ -79,7 +78,7 @@ export async function encryptChange(prepareChange, envelope, enrollment, change,
     ciphers: item ? [item] : [],
     change,
   };
-  return JSON.parse(await prepareChange(JSON.stringify(args), isTotpSeed));
+  return JSON.parse(await prepareChange(JSON.stringify(args)));
 }
 
 // Project copies of one personal item as a client may read them. The caller
@@ -97,7 +96,7 @@ export async function openCopies(openSnapshot, envelope, enrollment, copies) {
     if (copy.organizationId) throw unavailable();
     let opened;
     try {
-      opened = await openSnapshot(JSON.stringify({ ...shared, ciphers: [copy] }), isTotpSeed);
+      opened = await openSnapshot(JSON.stringify({ ...shared, ciphers: [copy] }));
       const { items } = JSON.parse(opened.describe());
       views.push(items.length === 1 ? items[0] : null);
     } catch {
@@ -122,7 +121,7 @@ export async function openNames(openSnapshot, envelope, enrollment, copies) {
     let opened;
     try {
       const management = { op: "folders", folders: [copy] };
-      opened = await openSnapshot(JSON.stringify({ ...shared, management }), isTotpSeed);
+      opened = await openSnapshot(JSON.stringify({ ...shared, management }));
       names.push(JSON.parse(opened.describe()).items[0].name);
     } catch {
       names.push(null);
@@ -176,7 +175,7 @@ export async function openProvider(openSnapshot, envelope, enrollment, selection
     ciphers,
     management,
   };
-  const opened = await openSnapshot(JSON.stringify(args), isTotpSeed);
+  const opened = await openSnapshot(JSON.stringify(args));
   try {
     const { securityVersion, items } = JSON.parse(opened.describe());
     if (verifyManagement) {
@@ -235,6 +234,6 @@ export async function signSelection(provider, binding, id, input, managed = fals
 }
 
 export async function readField(provider, id, slot, code, now) {
-  const raw = await provider.opened.field(id, slot, code, now, isTotpSeed);
+  const raw = await provider.opened.field(id, slot, code, now);
   return JSON.parse(raw);
 }
