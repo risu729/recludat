@@ -79,10 +79,10 @@ test("An owner can revoke unreadable state without ever opening its protected co
   assert.equal(retired.revoke(ticket.id), false);
 });
 
-test("An enrollment takes ordered sealed steps and only the provider's bound V2 session", (t) =>
+test("An enrollment takes ordered steps and keeps the provider's session to itself", (t) =>
   compare("v2", async ({ enrollment }) => {
     const attempt = await setup(t, "v2", enrollment);
-    const { store, deps, id, calls, challenges, packet, submit, delivery, password } = attempt;
+    const { store, deps, id, calls, challenges, submit, delivery, password } = attempt;
     const { sync, session, digest, unlocked } = attempt;
     const send = { ...password, op: "send-email" };
     const mfa = { ...password, twoFactor: { provider: 1, code: "123456" } };
@@ -93,10 +93,11 @@ test("An enrollment takes ordered sealed steps and only the provider's bound V2 
     );
     await assert.rejects(submit(0, password), denied);
     await assert.rejects(submit(1, prelogin), denied);
-    await assert.rejects(relay(deps, id, 7, "invalid"), denied);
-    await assert.rejects(relay(deps, id, 0, await packet(0, prelogin, {})), denied);
-    await assert.rejects(relay(deps, id, 0, await packet(1, prelogin)), denied);
-    await assert.rejects(finish(deps, id, await delivery()), denied);
+    await assert.rejects(relay(deps, id, 7, prelogin), denied);
+    await assert.rejects(relay(deps, crypto.randomUUID(), 0, prelogin), denied);
+    for (const input of [undefined, "invalid", {}, { ...prelogin, extra: 1 }])
+      await assert.rejects(submit(0, input), denied);
+    await assert.rejects(finish(deps, id, delivery()), denied);
     assert.equal(calls.length, 0);
     await submit(0, prelogin);
     await assert.rejects(submit(1, send), denied);
@@ -109,58 +110,34 @@ test("An enrollment takes ordered sealed steps and only the provider's bound V2 
     await assert.rejects(submit(3, send), denied);
     assert.ok((await submit(3, mfa)).kind === "new-device-verification-required");
     await assert.rejects(submit(4, mfa), denied);
-    assert.ok((await submit(4, verified)).kind === "authenticated");
+    // The browser learns only that it worked. The tokens stay here.
+    assert.deepEqual(await submit(4, verified), { kind: "authenticated" });
     await assert.rejects(submit(5, { ...sync, accessToken: syntheticJwt() }), denied);
-    await submit(5, sync);
+    const prepared = await submit(5, sync);
+    assert.equal(JSON.stringify({ ...prepared, minimumSecurityVersion: 2 }), attempt.ciphertext);
     await assert.rejects(submit(6, sync), denied);
     assert.deepEqual(calls, ["prelogin", "password", "send-email", "password", "password", "sync"]);
     const before = (await store.load()).value;
     const pending = JSON.stringify(before);
-    for (const excluded of [
-      masterPasswordHash,
-      '"123456"',
-      '"654321"',
-      session.accessToken,
-      session.refreshToken,
-      '"ciphers"',
-    ])
+    for (const excluded of [masterPasswordHash, '"123456"', '"654321"', '"ciphers"'])
       assert.ok(!pending.includes(excluded));
+    for (const token of [session.accessToken, session.refreshToken])
+      assert.ok(pending.includes(token) && !JSON.stringify(prepared).includes(token));
 
-    const complete = async (changes) => finish(deps, id, await delivery(changes));
-    await assert.rejects(complete({ digest: "0".repeat(64) }), denied);
-    await assert.rejects(complete({ extra: true }), denied);
-    const elsewhere = { kind: "self-hosted", baseUrl: "https://vaultwarden.example.test" };
-    for (const patch of [
-      { accountVersion: "v1" },
-      { minimumSecurityVersion: 1 },
-      { kdf: { pBKDF2: { iterations: 100_000 } } },
-      { accessToken: syntheticJwt({ client_id: "web", device: session.deviceIdentifier, tag: 2 }) },
-      { refreshToken: "foreign" },
-      { deviceIdentifier: crypto.randomUUID() },
-      { profile: { ...session.profile, connectionId: "other" } },
-      { profile: { ...session.profile, environment: { kind: "cloud", region: "eu" } } },
-      {
-        profile: { ...session.profile, environment: elsewhere },
-        accessToken: syntheticJwt({
-          iss: elsewhere.baseUrl + "|login",
-          client_id: "web",
-          device: session.deviceIdentifier,
-        }),
-      },
-      { expiresAt: 1 },
-      { password: crypto.randomUUID() },
-    ])
-      await assert.rejects(complete({ session: { ...session, ...patch } }), denied);
-    const { metadata, profile } = unlocked;
-    for (const patch of [
-      { profile: { ...profile, environment: { kind: "cloud", region: "eu" } } },
-      { metadata: { ...metadata, connectionId: "other" } },
-      { metadata: { ...metadata, securityVersion: 3 } },
-      { metadata: { ...metadata, extra: 1 } },
+    const complete = (changes) => finish(deps, id, delivery(changes));
+    for (const changes of [
+      { digest: "0".repeat(64) },
+      { digest: undefined },
+      // The digest of an account whose signed version is the older one.
+      { digest: before.flow.digests[0] },
+      { securityVersion: 1 },
+      { securityVersion: 3 },
+      { securityVersion: "2" },
       { userKey: "" },
-      { password: crypto.randomUUID() },
+      { userKey: undefined },
+      { userKey: "x".repeat(4097) },
     ])
-      await assert.rejects(complete({ enrollment: { ...unlocked, ...patch } }), denied);
+      await assert.rejects(complete(changes), denied);
     // None of these used up the step or asked the provider.
     assert.deepEqual((await store.load()).value, before);
     assert.equal(calls.length, 6);
@@ -169,18 +146,18 @@ test("An enrollment takes ordered sealed steps and only the provider's bound V2 
     await assert.rejects(complete(), denied);
     await assert.rejects(submit(0, prelogin), denied);
     const { account, snapshotId, ...saved } = (await store.load()).value;
-    assert.deepEqual(saved, { session, enrollment: unlocked, digest });
+    const { expiresAt, ...provided } = saved.session;
+    assert.ok(Math.abs(expiresAt - Date.now() - attempt.raw.token.expires_in * 1000) < 60_000);
+    const { expiresAt: _, ...expected } = session;
+    assert.deepEqual(provided, expected);
+    assert.deepEqual([saved.enrollment, saved.digest], [unlocked, digest]);
     assert.ok(/^[0-9a-f]{64}$/u.test(account) && snapshotId);
     assert.deepEqual(await accountLabelOf(store), { email: session.email, server: "cloud-us" });
   }));
 
 test("A conflicting, lost or expired relay attempt never repeats provider authentication", async (t) => {
-  const { upstream, deps, id, packet, calls, submit, password } = await setup(t, "v1");
-  const request = await packet(0, prelogin);
-  const results = await Promise.allSettled([
-    relay(deps, id, 0, request),
-    relay(deps, id, 0, request),
-  ]);
+  const { upstream, calls, submit, password } = await setup(t, "v1");
+  const results = await Promise.allSettled([submit(0, prelogin), submit(0, prelogin)]);
   assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
   assert.deepEqual(calls, ["prelogin"]);
   upstream.fetch = async () => {
@@ -191,10 +168,9 @@ test("A conflicting, lost or expired relay attempt never repeats provider authen
   await assert.rejects(submit(1, password), denied);
   assert.deepEqual(calls, ["prelogin", "lost"]);
   const another = await setup(t, "v1");
-  const pending = await another.packet(0, prelogin);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   t.mock.timers.tick(240_001);
-  await assert.rejects(relay(another.deps, another.id, 0, pending), denied);
+  await assert.rejects(another.submit(0, prelogin), denied);
   assert.equal(another.calls.length, 0);
 });
 
@@ -213,7 +189,7 @@ test("The last step connects exactly the account that the owner saw, or nothing"
     const begin = async () => {
       const attempt = await setup(t, "v1", enrollment);
       await attempt.authorize();
-      return { ...attempt, payload: await attempt.delivery() };
+      return { ...attempt, payload: attempt.delivery() };
     };
     for (const spoil of [
       // An edit at the provider since the owner's read.
@@ -266,7 +242,7 @@ test("An enrollment that took too long cannot be finished", (t) =>
   compare("v1", async ({ enrollment }) => {
     const { store, deps, id, delivery, authorize, ticket } = await setup(t, "v1", enrollment);
     await authorize();
-    const payload = await delivery();
+    const payload = delivery();
     t.mock.timers.enable({ apis: ["Date"], now: ticket.expiresAt });
     await assert.rejects(finish(deps, id, payload), denied);
     assert.equal(store.status().phase, "pending");

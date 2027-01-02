@@ -1,7 +1,6 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { toStandardJsonSchema } from "@valibot/to-json-schema";
 import * as v from "valibot";
-import { authorize } from "./access.mjs";
 import { changes, changeTool } from "./change.mjs";
 import { inputs, readTool } from "./read.mjs";
 import { log, outcomeOf, timed } from "../log.mjs";
@@ -69,7 +68,8 @@ function inputSchema(tool, schema) {
   };
 }
 
-export function makeServer(env) {
+// `vault` is the Durable Object and `jwt` the sign-in of this request.
+function makeServer(vault, jwt) {
   const server = new McpServer(
     { name: "recludat", version: "1.0.0", title: "Recludat" },
     { instructions },
@@ -111,10 +111,7 @@ export function makeServer(env) {
       descriptions[name],
       schema,
       { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-      async (args) => {
-        const token = await env.READ_TOKEN.getToken();
-        return await readTool(name, args, (request) => env.MANAGEMENT.read(token, request));
-      },
+      (args) => readTool(name, args, (request) => vault.read(jwt, request)),
     );
   for (const [name, { description, schema, hints }] of Object.entries(changes))
     register(
@@ -122,50 +119,22 @@ export function makeServer(env) {
       `${description}\n\n${outcome}`,
       schema,
       { readOnlyHint: false, ...hints },
-      async (args) => {
-        const token = await env.WRITE_TOKEN.getToken();
-        return await changeTool(name, args, (request) => env.CHANGES.change(token, request));
-      },
+      (args) => changeTool(name, args, (request) => vault.change(jwt, request)),
       outcomeOf,
     );
   return server;
 }
 
-function reply(status, base) {
-  const res = new Response(base?.body ?? null, { status, headers: base?.headers });
-  res.headers.set("Cache-Control", "no-store");
-  res.headers.set("X-Content-Type-Options", "nosniff");
-  res.headers.set("Referrer-Policy", "no-referrer");
-  if (status === 405) res.headers.set("Allow", "POST");
-  return res;
-}
-export async function serve(request, env, resolveKeys) {
-  const url = new URL(request.url);
-  if (
-    !env.MCP_HOST ||
-    url.origin !== "https://" + env.MCP_HOST ||
-    url.pathname !== "/mcp" ||
-    url.search
-  )
-    return reply(404);
-  if (!env.ENROLL_AUDIENCE || env.ACCESS_AUDIENCE === env.ENROLL_AUDIENCE) return reply(503);
-  const origin = request.headers.get("origin");
-  if (origin !== null && origin !== url.origin) return reply(403);
-  const status = await authorize(request, env, resolveKeys);
-  if (status !== 200) return reply(status);
-  if (request.method !== "POST") return reply(405);
-  const handler = createMcpHandler(() => makeServer(env), {
+/** Answers one request of an MCP client whose owner is signed in. */
+export async function respondToTools(request, vault, jwt) {
+  const handler = createMcpHandler(() => makeServer(vault, jwt), {
     logger: {},
     legacy: "reject",
     responseMode: "json",
     maxRequestBodySize: 64 * 1024,
   });
   try {
-    const result = await handler.fetch(request);
-    return reply(result.status, result);
-  } catch (error) {
-    log("request failed", { error });
-    return reply(500);
+    return await handler.fetch(request);
   } finally {
     await handler.close();
   }

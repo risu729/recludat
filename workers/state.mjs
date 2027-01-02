@@ -1,6 +1,6 @@
 import { check } from "./wire.mjs";
 import { generation, live } from "./ticket.mjs";
-import { protect, recipient, unprotect } from "./protection.mjs";
+import { protect, unprotect } from "./protection.mjs";
 
 // Whether this enrollment can never read again, so that only a new one helps. Either
 // the account or its keys were exchanged, or a refresh spent the only credential
@@ -34,7 +34,7 @@ export class AccountStore {
       const record = this.#current();
       const { id, version, phase, body } = record;
       const value =
-        phase === "empty" ? null : await unprotect(this.#key, "vault", this.#purpose(record), body);
+        phase === "empty" ? null : await unprotect(this.#key, this.#purpose(record), body);
       // Another request may have written meanwhile. Then read again.
       if (this.#current().version === version) return { id, version, phase, value };
     }
@@ -70,7 +70,7 @@ export class AccountStore {
     // Compare the exact revision so an alarm cannot clear an activation
     // which committed while the protected pending record was opening.
     this.#sql.exec(
-      "UPDATE account SET generation=?,version=?,phase='empty',protected='' WHERE slot=1 AND version=? AND phase='pending'",
+      "UPDATE account SET generation=?,version=?,phase='empty',protected=NULL WHERE slot=1 AND version=? AND phase='pending'",
       crypto.randomUUID(),
       crypto.randomUUID(),
       current.version,
@@ -78,7 +78,7 @@ export class AccountStore {
   }
   async #update(previous, id, phase, value) {
     const version = crypto.randomUUID();
-    const body = await protect(this.#key, "vault", this.#purpose({ id, version, phase }), value);
+    const body = await protect(this.#key, this.#purpose({ id, version, phase }), value);
     if (phase === "pending") live(value.ticket, id);
     if (previous.phase === "pending" && phase === "active") live(previous.value.ticket, id);
     // One SQL write is the linearization point. An intervening revoke,
@@ -105,19 +105,16 @@ export class AccountStore {
   }
   async begin(expected, ticket) {
     live(ticket, ticket.id);
-    check(typeof this.#key === "string" && /^[a-zA-Z0-9_-]{43}$/u.test(this.#key));
     const prior = await this.load();
     check(prior.phase === "empty" && prior.id === expected && expected !== ticket.id);
-    const { publicKey, privateKey } = await recipient();
-    await this.#update(prior, ticket.id, "pending", { ticket, privateKey });
-    return publicKey;
+    await this.#update(prior, ticket.id, "pending", { ticket });
   }
   revoke(id) {
     generation(id);
     // Even clearing an empty account advances its generation. A delayed begin or
     // activation can never restore the previous one after this write.
     const result = this.#sql.exec(
-      "UPDATE account SET generation=?,version=?,phase='empty',protected='' WHERE slot=1 AND generation=?",
+      "UPDATE account SET generation=?,version=?,phase='empty',protected=NULL WHERE slot=1 AND generation=?",
       crypto.randomUUID(),
       crypto.randomUUID(),
       id,

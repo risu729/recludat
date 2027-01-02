@@ -1,22 +1,31 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { createHash, X509Certificate } from "node:crypto";
+import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:https";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright";
 import { Miniflare, Log, LogLevel } from "miniflare";
-import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { accountUserId, syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
+import {
+  accessBindings,
+  accessKeys,
+  certificates,
+  enrollment,
+  router,
+  settings as conf,
+  signIn,
+  tools as toolsToken,
+} from "./access.mjs";
 import { output, text, service, fixture } from "./runtime.mjs";
 import { mcpFixture } from "./vaultwarden-mcp.mjs";
 import { email as serverEmail, seed, start } from "./vaultwarden.mjs";
 import { vaultwardenOrigin } from "./enrollment-provider-vaultwarden.mjs";
-import { rawFixture } from "./fixtures.mjs";
+import { rawFixture, repeatCipher } from "./fixtures.mjs";
 import { guest } from "./guest.mjs";
 import { assertClean, recorder, settled, textsOf } from "./logs.mjs";
 import { passkeyRecord } from "./records.mjs";
@@ -28,41 +37,18 @@ import {
   issue as caller,
   keysAddress,
   lustret,
-  mcp as mcpWorker,
   relay,
-  signer,
   signingKeys,
   tester as testerOf,
 } from "./signer.mjs";
-import { owner } from "../workers/mcp/enroll.mjs";
-import { serve } from "../workers/mcp/server.mjs";
+import { database } from "./registered.mjs";
+import { AccountStore } from "../workers/state.mjs";
+import { createOwner } from "../workers/vault/owner.mjs";
 
-const host = "owner.example.test";
+const { MCP_HOST: host } = conf;
 const origin = "https://" + host;
-const conf = {
-  MCP_HOST: host,
-  ACCESS_ISSUER: "https://example-test.cloudflareaccess.com",
-  ACCESS_AUDIENCE: "tools-app",
-  ENROLL_AUDIENCE: "setup-app",
-  OWNER_SUBJECT: "owner",
-};
-const { privateKey, publicKey } = await generateKeyPair("RS256");
-const jwk = { ...(await exportJWK(publicKey)), kid: "fixture" };
-async function issue(aud, extra = {}) {
-  return await new SignJWT({
-    type: "app",
-    sub: conf.OWNER_SUBJECT,
-    aud,
-    iss: conf.ACCESS_ISSUER,
-    ...extra,
-  })
-    .setProtectedHeader({ alg: "RS256", kid: jwk.kid })
-    .setIssuedAt()
-    .setExpirationTime("10m")
-    .sign(privateKey);
-}
-const jwt = await issue([conf.ENROLL_AUDIENCE]);
-const tools = await issue([conf.ACCESS_AUDIENCE]);
+const jwt = await enrollment();
+const tools = await toolsToken();
 const apiHeaders = {
   "content-type": "application/json",
   "x-recludat-owner": "v1",
@@ -71,76 +57,68 @@ const apiHeaders = {
   "cf-access-jwt-assertion": jwt,
 };
 const endpoint = origin + "/enroll/api";
-// The private entrypoint of the owner page.
-const ownerBindings = (operations) => ({
-  ENROLL_TOKEN: { getToken: async () => "synthetic" },
-  OWNER: {
-    async owner(token, operation, ...args) {
-      assert.equal(token, "synthetic");
-      return await operations[operation](...args);
-    },
-  },
-});
-const ask = (message, operations) =>
-  owner(
-    new Request(endpoint, { method: "POST", body: JSON.stringify(message), headers: apiHeaders }),
-    { ...conf, ...ownerBindings(operations) },
-    () => async () => publicKey,
-  );
 const connection = "90000000-0000-4000-8000-000000000001";
-const inPhase = (phase) => ({ status: async () => ({ phase, id: connection }) });
 test("The owner state names the connected account and survives an unreadable one", async () => {
-  const account = { email: v1Email, server: "cloud-us" };
-  for (const [phase, answer, expected, state = phase] of [
-    ["active", async () => account, account],
-    ["active", async () => null, null],
-    ["active", async () => ({ ...account, userId: accountUserId }), null],
-    ["active", async () => ({ ...account, email: "" }), null],
-    ["active", async () => ({ ...account, server: "http://vault.example.test" }), null],
-    ["active", undefined, null],
-    ["empty", async () => account, null],
-    ["pending", async () => account, null, "incomplete"],
-    ["unusable", async () => account, null, "incomplete"],
+  const environment = { kind: "cloud", region: "us" };
+  const value = (email, server) => async () => ({
+    enrollment: { email, profile: { environment: server } },
+  });
+  const good = value(v1Email, environment);
+  const http = { kind: "self-hosted", baseUrl: "http://vault.example.test" };
+  for (const [phase, load, account, state = phase] of [
+    ["active", good, { email: v1Email, server: "cloud-us" }],
+    ["active", value("", environment), null],
+    ["active", value(v1Email, http), null],
+    ["active", async () => ({}), null],
+    ["active", () => Promise.reject(new Error("private failure")), null],
+    ["empty", good, null],
+    ["pending", good, null, "incomplete"],
+    ["unusable", good, null, "incomplete"],
   ]) {
-    const response = await ask({ op: "state" }, { ...inPhase(phase), account: answer });
-    assert.equal(response.status, 200);
-    const { revision, ...shown } = await response.json();
+    const store = {
+      ownerStatus: async () => ({ phase, id: connection }),
+      load: async () => ({ phase, value: await load() }),
+    };
+    const { revision, ...shown } = await createOwner({ store })({ op: "state" });
     assert.match(revision, /^[0-9a-f]{64}$/u);
-    assert.deepEqual(shown, { state, account: expected });
+    assert.deepEqual(shown, { state, account });
   }
-  const unknown = await ask({ op: "state" }, inPhase("other"));
-  assert.equal(unknown.status, 409);
 });
-test("A start or a revocation is only for the connection that the page showed", async () => {
+test("A start or a revocation is only for the connection that the page showed", async (t) => {
+  const store = new AccountStore(database(t), randomBytes(32).toString("base64url"));
   const ran = [];
-  const operations = {
-    ...inPhase("empty"),
-    begin: async (id, { server }) => {
-      ran.push(["begin", id, server]);
-      return { kty: "EC", crv: "P-256", x: "a", y: "b" };
-    },
-    revoke: async (id) => {
-      ran.push(["revoke", id]);
-      return true;
-    },
-  };
-  const { revision } = await (await ask({ op: "state" }, operations)).json();
+  const ask = createOwner({
+    store,
+    account: { revoke: (id) => store.revoke(id) },
+    journal: { clear: () => ran.push("clear") },
+    storage: { setAlarm: async (time) => ran.push(time) },
+  });
+  const { revision } = await ask({ op: "state" });
   const start = { op: "start", revision, server: "cloud-eu" };
   const other = "0".repeat(64);
-  for (const op of ["start", "revoke"]) {
-    const message = op === "start" ? { ...start, revision: other } : { op, revision: other };
-    assert.equal((await ask(message, operations)).status, 409);
-  }
-  assert.equal((await ask(start, { ...operations, ...inPhase("active") })).status, 409);
-  assert.deepEqual(ran, []);
-  const started = await (await ask(start, operations)).json();
-  assert.deepEqual(Object.keys(started), ["ticket", "key", "pending"]);
-  assert.ok(started.pending !== revision && started.ticket.id !== connection);
-  assert.equal((await ask({ op: "revoke", revision }, operations)).status, 200);
-  assert.deepEqual(ran, [
-    ["begin", connection, "cloud-eu"],
-    ["revoke", connection],
-  ]);
+  const before = store.status();
+  for (const message of [
+    { ...start, revision: other },
+    { op: "revoke", revision: other },
+    { op: "start", revision },
+    { ...start, server: "http://vault.example.test" },
+    { ...start, extra: true },
+  ])
+    await assert.rejects(ask(message));
+  assert.deepEqual([store.status(), ran], [before, []]);
+  const { id, pending, ...rest } = await ask(start);
+  assert.deepEqual(rest, {});
+  const { phase, value } = await store.load();
+  assert.deepEqual([phase, value.ticket.server], ["pending", "cloud-eu"]);
+  // An attempt that nobody finishes ends by itself.
+  assert.deepEqual(ran.splice(0), [value.ticket.expiresAt]);
+  assert.ok(id === value.ticket.id && ![revision, id].includes(pending));
+  // The page knows what to clear, and a stale tab cannot start or clear anything.
+  for (const message of [start, { ...start, revision: pending }, { op: "revoke", revision }])
+    await assert.rejects(ask(message));
+  assert.equal((await ask({ op: "state" })).revision, pending);
+  assert.deepEqual(await ask({ op: "revoke", revision: pending }), { ok: true });
+  assert.deepEqual([store.status().phase, ran], ["empty", ["clear"]]);
 });
 test("Owner assets and state changes require a separate owner audience and same-origin requests", async () => {
   const request = (path, token = jwt, overrides = {}) =>
@@ -148,8 +126,23 @@ test("Owner assets and state changes require a separate owner audience and same-
       headers: { "cf-access-jwt-assertion": token },
       ...overrides,
     });
-  const status = async (req, extra = {}) => {
-    const response = await owner(req, { ...conf, ...extra }, () => async () => publicKey);
+  const reached = [];
+  const vault = {
+    async owner(token, message) {
+      reached.push([token, message]);
+      if (message.op === "fail") throw new Error("private failure");
+      return { ok: true };
+    },
+  };
+  const ASSETS = {
+    async fetch({ url }) {
+      reached.push(new URL(url).pathname);
+      return new Response("asset");
+    },
+  };
+  const send = (req, extra = {}) => router(vault, { ASSETS, ...extra })(req);
+  const status = async (req, extra) => {
+    const response = await send(req, extra);
     assert.equal(response.headers.get("cache-control"), "private, no-store");
     assert.equal(response.headers.get("x-frame-options"), "DENY");
     assert.ok(!response.headers.has("access-control-allow-origin"));
@@ -168,36 +161,37 @@ test("Owner assets and state changes require a separate owner audience and same-
     assert.equal(await status(request(path, "")), 401);
     assert.equal(await status(request(path), { ENROLL_AUDIENCE: conf.ACCESS_AUDIENCE }), 503);
     assert.equal(
-      await status(request(path, await issue([conf.ACCESS_AUDIENCE, conf.ENROLL_AUDIENCE]))),
+      await status(
+        request(path, await signIn("", { aud: [conf.ACCESS_AUDIENCE, conf.ENROLL_AUDIENCE] })),
+      ),
       401,
     );
-    assert.equal(
-      await status(request(path, await issue([conf.ENROLL_AUDIENCE], { sub: "different" }))),
-      403,
-    );
+    assert.equal(await status(request(path, await enrollment({ sub: "different" }))), 403);
   }
   for (const path of [
-    "/",
     "/enroll/index.html",
     "/enroll//",
     "/enroll?other",
     "/enroll/%69ndex.mjs",
-    "/enroll%2Fapi",
     "/enroll/other",
-    "/mcp",
   ]) {
     assert.equal(await status(request(path)), 404);
   }
-  assert.equal(
-    (
-      await serve(
-        request("/mcp", jwt),
-        { ...conf, ACCESS_AUDIENCE: conf.ENROLL_AUDIENCE },
-        () => async () => publicKey,
-      )
-    ).status,
-    503,
-  );
+  for (const path of [
+    "/",
+    "/enroll%2Fapi",
+    "/enrollment",
+    "/Enroll",
+    "//enroll",
+    "/mcp/",
+    "/mcp/enroll",
+  ])
+    assert.equal((await send(request(path))).status, 404);
+  const swapped = { ACCESS_AUDIENCE: conf.ENROLL_AUDIENCE };
+  assert.equal((await send(request("/mcp"), swapped)).status, 503);
+  assert.equal((await send(request("/mcp"))).status, 401);
+  for (const method of ["POST", "HEAD", "PUT"])
+    assert.equal(await status(request("/enroll", jwt, { method })), 405);
   const change = (headers, body = "{}") =>
     new Request(endpoint, { method: "POST", body, headers: { ...apiHeaders, ...headers } });
   for (const headers of [
@@ -212,13 +206,29 @@ test("Owner assets and state changes require a separate owner audience and same-
     assert.equal(await status(change(headers)), 403);
   }
   assert.equal(await status(request("/enroll/api")), 405);
-  for (const body of [
-    "",
-    "x".repeat(410000),
-    '{"op":"download"}',
-    '{"op":"state","role":"other"}',
+  assert.equal(await status(change({}, JSON.stringify("x".repeat(32 * 1024)))), 413);
+  assert.deepEqual(reached, []);
+  for (const body of ["", "{", '{"op":"fail"}']) {
+    const response = await send(change({}, body));
+    assert.equal(response.status, 409);
+    assert.equal(await response.text(), "");
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+  }
+  assert.deepEqual(reached.splice(0), [[jwt, { op: "fail" }]]);
+  const answer = await send(change({}, '{"op":"state"}'));
+  assert.deepEqual([answer.status, await answer.json()], [200, { ok: true }]);
+  // The object gets the sign-in and checks it again.
+  assert.deepEqual(reached.splice(0), [[jwt, { op: "state" }]]);
+  for (const [path, file, type] of [
+    ["/enroll", "/enroll/index.html", "text/html; charset=utf-8"],
+    ["/enroll/", "/enroll/index.html", "text/html; charset=utf-8"],
+    ["/enroll/provider.wasm", "/enroll/provider.wasm", "application/wasm"],
   ]) {
-    assert.equal(await status(change({}, body)), 409);
+    const asset = await send(request(path));
+    assert.deepEqual([asset.status, asset.headers.get("content-type")], [200, type]);
+    assert.equal(asset.headers.get("x-content-type-options"), "nosniff");
+    assert.match(asset.headers.get("content-security-policy"), /^default-src 'none'/u);
+    assert.deepEqual(reached.splice(0), [file]);
   }
 });
 function protectedKey() {
@@ -268,6 +278,7 @@ function cloud(base, { records, forwarding, vaultwarden }) {
   const passOn = vaultwarden && forward(vaultwarden, ops);
   const provider = async (req) => {
     if (req.url === keysAddress) return signingKeys(req);
+    if (req.url === certificates) return accessKeys(req);
     try {
       if (passOn) return await passOn(req);
       const body = await req.text();
@@ -332,65 +343,33 @@ function cloud(base, { records, forwarding, vaultwarden }) {
       return new Response(null, { status: 400 });
     }
   };
-  const runtime = (handler) => ({ outboundService: { type: "fetcher", handler } });
   const key = protectedKey().value;
   secrets.push(key, raw.token.refresh_token);
-  const recludat = [
-    output(
-      "mcp",
-      {
-        ...Object.fromEntries(
-          Object.entries({ ...conf, MCP_HOST: new URL(base).host }).map(([key, v]) => [
-            key,
-            text(v),
-          ]),
-        ),
-        ...callers.mcp,
-      },
-      "recludat-mcp",
-      runtime((req) => {
-        assert.ok(req.url === conf.ACCESS_ISSUER + "/cdn-cgi/access/certs");
-        return Response.json({ keys: [jwk] });
-      }),
-    ),
-    output(
-      "vault",
-      { PROTECTION_KEY: text(key), ...callers.vault },
-      "recludat-vault",
-      runtime(provider),
-    ),
-  ];
-  const logs = recorder(...recludat);
+  const recludat = output(
+    {
+      PROTECTION_KEY: text(key),
+      ...accessBindings({ MCP_HOST: new URL(base).host }),
+      ...callers,
+    },
+    "recludat",
+    { outboundService: { type: "fetcher", handler: provider } },
+  );
+  const logs = recorder(recludat);
   const mf = new Miniflare({
     log: new Log(LogLevel.ERROR),
     cf: false,
     unsafeInspectDurableObjects: true,
     workers: [
-      ...recludat,
+      recludat,
       logs.worker,
-      signer(),
       fixture("tester", relay, {
-        GUEST: service("recludat-vault", "Enrollment"),
-        OWNER: {
-          ...service("recludat-vault", "Enrollment"),
-          props: { consumer: "recludat-owner", scope: "enroll-v1" },
-        },
-        WRITER: {
-          ...service("recludat-vault", "Changes"),
-          props: { consumer: "recludat-mcp", scope: "write-v1" },
-        },
-        WRITER_NO_PROPS: service("recludat-vault", "Changes"),
         BROWSER: {
-          ...service("recludat-vault", "Browser"),
+          ...service("recludat", "Browser"),
           props: { consumer: "lustret-runtime", scope: "browser-v1" },
         },
         LOGIN: {
-          ...service("recludat-vault", "KoganeLogin"),
+          ...service("recludat", "KoganeLogin"),
           props: { consumer: "kogane", url: "https://synthetic.example.test/login" },
-        },
-        WRITER_READ_ONLY: {
-          ...service("recludat-vault", "Changes"),
-          props: { consumer: "recludat-mcp", scope: "read-v1" },
         },
       }),
     ],
@@ -506,12 +485,13 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
         );
         let raw = "";
         for await (const chunk of req) raw += chunk;
-        assert.ok(!raw.includes(v1Password) && !raw.includes(email));
-        assert.ok(!/masterPasswordHash|deviceIdentifier|accessToken|userKey|twoFactor/u.test(raw));
+        assert.ok(!raw.includes(v1Password));
+        assert.ok(!/accessToken|refreshToken|encryptedAccount/u.test(raw));
         const message = JSON.parse(raw);
         action = message.op;
         if (action === "finish") {
           saved = message;
+          secrets.push(message.userKey);
           if (loseFinish) {
             loseFinish = false;
             history.push([action, 409]);
@@ -521,30 +501,21 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
         init.body = raw;
       }
       const res = await mf.dispatchFetch(url.href, init);
+      const body = Buffer.from(await res.arrayBuffer());
+      // The tokens of the provider stay in the Worker.
+      const answered = action ? body.toString() : "";
+      assert.ok(!/"(?:access|refresh)_?token"/iu.test(answered) && !/eyJ[\w-]+\./u.test(answered));
+      assert.ok(secrets.every((secret) => !answered.includes(secret)));
       // The page counts the saved history after it has shown the state.
       if (action === "saved") assert.equal(res.status, 200);
       else if (action) history.push([action, res.status]);
-      reply
-        .writeHead(res.status, Object.fromEntries(res.headers))
-        .end(Buffer.from(await res.arrayBuffer()));
+      reply.writeHead(res.status, Object.fromEntries(res.headers)).end(body);
     } catch {
       events.push("unexpected browser request");
       reply.writeHead(500).end();
     }
   });
   try {
-    const tester = await mf.getBindings("tester");
-    const call = await testerOf(mf);
-    const unsigned = [
-      { target: "GUEST", method: "owner", args: ["status"] },
-      { target: "OWNER", method: "owner", args: ["status"] },
-      { target: "WRITER", method: "change", args: [{}] },
-    ];
-    for (const message of unsigned) assert.deepEqual(await call(message), { failed: true });
-    const asOwner = async (...args) => {
-      const token = await caller("recludat-vault/enroll-v1", mcpWorker);
-      return await call({ target: "OWNER", token, method: "owner", args });
-    };
     assert.equal((await mf.dispatchFetch(base + "/enroll/provider.wasm")).status, 401);
     assert.equal((await mf.dispatchFetch(base + "/enroll/index.html")).status, 404);
     for (const [path, grant] of [
@@ -588,16 +559,12 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     const { revision: seen, ...before } = await ownerState();
     assert.deepEqual(before, { state: "empty", account: null });
     // Only the exact origin of a server is accepted, even past the page.
-    const { id: unused } = (await asOwner("status")).answer;
     for (const server of [
       "http://vaultwarden.example.test",
       vaultwardenOrigin + "/",
       vaultwardenOrigin + "/path",
     ]) {
       assert.equal((await submit({ op: "start", revision: seen, server })).status, 409);
-      // Vault refuses it as well, without the check in MCP.
-      const ticket = { id: crypto.randomUUID(), expiresAt: Date.now() + 60_000, server };
-      assert.deepEqual(await asOwner("begin", unused, ticket), { failed: true });
     }
     const fillIn = async () => {
       await page.fill("#email", email);
@@ -679,23 +646,22 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
     // Read only structure/booleans from the synthetic SQLite row. Evict the
     // object so the next read must reopen its protected state.
     async function restart(empty = false) {
-      const object = ["recludat-vault", "VaultState", { name: "apac-ne" }];
+      const object = ["recludat", "Vault", { name: "apac-ne" }];
       const storage = await mf.unsafeGetDurableObjectStorage(...object);
       const rows = await storage.exec(
-        "SELECT phase, length(protected) AS size, instr(protected, '{') AS plain FROM account",
+        "SELECT phase, length(protected) AS size, instr(protected, CAST('\"session\"' AS BLOB)) AS plain FROM account",
       );
       assert.equal(rows.length, 1);
-      assert.ok(rows[0].plain === 0);
       assert.ok(
         empty
-          ? rows[0].phase === "empty" && rows[0].size === 0
-          : rows[0].phase === "active" && rows[0].size > 0,
+          ? rows[0].phase === "empty" && rows[0].size === null
+          : rows[0].phase === "active" && rows[0].size > 0 && rows[0].plain === 0,
       );
       await mf.unsafeEvictDurableObject(...object);
     }
     await restart();
     assert.deepEqual(ops, signIn);
-    await check({ client, ops, search, change, tester, mf, told });
+    await check({ client, ops, search, change, mf, told });
     await page.click("#revoke");
     await page.click("#confirm");
     await checkUi("#reconnect");
@@ -721,7 +687,6 @@ async function withOwner(check, { changed = false, ...upstream } = {}) {
       ...secrets,
       ...textsOf(told),
     ]);
-    // Each Worker wrote its own lines.
     for (const message of ["owner request", "read", "provider read"])
       assert.ok(lines.some((line) => line.message === message));
   } finally {
@@ -789,26 +754,19 @@ test("The packaged web page connects the protected store, reads a fresh syntheti
     assert.ok(!(await search()).isError);
   }));
 
-test("Only the binding with the write scope can change the vault", () => {
-  const check = async ({ search, mf, ops }) => {
-    const { items, snapshot } = JSON.parse((await search()).content[0].text);
-    const request = { op: "archive", snapshot, args: { id: items[0].id } };
-    const count = ops.length;
-    const call = await testerOf(mf);
-    const token = await caller("recludat-vault/write-v1", mcpWorker);
-    const change = (target, message) => call({ target, token, method: "change", args: [message] });
-    for (const name of ["WRITER_NO_PROPS", "WRITER_READ_ONLY"])
-      assert.deepEqual(await change(name, request), { failed: true });
-    assert.equal(ops.length, count);
-    const missing = { ...request, args: { id: crypto.randomUUID() } };
-    const { answer: reply } = await change("WRITER", missing);
-    assert.deepEqual([reply.status, reply.reason], ["refused", "not-found"]);
-    assert.deepEqual(ops.slice(count), ["sync"]);
+test("The page connects an account of several megabytes", () => {
+  // The object, the router and the browser pass it on whole.
+  const account = rawFixture("uri-totp").sync;
+  const records = () => repeatCipher(account, 3000);
+  assert.ok(JSON.stringify(records()).length > 5 * 1024 * 1024);
+  const check = async ({ client }) => {
+    const folders = await client.callTool({ name: "list_folders", arguments: {} });
+    assert.ok(!folders.isError && JSON.parse(folders.content[0].text).complete);
   };
-  return withOwner(check);
+  return withOwner(check, { records });
 });
 
-test("A listed Worker gets the login released to it through the packaged Workers", async () => {
+test("A listed Worker gets the login released to it through the packaged Worker", async () => {
   const [worker, another] = collectors;
   const [username, password] = ["Synthetic name", "Synthetic secret"];
   const mark = worker + "+username+password+totp," + another + "+passkey";
@@ -824,7 +782,7 @@ test("A listed Worker gets the login released to it through the packaged Workers
   const check = async ({ search, change, mf, ops, told }) => {
     const call = await testerOf(mf);
     const ask = async (id, method = "login", ...args) => {
-      const token = await caller("recludat-vault/kogane-login-v1", id);
+      const token = await caller("recludat/kogane-login-v1", id);
       const { answer } = await call({ target: "LOGIN", token, method, args });
       told.push(structuredClone(answer));
       const totp = answer.logins?.[0].totp;
@@ -836,7 +794,7 @@ test("A listed Worker gets the login released to it through the packaged Workers
       return answer;
     };
     const count = ops.length;
-    assert.deepEqual(await ask(mcpWorker), { status: "refused" });
+    assert.deepEqual(await ask(lustret), { status: "refused" });
     assert.equal(ops.length, count);
     const found = { status: "ok", logins: [{ username, password, fields: {} }] };
     assert.deepEqual(await ask(worker), found);
@@ -860,12 +818,12 @@ test("A listed Worker gets the login released to it through the packaged Workers
   await withOwner(check, { records });
 });
 
-test("Lustret's Worker reads the catalog and a value through the packaged Workers", () => {
+test("Lustret's Worker reads the catalog and a value through the packaged Worker", () => {
   const records = () => rawFixture("uri-totp").sync;
   const check = async ({ change, mf, ops, told }) => {
     const call = await testerOf(mf);
     const ask = async (method, ...args) => {
-      const token = await caller("recludat-vault/browser-v1", lustret);
+      const token = await caller("recludat/browser-v1", lustret);
       return (await call({ target: "BROWSER", token, method, args })).answer;
     };
     const { region, ...account } = await ask("session");
@@ -902,7 +860,7 @@ test("Lustret's Worker reads the catalog and a value through the packaged Worker
   return withOwner(check, { records });
 });
 
-test("MCP observes edits in isolated Vaultwarden through the packaged Workers", async (t) => {
+test("MCP observes edits in isolated Vaultwarden through the packaged Worker", async (t) => {
   const { check, upstream } = await mcpFixture(t);
   await withOwner(check, { ...upstream, changed: true });
 });

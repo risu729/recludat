@@ -25,7 +25,7 @@ export class Journal {
       .one();
     // An earlier enrollment's changes mean nothing to this one.
     if (row.id !== id) return [];
-    return await unprotect(this.#key, "vault", this.#purpose(id), row.body);
+    return await unprotect(this.#key, this.#purpose(id), row.body);
   }
   // Entries come newest first. Results beyond the limit go before their time,
   // open entries never do. `store` holds the enrollment. The final check and the write share one
@@ -38,7 +38,7 @@ export class Journal {
     );
     check(open.length < maxEntries);
     const kept = [...open, ...settled.slice(0, maxEntries - open.length)];
-    const body = await protect(this.#key, "vault", this.#purpose(id), kept);
+    const body = await protect(this.#key, this.#purpose(id), kept);
     const { id: current, phase } = store.status();
     check(current === id && phase === "active");
     this.#storage.transactionSync(() => {
@@ -48,6 +48,6 @@ export class Journal {
     return kept;
   }
   clear() {
-    this.#sql.exec("UPDATE journal SET generation='',protected='' WHERE slot=1");
+    this.#sql.exec("UPDATE journal SET generation='',protected=NULL WHERE slot=1");
   }
 }

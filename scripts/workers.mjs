@@ -25,8 +25,7 @@ if (
 )
   throw new Error("Unexpected owner Worker dependency");
 
-// The owner page receives a browser build. No SDK or transport code ever
-// executes in the MCP runtime. Keep unrelated files out of static assets.
+// The owner page receives a browser build. Keep unrelated files out of the assets.
 const page = await bundle("enrollment/page/index.mjs", "owner-ui", "browser");
 if (
   page.some(
@@ -38,7 +37,7 @@ if (
   )
 )
   throw new Error("Unexpected owner UI dependency");
-const directory = "workers/mcp/public";
+const directory = "workers/recludat/public";
 mkdirSync(directory + "/enroll", { recursive: true });
 const files = {
   "index.html": "enrollment/page/index.html",
@@ -51,7 +50,7 @@ if (
   readdirSync(directory).some((name) => name !== "enroll") ||
   readdirSync(directory + "/enroll").some((name) => !Object.hasOwn(files, name))
 )
-  throw new Error("Unexpected static asset in MCP output");
+  throw new Error("Unexpected static asset");
 for (const [name, source] of Object.entries(files)) {
   copyFileSync(source, directory + "/enroll/" + name);
 }
@@ -86,37 +85,22 @@ if (
   throw new Error("The provider session cannot acquire any unlock or password-grant code");
 }
 
-for (const name of ["vault", "mcp"]) {
-  const inputs = await bundle(`workers/${name}/index.mjs`, name);
-  const file = `.build/${name}.mjs`;
-  const source = readFileSync(file, "utf8");
-  if (
-    inputs.some(
-      (path) =>
-        path.includes("__fixtures__") ||
-        path.includes("/tests/") ||
-        (path.startsWith("enrollment/") &&
-          (name !== "vault" ||
-            !/^enrollment\/provider-(?:sync|session|protocol|relay|order)\.mjs$/u.test(path))) ||
-        path.includes("sdk-internal") ||
-        path.includes("local-crypto.ts") ||
-        path.includes("/auth-crypto.ts") ||
-        (name !== "vault" && path.includes("/transport.ts")),
-    )
+const inputs = await bundle("workers/recludat/index.mjs", "recludat");
+if (
+  inputs.some(
+    (path) =>
+      path.includes("__fixtures__") ||
+      path.includes("/tests/") ||
+      path.startsWith(".reference/") ||
+      (path.startsWith("enrollment/") &&
+        !/^enrollment\/provider-(?:sync|session|protocol|relay|order)\.mjs$/u.test(path)) ||
+      // The browser's SDK and the code that handles the master password.
+      path.includes("sdk-internal") ||
+      path.includes("local-crypto.ts") ||
+      path.includes("/auth-crypto.ts"),
   )
-    throw new Error("Disallowed provider or fixture import");
-  if (
-    name === "mcp" &&
-    (inputs.some(
-      (path) =>
-        path.startsWith(".reference/") ||
-        path.startsWith("workers/vault/") ||
-        path.includes("bw_client") ||
-        path.includes("provider.mjs"),
-    ) ||
-      source.includes("WebAssembly"))
-  )
-    throw new Error("MCP must stay independent of provider secrets");
-  if (name === "vault" && !source.includes("bw_client_bg.wasm")) throw new Error("Missing Wasm");
-  writeFileSync(`.build/${name}.inputs.json`, JSON.stringify(inputs));
-}
+)
+  throw new Error("Disallowed provider or fixture import");
+if (!readFileSync(".build/recludat.mjs", "utf8").includes("bw_client_bg.wasm"))
+  throw new Error("Missing Wasm");
+writeFileSync(".build/recludat.inputs.json", JSON.stringify(inputs));

@@ -1,42 +1,30 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { generateKeyPair, exportJWK, SignJWT } from "jose";
+import { generateKeyPair } from "jose";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { Miniflare, Log, LogLevel } from "miniflare";
-import { serve } from "../workers/mcp/server.mjs";
 import { changeTool } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { search } from "../workers/vault/search.mjs";
 import { compare } from "./setup.mjs";
 import { register } from "./account.mjs";
 import { repeatCipher } from "./fixtures.mjs";
-import { fixture, output, service, text } from "./runtime.mjs";
-import { callers, keysAddress, network, relay, signer, signingKeys, tester } from "./signer.mjs";
+import {
+  accessBindings,
+  accessKeys,
+  certificates,
+  enrollment as enrollmentToken,
+  origin,
+  router,
+  settings,
+  tools as token,
+} from "./access.mjs";
+import { output, text } from "./runtime.mjs";
+import { callers, keysAddress, network, signingKeys } from "./signer.mjs";
 import { changeTools, checkAnnotations, readTools } from "./vaultwarden-changes.mjs";
 
-const conf = {
-  ACCESS_ISSUER: "https://owner-test.cloudflareaccess.com",
-  ACCESS_AUDIENCE: "test-app",
-  ENROLL_AUDIENCE: "enrollment",
-  OWNER_SUBJECT: "test-user",
-  MCP_HOST: "mcp.example.test",
-};
-const endpoint = new URL("https://" + conf.MCP_HOST + "/mcp");
-const { privateKey, publicKey } = await generateKeyPair("RS256");
+const endpoint = new URL("/mcp", origin);
 const now = Math.floor(Date.now() / 1000);
-function token(extra = {}, key = privateKey) {
-  return new SignJWT({
-    type: "app",
-    exp: now + 600,
-    iat: now,
-    iss: conf.ACCESS_ISSUER,
-    aud: [conf.ACCESS_AUDIENCE],
-    sub: conf.OWNER_SUBJECT,
-    ...extra,
-  })
-    .setProtectedHeader({ alg: "RS256", kid: "test" })
-    .sign(key);
-}
 function request(jwt, url = endpoint, options = {}) {
   return new Request(url, {
     method: "POST",
@@ -44,21 +32,24 @@ function request(jwt, url = endpoint, options = {}) {
     headers: { ...(jwt ? { "cf-access-jwt-assertion": jwt } : {}), ...options.headers },
   });
 }
-const resolve = () => async () => publicKey;
+const untouched = {
+  read: () => assert.fail("The vault was read"),
+  change: () => assert.fail("The vault was changed"),
+};
 test("The owner Access application is mandatory before the MCP transport", async () => {
   const jwt = await token();
   const failures = [
     [request(jwt, new URL("/other", endpoint)), 404],
     [request(jwt, new URL("/mcp?source=other", endpoint)), 404],
     [request(jwt, "https://different.example.test/mcp"), 404],
-    [request(jwt, "http://mcp.example.test/mcp"), 404],
+    [request(jwt, "http://owner.example.test/mcp"), 404],
     [request(jwt, endpoint, { headers: { origin: "null" } }), 403],
     [request(jwt, endpoint, { headers: { origin: "https://other.example.test" } }), 403],
     [request(jwt, endpoint, { method: "GET" }), 405],
     [request(null), 401],
     [request("broken"), 401],
-    [request(await token({ aud: ["enrollment"] })), 401],
-    [request(await token({ aud: [conf.ACCESS_AUDIENCE, "enrollment"] })), 401],
+    [request(await enrollmentToken()), 401],
+    [request(await token({ aud: [settings.ACCESS_AUDIENCE, settings.ENROLL_AUDIENCE] })), 401],
     [request(await token({ iss: "https://other.cloudflareaccess.com" })), 401],
     [request(await token({ iat: undefined })), 401],
     [request(await token({ iat: now + 120 })), 401],
@@ -66,21 +57,22 @@ test("The owner Access application is mandatory before the MCP transport", async
     [request(await token({ type: "org" })), 401],
     [request(await token({ sub: "other" })), 403],
     [request(await token({ common_name: "service" })), 403],
-    [request(await token({}, (await generateKeyPair("RS256")).privateKey)), 401],
+    [request(await token({ signer: (await generateKeyPair("RS256")).privateKey })), 401],
   ];
+  const serve = router(untouched);
   for (const [req, status] of failures) {
-    const response = await serve(req, conf, resolve);
+    const response = await serve(req);
     assert.equal(response.status, status);
-    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
     assert.equal(await response.text(), "");
   }
   for (const name of ["OWNER_SUBJECT", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "ENROLL_AUDIENCE"]) {
-    assert.equal((await serve(request(jwt), { ...conf, [name]: "" }, resolve)).status, 503);
+    assert.equal((await router(untouched, { [name]: "" })(request(jwt))).status, 503);
   }
 });
 
 test("An older protocol version can neither start nor call a tool", async () => {
-  const env = { ...conf, MANAGEMENT: { read: () => assert.fail("The vault was read") } };
+  const serve = router(untouched);
   const headers = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
@@ -103,7 +95,7 @@ test("An older protocol version can neither start nor call a tool", async () => 
       headers: { ...headers, ...(version ? { "mcp-protocol-version": version } : {}) },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     });
-    const response = await serve(sent, env, resolve);
+    const response = await serve(sent);
     assert.equal(response.status, 400);
     assert.ok((await response.json()).error);
   }
@@ -184,7 +176,7 @@ const vault =
   (rows) =>
   async ({ filter }) =>
     pageOf(rows, filter);
-test("The MCP Worker has closed input and response schemas, including links", async () => {
+test("The tools have closed input and response schemas, including links", async () => {
   const unavailable = async (patch, input = { id }) =>
     assert.rejects(readTool("get_item", input, data(reply({ ...detail, ...patch }))));
   for (const patch of [
@@ -389,7 +381,7 @@ test("Vault gets the filter as it is, and a stale response cannot satisfy a cont
   assert.deepEqual(requests, [{ op: "search", offset, snapshot, filter }]);
 });
 
-test("Management must declare bounded, snapshot-wide coverage on every response", async () => {
+test("Vault must declare bounded, snapshot-wide coverage on every response", async () => {
   const { unsupportedCount: _, ...page } = pageOf([entry]);
   const row = { snapshot: snap, history, item: detail };
   for (const patch of [
@@ -471,40 +463,26 @@ test("MCP itself withholds credential-bearing userinfo and standalone OTP URIs",
   assert.ok(!JSON.stringify(result).includes("omit"));
 });
 
-// Both Workers over the simulated provider, with the account that `register` connected.
+// The Worker over the simulated provider, with the account that `register` connected.
 async function instance({ key, upstream }) {
   const jwt = await token();
-  const bindings = Object.fromEntries(Object.entries(conf).map(([key, val]) => [key, text(val)]));
-  const jwk = { ...(await exportJWK(publicKey)), kid: "test", alg: "RS256", use: "sig" };
   const mf = new Miniflare({
     log: new Log(LogLevel.ERROR),
     cf: false,
     unsafeInspectDurableObjects: true,
     workers: [
-      output("mcp", { ...bindings, ...callers.mcp }, "recludat-mcp", {
-        outboundService: {
-          type: "fetcher",
-          handler(req) {
-            assert.equal(req.url, conf.ACCESS_ISSUER + "/cdn-cgi/access/certs");
-            assert.equal(req.headers.get("cf-access-jwt-assertion"), null);
-            return Response.json({ keys: [jwk] });
-          },
-        },
-      }),
       output(
-        "vault",
-        { PROTECTION_KEY: text(key), ...callers.vault },
-        "recludat-vault",
+        { PROTECTION_KEY: text(key), ...accessBindings(), ...callers },
+        "recludat",
         network(async (req) => {
           if (req.url === keysAddress) return signingKeys(req);
+          if (req.url === certificates) return accessKeys(req);
           const { url, method, signal, headers } = req;
           const Authorization = headers.get("authorization");
           const reply = await upstream.fetch(url, { method, signal, headers: { Authorization } });
           return new Response(reply.body, reply);
         }),
       ),
-      signer(),
-      fixture("tester", relay, { READ: service("recludat-vault", "Management") }),
     ],
   });
   const client = new Client(
@@ -525,8 +503,7 @@ async function instance({ key, upstream }) {
   });
   return { mf, client, transport };
 }
-const objectOf = (mf) =>
-  mf.unsafeGetDurableObjectStorage("recludat-vault", "VaultState", { name: "apac-ne" });
+const objectOf = (mf) => mf.unsafeGetDurableObjectStorage("recludat", "Vault", { name: "apac-ne" });
 // Puts the enrolled account in the place of the empty one.
 async function connect(mf, { storage }) {
   const object = await objectOf(mf);
@@ -537,7 +514,7 @@ async function connect(mf, { storage }) {
     ...Object.values(row),
   );
 }
-test("An MCP client can list and call the packaged tools through authenticated Workers", (t) =>
+test("An MCP client can list and call the packaged tools through the packaged Worker", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
     const { sync } = await register(t, "uri-totp", enrollment);
     const unsupportedId = "a0000000-0000-4000-8000-000000000005";
@@ -572,8 +549,6 @@ test("An MCP client can list and call the packaged tools through authenticated W
       assert.deepEqual(properties.queryMode.enum, ["literal", "allTerms"]);
       assert.equal((await invoke("search_items", {})).isError, true);
       await connect(mf, sync);
-      const direct = { target: "READ", method: "read", args: [{}] };
-      assert.deepEqual(await (await tester(mf))(direct), { failed: true });
       const page = await read("search_items", { limit: 64 });
       assert.equal(page.items.length, 64);
       assert.equal(page.nextOffset, 64);
@@ -612,7 +587,7 @@ test("An MCP client can list and call the packaged tools through authenticated W
       const bad = await invoke("get_item", { ...args, slot: "synthetic_private_argument" });
       assert.equal(bad.isError, true);
       assert.ok(!JSON.stringify(bad).includes("synthetic_private_argument"));
-      await (await objectOf(mf)).exec("UPDATE account SET phase='empty', protected=''");
+      await (await objectOf(mf)).exec("UPDATE account SET phase='empty', protected=NULL");
       assert.equal((await invoke("get_item", args)).isError, true);
       // Without an account nothing can be sent.
       const change = JSON.parse((await invoke("trash_item", args)).content[0].text);

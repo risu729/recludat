@@ -1,8 +1,6 @@
 import { enrollProvider } from "./provider.mjs";
-import { binding, connectionId, live } from "../workers/ticket.mjs";
-import { accountLabel, check, exact, fingerprint, serverEnvironment } from "../workers/wire.mjs";
-import { recipient, seal } from "../workers/protection.mjs";
-import { unsealResponse } from "../workers/response-packet.mjs";
+import { connectionId, generation } from "../workers/ticket.mjs";
+import { accountLabel, check, exact, serverEnvironment } from "../workers/wire.mjs";
 
 // This state belongs to one top-level owner document. A stale tab cannot
 // revoke or replace the connection changed by another tab.
@@ -89,39 +87,27 @@ export async function register(input, { signal, challenge, onCommit }) {
     check(current === version && !signal.aborted);
     // Canceling waits for this answer, which says what to clear.
     const started = await call({ op: "start", server, revision });
-    const { ticket, key } = started;
+    const { id } = started;
     ({ pending } = started);
     check(current === version && !signal.aborted);
-    const { id } = ticket;
-    live(ticket, id);
-    check(ticket.server === server);
+    generation(id);
     let sequence = 0;
     async function relay(request, abort) {
       const index = sequence++;
-      const { privateKey, publicKey: replyKey } = await recipient();
-      const payload = await seal(key, "vault", binding(ticket, "relay-" + index), {
-        replyKey,
-        request,
-      });
       if (index === 0) reason = "unreachable";
-      const { packet } = await call({ op: "relay", id, index, payload }, abort);
-      const reply = await unsealResponse(privateKey, binding(ticket, "response-" + index), packet);
+      const { reply } = await call({ op: "relay", id, index, request }, abort);
       reason = "unavailable";
       return reply;
     }
-    const { enrollment, session, prepared } = await enrollProvider(
+    const unlocked = await enrollProvider(
       { module, connectionId, server, email: input.email, password: input.password },
       { challenge, signal, relay },
     );
     input.password = "";
-    const digest = await fingerprint(JSON.stringify(prepared));
-    const content = { session, enrollment, digest };
-    const sealed = await seal(key, "vault", binding(ticket, "stage"), content);
-    live(ticket, id);
     check(current === version && !signal.aborted);
     onCommit?.();
     pending = undefined;
-    const result = await call({ op: "finish", id, payload: sealed }, signal);
+    const result = await call({ op: "finish", id, ...unlocked }, signal);
     return (
       current === version &&
       result.ok === true &&

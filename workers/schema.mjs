@@ -11,25 +11,25 @@ export const migrations = [
       generation TEXT NOT NULL,
       version TEXT NOT NULL,
       phase TEXT NOT NULL CHECK (phase IN ('empty','pending','active')),
-      protected TEXT NOT NULL
+      protected BLOB
     )`);
     sql.exec(
-      "INSERT INTO account VALUES (1, ?, ?, 'empty', '')",
+      "INSERT INTO account VALUES (1, ?, ?, 'empty', NULL)",
       crypto.randomUUID(),
       crypto.randomUUID(),
     );
     sql.exec(`CREATE TABLE journal (
       slot INTEGER PRIMARY KEY CHECK (slot=1),
       generation TEXT NOT NULL,
-      protected TEXT NOT NULL
+      protected BLOB
     )`);
-    sql.exec("INSERT INTO journal VALUES (1, '', '')");
+    sql.exec("INSERT INTO journal VALUES (1, '', NULL)");
     sql.exec(`CREATE TABLE version (
       id TEXT PRIMARY KEY,
       user TEXT NOT NULL,
       item TEXT NOT NULL,
       saved INTEGER NOT NULL,
-      protected TEXT NOT NULL
+      protected BLOB NOT NULL
     )`);
     sql.exec("CREATE INDEX version_item ON version (user, item, saved)");
     sql.exec(`CREATE TABLE receipt (
@@ -37,7 +37,7 @@ export const migrations = [
       user TEXT NOT NULL,
       sent INTEGER NOT NULL,
       target TEXT,
-      protected TEXT NOT NULL
+      protected BLOB NOT NULL
     )`);
     sql.exec("CREATE INDEX receipt_time ON receipt (user, sent, id)");
   },

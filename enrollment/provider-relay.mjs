@@ -1,7 +1,6 @@
-// A private, owner-authorized enrollment endpoint only. The host binds a
-// short-lived grant, region and connection before dispatch and must read
-// at most PROVIDER_REQUEST_LIMIT bytes before parsing the request. The
-// password grant verifier and bearer tokens are secrets, never telemetry.
+// The provider requests of an enrollment, for an authenticated owner only. The
+// caller fixes the server, the connection and later the user. The password
+// verifier and the tokens are secrets, never telemetry.
 import * as v from "valibot";
 import { tokenClaims, uuid } from "../packages/provider/src/account-response.ts";
 import { bitwardenEmail } from "../packages/provider/src/email.ts";
@@ -40,14 +39,7 @@ const schema = v.variant("op", [
     twoFactor: v.optional(v.strictObject({ provider: v.picklist([0, 1]), code })),
     newDeviceOtp: v.optional(code),
   }),
-  v.strictObject({
-    op: v.literal("sync"),
-    accessToken: v.pipe(
-      v.string(),
-      v.maxLength(16384),
-      v.regex(/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2}$/u),
-    ),
-  }),
+  v.strictObject({ op: v.literal("sync") }),
 ]);
 
 export function admitRelayRequest(input) {
@@ -63,8 +55,7 @@ export function admitRelayRequest(input) {
 }
 
 function checkToken(accessToken, profile, email, userId, deviceIdentifier) {
-  // Correlation with the pinned grant only. A decoded JWT confers no
-  // authority to call this relay. The provider verifies it on GET /sync.
+  // Only detects a mix-up. The provider verifies the token on GET /sync.
   const claims = tokenClaims(accessToken, Math.floor(Date.now() / 1000));
   checkIssuer(claims, profile);
   check(claims.client_id === "web");
@@ -84,6 +75,7 @@ export async function relayProvider(input, options) {
       fetch = globalThis.fetch.bind(globalThis),
       email,
       userId,
+      accessToken,
     } = options;
     identifier(connectionId);
     const request = admitRelayRequest(input);
@@ -129,11 +121,8 @@ export async function relayProvider(input, options) {
         );
       }
     } else {
-      checkToken(request.accessToken, profile, email, userId);
-      result = await transport.data.sync(
-        { connectionId, accessToken: request.accessToken },
-        signal,
-      );
+      checkToken(accessToken, profile, email, userId);
+      result = await transport.data.sync({ connectionId, accessToken }, signal);
     }
     const data = dataOf(result);
     check(!signal?.aborted, "aborted");

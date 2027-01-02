@@ -31,13 +31,13 @@ const shape = {
   reason: code,
   answer: code,
   worker: /^[0-9a-f]{32}$/u,
-  audience: /^recludat-vault\/[a-z0-9-]{1,30}$/u,
+  audience: /^(?:tools|enrollment|recludat\/[a-z0-9-]{1,30})$/u,
   sent: /^(?:true|false)$/u,
   ahead: /^\d{1,2}$/u,
   ms: /^\d{1,6}$/u,
 };
 const documented = readFileSync("docs/logs.md", "utf8");
-const modules = ["workers", "workers/mcp", "workers/vault", "enrollment"]
+const modules = ["workers", "workers/mcp", "workers/recludat", "workers/vault", "enrollment"]
   .flatMap((directory) => readdirSync(directory).map((name) => directory + "/" + name))
   .filter((path) => path.endsWith(".mjs"))
   .concat("packages/provider/src/errors.ts")

@@ -4,12 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 import { syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { openSnapshot } from "../.build/bw_client.js";
-import { recipient, seal, unsealResponse } from "../workers/protection.mjs";
 import { migrate } from "../workers/schema.mjs";
 import { AccountStore } from "../workers/state.mjs";
 import { Account } from "../workers/vault/account.mjs";
 import { finish, relay } from "../workers/vault/enrollment.mjs";
-import { binding, connectionId, newTicket } from "../workers/ticket.mjs";
+import { connectionId, newTicket } from "../workers/ticket.mjs";
 import { fingerprint } from "../workers/wire.mjs";
 import { admitPreparedBitwardenAccount } from "pateat/packages/bitwarden/src/account";
 import { prepare, rawFixture, requireOk } from "./fixtures.mjs";
@@ -62,8 +61,7 @@ export async function setup(t, name, enrollment) {
   const store = new AccountStore(storage, key);
   const ticket = newTicket("cloud-us");
   const { id } = ticket;
-  const publicKey = await store.begin(store.status().id, ticket);
-  const reply = await recipient();
+  await store.begin(store.status().id, ticket);
   const deviceIdentifier = crypto.randomUUID();
   const claims = { client_id: "web", device: deviceIdentifier };
   const raw = rawFixture(name);
@@ -91,33 +89,28 @@ export async function setup(t, name, enrollment) {
     expires_in: 3600,
   };
   const password = { ...prelogin, op: "password", masterPasswordHash, deviceIdentifier };
-  const sync = { op: "sync", accessToken: session.accessToken };
-  const packet = (index, request, replyKey = reply.publicKey) =>
-    seal(publicKey, "vault", binding(ticket, "relay-" + index), { replyKey, request });
-  const submit = async (index, request) => {
-    const payload = await packet(index, request);
-    const response = await relay(deps, id, index, payload);
-    return unsealResponse(reply.privateKey, binding(ticket, "response-" + index), response);
-  };
+  const sync = { op: "sync" };
+  const submit = (index, request) => relay(deps, id, index, request);
+  // What the store then holds of the opened account.
   const unlocked = enrollment && {
     ...enrollment,
     profile: session.profile,
     metadata: { ...enrollment.metadata, connectionId },
   };
-  const delivery = (changes = {}) =>
-    seal(publicKey, "vault", binding(ticket, "stage"), {
-      session,
-      enrollment: unlocked,
-      digest,
-      ...changes,
-    });
+  // What the browser sends of it.
+  const delivery = (changes = {}) => ({
+    userKey: enrollment.userKey,
+    securityVersion: enrollment.metadata.securityVersion,
+    digest,
+    ...changes,
+  });
   const calls = [];
   // How many items each opening of the account took.
   const opened = [];
   const challenges = [];
   async function provider(url, init) {
     const { value, phase } = await store.load();
-    if (phase === "pending") assert.ok(value.busy && !value.privateKey);
+    if (phase === "pending") assert.ok(value.busy && !value.flow);
     if (url === identity + "/accounts/prelogin/password") {
       calls.push("prelogin");
       return Response.json({ kdf: 0, kdfIterations: 100_000 });
@@ -169,7 +162,7 @@ export async function setup(t, name, enrollment) {
   };
   const activate = async () => {
     await authorize();
-    assert.equal(await finish(deps, id, await delivery()), true);
+    assert.equal(await finish(deps, id, delivery()), true);
   };
   return {
     storage,
@@ -184,7 +177,6 @@ export async function setup(t, name, enrollment) {
     id,
     calls,
     challenges,
-    packet,
     submit,
     delivery,
     authorize,

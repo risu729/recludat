@@ -6,7 +6,7 @@ node_modules/
 /workers/*/.cloudflare/
 /workers/*/.wrangler/
 /workers/*/dist/
-/workers/mcp/public/
+/workers/recludat/public/
 .env
 .env.*
 !.env.example
