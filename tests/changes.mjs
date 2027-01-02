@@ -1,19 +1,15 @@
-// The production stores, Sync, Vault and WASM over a simulated provider.
+// The production store, account and WASM module over a simulated provider.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
-import { openSnapshot, prepareChange } from "../.build/bw_client.js";
-import { owner, replace, submit } from "../workers/sync/session.mjs";
-import { VersionStore } from "../workers/sync/versions.mjs";
-import { readAccount } from "../workers/vault/account.mjs";
+import { prepareChange } from "../.build/bw_client.js";
 import { changeAccount } from "../workers/vault/changes.mjs";
 import { readHistory, readItem } from "../workers/vault/history.mjs";
 import { Journal } from "../workers/vault/journal.mjs";
-import { Notes } from "../workers/vault/notes.mjs";
+import { manage } from "../workers/vault/management.mjs";
 import { readReceipts, Receipts } from "../workers/vault/receipts.mjs";
+import { VersionStore } from "../workers/vault/versions.mjs";
 import { register } from "./account.mjs";
 import { rawFixture } from "./fixtures.mjs";
-import { database, memory } from "./registered.mjs";
 
 export const api = "https://api.bitwarden.com";
 export const folder = "60000000-0000-4000-8000-000000000001";
@@ -35,12 +31,12 @@ const actions = {
 };
 
 // The provider's documented behavior for the fixed routes, over the same
-// encrypted account that Sync reads. Every other request fails the test.
+// encrypted account that every read gets. Every other request fails the test.
 function provider(sync) {
   const config = () => Response.json({ featureStates: { "pm-32009-new-item-types": true } });
   const state = { requests: [], before: null, answer: null, violations: [], config };
   const { raw } = sync;
-  const read = sync.store.fetch;
+  const read = sync.upstream.fetch;
   let tick = 0;
   const date = () => new Date(Date.UTC(2026, 0, 1) + ++tick * 1000).toISOString();
 
@@ -115,10 +111,11 @@ function provider(sync) {
     return true;
   }
 
-  sync.store.fetch = async (url, init) => {
+  sync.upstream.fetch = async (url, init) => {
     if (url === api + "/sync" || !url.startsWith(api + "/")) return read(url, init);
     const { value } = await sync.store.load();
-    assert.ok(!value.ready && value.readUntil > Date.now());
+    // No earlier state can be given out again.
+    assert.equal(value.retired, true);
     assert.equal(init.headers.Authorization, "Bearer " + value.session.accessToken);
     assert.equal(init.redirect, "manual");
     const path = url.slice(api.length);
@@ -144,15 +141,10 @@ function provider(sync) {
 export async function open(t, name, enrollment, edit) {
   const account = await register(t, name, enrollment);
   const { sync, deps } = account;
-  let sql;
-  database(t, "vault", (value) => {
-    sql = value;
-  });
-  const key = randomBytes(32).toString("base64url");
-  const journal = new Journal({ sql, transactionSync: sql.transactionSync }, key);
-  const notes = new Notes(key);
-  const receipts = new Receipts({ sql }, key);
-  const versions = new VersionStore({ sql: memory(t) }, randomBytes(32).toString("base64url"));
+  const { storage, key } = sync;
+  const journal = new Journal(storage, key);
+  const receipts = new Receipts(storage, key);
+  const versions = new VersionStore(storage, key);
   const upstream = provider(sync);
   // A sealed item has no separate encrypted name to borrow.
   const [{ name: label }] = sync.raw.sync.ciphers;
@@ -163,36 +155,27 @@ export async function open(t, name, enrollment, edit) {
       revisionDate: "2024-01-30T17:55:36.150Z",
     });
   edit?.(sync.raw.sync);
-  const source = {
-    ...deps.source,
-    submit: (...args) => submit(sync.store, ...args),
-    replace: (...args) => replace(sync.store, (row) => versions.save(row), ...args),
-    versions: async (id, ...args) => versions.list(await owner(sync.store, id), ...args),
-    version: async (id, ...args) =>
-      versions.read(await owner(sync.store, id), ...args).catch(() => null),
-    discard: async (id, ...args) => versions.discard(await owner(sync.store, id), ...args),
-  };
   const all = {
     ...deps,
-    source,
-    openSnapshot,
     prepareChange,
     journal,
-    notes,
+    versions,
     receipts,
     scheduleExpiry: async () => {},
   };
-  const reading = { store: deps.store, notes, source, openSnapshot };
-  const read = (request) =>
-    ({
-      changes: () => readReceipts({ store: deps.store, receipts }, request),
-      history: () => readHistory(reading, request),
-      item: () => readItem(reading, request),
-    })[request.op]?.() ?? readAccount(deps.store, source, openSnapshot, request);
+  const confirm = (state) => deps.account.confirm(state);
+  const read = (request) => {
+    if (request.op === "changes") return readReceipts(all, request);
+    const answer = { history: readHistory, item: readItem }[request.op] ?? manage;
+    return deps.account.use((state) => answer({ ...deps, state, confirm, versions }, request));
+  };
   const first = { op: "search", offset: 0, snapshot: null, filter: { limit: 1 } };
   const snapshot = async () => (await read(first)).snapshot;
   const change = async (op, args, expected) =>
     changeAccount(all, { op, args, snapshot: expected ?? (await snapshot()) });
+  /** Sends a prepared change directly, past everything that checks it first. */
+  const send = (request, keep) =>
+    deps.account.change(async (access) => access.submit(await access.read(), request, keep));
   const detail = async (id) => (await read({ op: "item", id, snapshot: null, totp: false })).item;
   const { id } = sync.raw.sync.ciphers[0];
   return {
@@ -204,10 +187,10 @@ export async function open(t, name, enrollment, edit) {
     read,
     snapshot,
     change,
+    send,
     detail,
     id,
     raw: sync.raw.sync,
-    source,
   };
 }
 

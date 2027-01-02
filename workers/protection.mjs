@@ -14,7 +14,7 @@ const utf8 = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const small = { maxBody: 128 * 1024, maxCompact: 192 * 1024 };
 const storage = { ...small, alg: "dir", typ: "recludat-storage-v1+jwe" };
-// One old item from the provider, kept by Sync before it is overwritten.
+// One old item from the provider, kept before it is overwritten.
 const archive = {
   alg: "dir",
   typ: "recludat-version-v1+jwe",
@@ -247,7 +247,7 @@ export function unseal(privateKey, role, context, compact) {
   return receive(delivery, privateKey, role, context, compact);
 }
 
-// Only Sync -> owner can carry a large provider response. Reusing a role,
+// Only an answer to the owner can carry a large provider response. Reusing a role,
 // context or key cannot make that profile valid as an enrollment request.
 export function sealResponse(publicKey, context, data) {
   return send(response, publicKey, "sync", context, data);

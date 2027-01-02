@@ -4,7 +4,6 @@ import { generateKeyPair } from "jose";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { fixture, output, service, text } from "./runtime.mjs";
 import {
-  account,
   callers,
   collectors,
   issue,
@@ -12,70 +11,28 @@ import {
   lustret,
   mcp,
   network,
-  recludat,
   relay,
   rsa,
   signer,
   signingKeys,
   tester,
-  vault,
 } from "./signer.mjs";
 
 const other = await generateKeyPair("ES256");
+// Each permission with its audience and its caller. The object has one method for it.
+// The operation there needs no connected account.
 const legs = [
-  ["READ", "recludat-vault/read-v1", mcp, ["read"]],
-  ["WRITE", "recludat-vault/write-v1", mcp, ["change"]],
-  [
-    "ENROLL_VAULT",
-    "recludat-vault/enroll-v1",
-    mcp,
-    ["status", "begin", "stage", "revoke", "receiptCount", "clearReceipts"],
-  ],
-  [
-    "ENROLL_SYNC",
-    "recludat-sync/enroll-v1",
-    mcp,
-    ["status", "begin", "relay", "stage", "revoke", "account", "versionCount", "clearVersions"],
-  ],
-  [
-    "SOURCE",
-    "recludat-sync/source-v1",
-    vault,
-    [
-      "pull",
-      "confirm",
-      "lost",
-      "submit",
-      "replace",
-      "versions",
-      "version",
-      "discard",
-      "exportVersions",
-      "exportCount",
-    ],
-  ],
-  ["BROWSER", "recludat-vault/browser-v1", lustret, ["session", "request", "end"]],
-  ["EXPORT", "recludat-vault/export-v1", recludat, ["versions", "changes", "counts"]],
+  ["READ", "read", "recludat-vault/read-v1", mcp, { method: "read", args: [{}] }],
+  ["WRITE", "change", "recludat-vault/write-v1", mcp, { method: "change", args: [{}] }],
+  ["ENROLL", "owner", "recludat-vault/enroll-v1", mcp, { method: "owner", args: ["status"] }],
+  ["BROWSER", "browser", "recludat-vault/browser-v1", lustret, { method: "session" }],
 ];
-// An operation of each leg that needs no connected account. The object checks the
-// token before it, also where the entrypoint has already given its operations.
-const id = "90000000-0000-4000-8000-000000000001";
-const harmless = {
-  READ: { method: "read" },
-  WRITE: { method: "change", args: [{}] },
-  ENROLL_VAULT: { method: "status" },
-  ENROLL_SYNC: { method: "status" },
-  SOURCE: { method: "lost", args: [id] },
-  BROWSER: { method: "session" },
-  EXPORT: { method: "versions", args: [null] },
-};
 // Whether a call got an answer. A caller cannot tell why it got none.
 function accepted(reply) {
   const [state] = Object.keys(reply);
-  assert.ok(["answer", "refused", "failed"].includes(state));
+  assert.ok(["answer", "failed"].includes(state));
   return state === "answer";
 }
-const every = legs.flatMap(([, , , methods]) => methods);
 // Lists the methods of each class that a private Worker exports.
 function inspector(worker) {
   const built = output(worker, {});
@@ -101,7 +58,7 @@ export default { fetch() {
   };
 }
 
-async function running({ claims, keys = signingKeys }, check) {
+async function running({ keys = signingKeys }, check) {
   const key = () =>
     text(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url"));
   const bound = (worker, exportName, consumer, scope) => ({
@@ -112,30 +69,22 @@ async function running({ claims, keys = signingKeys }, check) {
   const targets = {
     READ: bound("vault", "Management", "recludat-mcp", "read-v1"),
     WRITE: bound("vault", "Changes", "recludat-mcp", "write-v1"),
-    ENROLL_VAULT: bound("vault", "Enrollment", "recludat-owner", "enroll-v1"),
-    ENROLL_SYNC: bound("sync", "Enrollment", "recludat-owner", "enroll-v1"),
+    ENROLL: bound("vault", "Enrollment", "recludat-owner", "enroll-v1"),
     BROWSER: bound("vault", "Browser", "lustret-runtime", "browser-v1"),
-    EXPORT: bound("vault", "Export", "recludat", "export-v1"),
-    SOURCE: bound("sync", "Refresh", "recludat-vault", "source-v1"),
     VAULT_STATE: { type: "durable-object", worker: "recludat-vault", exportName: "VaultState" },
-    SYNC_STATE: { type: "durable-object", worker: "recludat-sync", exportName: "SyncState" },
   };
   const mf = new Miniflare({
     log: new Log(LogLevel.ERROR),
     cf: false,
     workers: [
       output("vault", { PROTECTION_KEY: key(), ...callers.vault }, "recludat-vault", network(keys)),
-      output("sync", { PROTECTION_KEY: key(), ...callers.sync }, "recludat-sync", network(keys)),
-      signer(claims),
+      signer(),
       fixture("tester", relay, {
         ...targets,
         READ_NO_PROPS: service("recludat-vault", "Management"),
         WRITE_NO_PROPS: service("recludat-vault", "Changes"),
-        ENROLL_VAULT_NO_PROPS: service("recludat-vault", "Enrollment"),
-        ENROLL_SYNC_NO_PROPS: service("recludat-sync", "Enrollment"),
+        ENROLL_NO_PROPS: service("recludat-vault", "Enrollment"),
         BROWSER_NO_PROPS: service("recludat-vault", "Browser"),
-        EXPORT_NO_PROPS: service("recludat-vault", "Export"),
-        SOURCE_NO_PROPS: service("recludat-sync", "Refresh"),
         LOGIN: login({ consumer: "kogane", url: "https://bank.example.test/login" }),
         LOGIN_NO_PROPS: login(undefined),
         LOGIN_OTHER: login({ consumer: "other", url: "https://bank.example.test/login" }),
@@ -150,12 +99,25 @@ async function running({ claims, keys = signingKeys }, check) {
   }
 }
 
-const refused = { refused: true };
-const opened = { answer: null };
 test("Each private entrypoint opens only for the Worker that may call it", () =>
   running({}, async ({ call }) => {
-    for (const [target, audience, worker] of legs) {
-      const ask = async (token) => accepted(await call({ target, token, ...harmless[target] }));
+    for (const [target, method, audience, worker, harmless] of legs) {
+      const asks = [
+        { target, ...harmless },
+        // The object itself checks the token.
+        {
+          target: "VAULT_STATE",
+          state: true,
+          method,
+          args: harmless.args ?? [harmless.method],
+        },
+      ];
+      const ask = async (token) => {
+        const answers = [];
+        for (const each of asks) answers.push(accepted(await call({ ...each, token })));
+        assert.equal(answers[0], answers[1]);
+        return answers[0];
+      };
       assert.ok(await ask(await issue(audience, worker)));
       const wrong = [
         undefined,
@@ -164,7 +126,7 @@ test("Each private entrypoint opens only for the Worker that may call it", () =>
         {},
         "a.b.c",
         await issue(audience, "d".repeat(32)),
-        await issue(audience, worker === mcp ? vault : mcp),
+        await issue(audience, worker === mcp ? lustret : mcp),
         await issue(audience, worker + ":preview:" + "d".repeat(32)),
         await issue(audience, worker, { execution: "preview" }),
         await issue(audience, worker, { execution: undefined }),
@@ -181,87 +143,67 @@ test("Each private entrypoint opens only for the Worker that may call it", () =>
         await issue(audience, worker, { header: { kid: "other" } }),
         await issue([audience, "other"], worker),
       ];
-      for (const [, elsewhere] of legs)
+      for (const [, , elsewhere] of legs)
         if (elsewhere !== audience) wrong.push(await issue(elsewhere, worker));
       for (const token of wrong) assert.ok(!(await ask(token)));
       const token = await issue(audience, worker);
-      assert.deepEqual(await call({ target: target + "_NO_PROPS", token }), refused);
+      const unnamed = await call({ target: target + "_NO_PROPS", token, ...harmless });
+      assert.ok(!accepted(unnamed));
       // A clock that runs slightly behind Cloudflare's must not refuse a new token.
       const early = await issue(audience, worker, { skew: 3 });
       assert.ok(await ask(early));
     }
-    // The object itself checks the token.
-    for (const [target, scope, audience, worker] of [
-      ["VAULT_STATE", "write-v1", "recludat-vault/write-v1", mcp],
-      ["VAULT_STATE", "browser-v1", "recludat-vault/browser-v1", lustret],
-      ["VAULT_STATE", "export-v1", "recludat-vault/export-v1", recludat],
-      ["SYNC_STATE", "source-v1", "recludat-sync/source-v1", vault],
-    ]) {
-      const token = await issue(audience, worker);
-      assert.deepEqual(await call({ target, scope, token }), opened);
-      for (const wrong of [
-        { target, scope },
-        { target, scope, token: await issue(audience, account) },
-        { target, scope: "other", token },
-        { target, scope: "constructor", token },
-        { target, scope: "enroll-v1", token },
-      ])
-        assert.deepEqual(await call(wrong), refused);
-    }
   }));
 
 test("The exported classes have no other remote method", async () => {
-  const open = ["constructor", "open"];
-  const expected = {
-    vault: {
-      Browser: open,
-      Changes: open,
-      Enrollment: open,
-      Export: open,
+  const mf = new Miniflare({
+    log: new Log(LogLevel.ERROR),
+    cf: false,
+    workers: [inspector("vault")],
+  });
+  try {
+    const answer = await mf.dispatchFetch("https://unit.invalid/");
+    assert.deepEqual(await answer.json(), {
+      Browser: ["constructor", "open"],
+      Changes: ["change", "constructor"],
+      Enrollment: ["constructor", "owner"],
       KoganeLogin: ["assertion", "constructor", "login"],
-      Management: open,
-      VaultState: ["alarm", "assertion", "constructor", "login", "open"],
-    },
-    sync: { Enrollment: open, Refresh: open, SyncState: ["alarm", ...open] },
-  };
-  for (const [worker, classes] of Object.entries(expected)) {
-    const mf = new Miniflare({
-      log: new Log(LogLevel.ERROR),
-      cf: false,
-      workers: [inspector(worker)],
+      Management: ["constructor", "read"],
+      VaultState: [
+        "alarm",
+        "assertion",
+        "browser",
+        "change",
+        "constructor",
+        "login",
+        "owner",
+        "read",
+      ],
     });
-    try {
-      const answer = await mf.dispatchFetch("https://unit.invalid/");
-      assert.deepEqual(await answer.json(), classes);
-    } finally {
-      await mf.dispose();
-    }
+  } finally {
+    await mf.dispose();
   }
 });
 
-test("An accepted caller gets the operations of its scope only", () =>
+test("An accepted caller gets the operations of its permission only", () =>
   running({}, async ({ call }) => {
-    const status = await call({
-      target: "ENROLL_VAULT",
-      token: await issue("recludat-vault/enroll-v1", mcp),
-      method: "status",
-    });
-    assert.equal(status.answer.phase, "empty");
-    for (const [target, audience, worker, methods] of legs) {
-      const token = await issue(audience, worker);
-      for (const method of every) {
-        const { missing = false } = await call({ target, token, method });
-        assert.equal(missing, !methods.includes(method), `${target} ${method}`);
-      }
-    }
-    for (const [target, audience, worker, method] of [
-      ["READ", "recludat-vault/read-v1", mcp, "read"],
-      ["ENROLL_VAULT", "recludat-vault/enroll-v1", mcp, "receiptCount"],
-      ["ENROLL_SYNC", "recludat-sync/enroll-v1", mcp, "versionCount"],
-    ]) {
-      const { answer } = await call({ target, token: await issue(audience, worker), method });
-      assert.equal(answer, method === "read" ? null : 0);
-    }
+    const owner = async (...args) =>
+      await call({
+        target: "ENROLL",
+        token: await issue("recludat-vault/enroll-v1", mcp),
+        method: "owner",
+        args,
+      });
+    assert.equal((await owner("status")).answer.phase, "empty");
+    assert.deepEqual((await owner("saved")).answer, { versions: 0, changes: 0 });
+    for (const operation of ["read", "constructor", "toString", undefined])
+      assert.ok(!accepted(await owner(operation)));
+    const host = { target: "BROWSER", token: await issue("recludat-vault/browser-v1", lustret) };
+    assert.deepEqual(await call({ ...host, method: "session" }), { answer: null });
+    assert.deepEqual(await call({ ...host, method: "owner" }), { failed: true, missing: true });
+    const direct = { ...host, target: "VAULT_STATE", state: true, method: "browser" };
+    for (const operation of ["status", "constructor", undefined])
+      assert.ok(!accepted(await call({ ...direct, args: [operation] })));
   }));
 
 const audience = "recludat-vault/kogane-login-v1";
@@ -280,7 +222,7 @@ test("Only a listed Worker can ask for a login, and it always gets an answer", (
       undefined,
       "a.b.c",
       await issue(audience, mcp),
-      await issue(audience, vault),
+      await issue(audience, lustret),
       await issue(audience, collectors.join(",")),
       await issue(audience, worker, { sub: undefined }),
       await issue(audience, worker, { execution: "preview" }),
@@ -304,8 +246,8 @@ test("Only a listed Worker can ask for a login, and it always gets an answer", (
     assert.deepEqual(await ask(token, "VAULT_STATE", direct), { status: "disconnected" });
     assert.deepEqual(await ask(unlisted, "VAULT_STATE", direct), { status: "refused" });
     // The token opens nothing else.
-    for (const [target] of legs)
-      assert.ok(!accepted(await call({ target, token, ...harmless[target] })));
+    for (const [target, , , , harmless] of legs)
+      assert.ok(!accepted(await call({ target, token, ...harmless })));
   }));
 
 test("Without the signing keys nothing opens, and a login is unavailable, not refused", () =>
@@ -313,22 +255,8 @@ test("Without the signing keys nothing opens, and a login is unavailable, not re
     const token = await issue(audience, collectors[0]);
     const { answer } = await call({ target: "LOGIN", token, method: "login" });
     assert.deepEqual(answer, { status: "unavailable" });
-    for (const [target, scope, worker] of legs) {
-      const request = { target, token: await issue(scope, worker), ...harmless[target] };
+    for (const [target, , scope, worker, harmless] of legs) {
+      const request = { target, token: await issue(scope, worker), ...harmless };
       assert.ok(!accepted(await call(request)));
     }
   }));
-
-test("A change is refused if Sync does not recognize Vault", async () => {
-  const claims = { "recludat-sync/source-v1": () => ({ sub: "worker:" + account }) };
-  await running({ claims }, async ({ call }) => {
-    const args = { id };
-    const { answer } = await call({
-      target: "WRITE",
-      token: await issue("recludat-vault/write-v1", mcp),
-      method: "change",
-      args: [{ op: "archive", snapshot: "a".repeat(64), args }],
-    });
-    assert.deepEqual([answer.status, answer.reason], ["refused", "unavailable"]);
-  });
-});

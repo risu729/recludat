@@ -10,7 +10,6 @@ import { makeBackend, setupSnapshot } from "./managed.mjs";
 test("A packaged MV3 page runs the client WASM, managed adapter and isolated regex Worker", () =>
   compare("regex", async ({ prepared, local, enrollment }) => {
     const mock = await setupSnapshot(prepared, enrollment);
-    assert.equal(await mock.stage(), true);
     const { context } = makeBackend(mock.client, mock.account);
     const home = mkdtempSync(join(tmpdir(), "recludat-mv3-"));
     let browser;
@@ -83,7 +82,7 @@ test("A packaged MV3 page runs the client WASM, managed adapter and isolated reg
         timeout: 10000,
       });
       assert.equal(await select(), true);
-      mock.record.active = false;
+      mock.revoke();
       assert.equal(await use(), "unavailable");
       assert.deepEqual(events, []);
     } finally {

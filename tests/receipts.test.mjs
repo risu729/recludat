@@ -7,7 +7,7 @@ import { expireKept, retention } from "../workers/retention.mjs";
 import { operations } from "../workers/values.mjs";
 import { readReceipts, Receipts } from "../workers/vault/receipts.mjs";
 import { folder, login, open } from "./changes.mjs";
-import { memory } from "./registered.mjs";
+import { database } from "./registered.mjs";
 import { compare } from "./setup.mjs";
 
 const denied = { name: "Error", message: "unavailable" };
@@ -20,7 +20,7 @@ function later(t, ms) {
 }
 async function start(t, name, enrollment) {
   const account = await open(t, name, enrollment);
-  const list = async (args = {}) => (await readTool("list_changes", args, account)).changes;
+  const list = async (args = {}) => (await readTool("list_changes", args, account.read)).changes;
   return { ...account, list };
 }
 const brief = ({ operation, id, status, changedBy }) => [operation, id, status, changedBy];
@@ -187,14 +187,14 @@ test("A sealed item found after a lost answer is always Recludat's own", (t) =>
 
 test("A result found by a later call does not name a later revision", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { change, list, upstream, raw, source } = await start(t, "v1", enrollment);
-    const { pull } = source;
+    const { change, list, upstream, raw, sync } = await start(t, "v1", enrollment);
+    const { fetch } = sync.upstream;
     upstream.answer = () => {
-      source.pull = lose;
+      sync.upstream.fetch = lose;
       return new Response(null, { status: 200 });
     };
     assert.equal((await change("create-login", login)).status, "unknown");
-    source.pull = pull;
+    sync.upstream.fetch = fetch;
     upstream.answer = null;
     // Another app archives the new item before anything settles the record.
     const made = raw.ciphers.at(-1);
@@ -247,11 +247,18 @@ test("A record follows its change from unknown to the settled result", (t) =>
     assert.equal(conflict.revisionAfter, null);
   }));
 
-test("A change that Sync did not send leaves no record", (t) =>
+test("A change that was not sent leaves no record", (t) =>
   compare("v1", async ({ enrollment }) => {
-    const { change, id, source, receipts } = await start(t, "v1", enrollment);
-    source.submit = async () => "changed";
+    const { change, id, raw, receipts, upstream } = await start(t, "v1", enrollment);
+    const { insert } = receipts;
+    receipts.insert = async (...args) => {
+      const row = await insert.apply(receipts, args);
+      // Another app edits the item after the read.
+      raw.ciphers[0].favorite = !raw.ciphers[0].favorite;
+      return row;
+    };
     assert.equal((await change("archive", { id })).reason, "changed");
+    assert.deepEqual(upstream.requests, []);
     assert.equal(receipts.count(), 0);
   }));
 
@@ -303,8 +310,7 @@ test("Deleted records stay deleted, and an ended connection shows none", (t) =>
     });
     const listed = async (userId) => {
       const deps = { store: enrolled(userId), receipts };
-      return (await readTool("list_changes", {}, { read: (input) => readReceipts(deps, input) }))
-        .changes;
+      return (await readTool("list_changes", {}, (input) => readReceipts(deps, input))).changes;
     };
     assert.deepEqual(await listed(enrollment.metadata.userId), before);
     assert.deepEqual(await listed(crypto.randomUUID()), []);
@@ -327,9 +333,10 @@ test("One alarm serves a pending enrollment and the oldest record", async () => 
 });
 
 function store(t) {
-  const sql = memory(t);
+  const storage = database(t);
+  const { sql } = storage;
   const key = randomBytes(32).toString("base64url");
-  const receipts = new Receipts({ sql }, key);
+  const receipts = new Receipts(storage, key);
   const add = async (user, sent, more = {}) => {
     const id = crypto.randomUUID();
     const value = {
@@ -344,11 +351,11 @@ function store(t) {
     receipts.insert(await receipts.seal({ id, user, sent, value }));
     return id;
   };
-  return { sql, key, receipts, add };
+  return { storage, sql, key, receipts, add };
 }
 
 test("Records are protected at rest and bound to their user and time", async (t) => {
-  const { sql, receipts, add } = store(t);
+  const { storage, sql, receipts, add } = store(t);
   const user = crypto.randomUUID();
   await add(user, Date.now());
   assert.ok(!JSON.stringify(sql.exec("SELECT * FROM receipt").toArray()).includes("archive"));
@@ -365,7 +372,7 @@ test("Records are protected at rest and bound to their user and time", async (t)
     await assert.rejects(receipts.list(column === "user" ? other : user, null, null), denied);
     sql.exec(`UPDATE receipt SET ${column}=?`, row[column]);
   }
-  const foreign = new Receipts({ sql }, randomBytes(32).toString("base64url"));
+  const foreign = new Receipts(storage, randomBytes(32).toString("base64url"));
   await assert.rejects(foreign.list(user, null, null), denied);
 });
 
@@ -376,7 +383,7 @@ test("Records come in pages, newest first, and expire after one year", async (t)
   const added = [];
   for (let index = 0; index < 60; index++)
     added.unshift(await add(user, now - 60_000 + Math.floor(index / 3)));
-  const source = { read: ({ id, before }) => receipts.list(user, id, before) };
+  const source = ({ id, before }) => receipts.list(user, id, before);
   const first = await readTool("list_changes", {}, source);
   assert.equal(first.changes.length, 50);
   const second = await readTool("list_changes", { before: first.nextBefore }, source);
@@ -408,9 +415,9 @@ test("The MCP Worker accepts only closed records and typed requests", async () =
     before: null,
     after: null,
   };
-  const reply = (patch, more = false) => ({
-    read: async () => ({ changes: [{ ...change, ...patch }], more }),
-  });
+  const reply =
+    (patch, more = false) =>
+    async () => ({ changes: [{ ...change, ...patch }], more });
   assert.equal((await readTool("list_changes", { id }, reply({}))).changes.length, 1);
   for (const patch of [
     { name: "Private" },
@@ -420,10 +427,8 @@ test("The MCP Worker accepts only closed records and typed requests", async () =
     { target: crypto.randomUUID() },
   ])
     await assert.rejects(readTool("list_changes", { id }, reply(patch)));
-  await assert.rejects(readTool("list_changes", { id }, { read: async () => null }));
-  await assert.rejects(
-    readTool("list_changes", {}, { read: async () => ({ changes: [], more: true }) }),
-  );
+  await assert.rejects(readTool("list_changes", { id }, async () => null));
+  await assert.rejects(readTool("list_changes", {}, async () => ({ changes: [], more: true })));
   for (const args of [{ id: "x" }, { snapshot: "a".repeat(64) }, { before: id + "x" }])
     await assert.rejects(readTool("list_changes", args, reply({})));
 });

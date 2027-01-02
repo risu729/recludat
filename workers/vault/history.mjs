@@ -1,14 +1,13 @@
-// Earlier states of one personal item or folder, from the copies in Sync. A
+// Earlier states of one personal item or folder, from the kept copies. A
 // written value is shown only if the ordinary item read shows the same field
 // both in the copy and in the item as it is now. Everything else is named,
 // with the length and kinds of characters that the copy's item read gives.
 // That a value was written never says whether it differed.
 import { openCopies, openNames } from "../provider.mjs";
-import { connectionId, generation } from "../ticket.mjs";
+import { generation } from "../ticket.mjs";
 import { secretNames, slots } from "../values.mjs";
 import { shownField } from "../visible.mjs";
-import { check, exact, stampOf } from "../wire.mjs";
-import { freshAccount } from "./account.mjs";
+import { check, exact } from "../wire.mjs";
 import { log } from "../log.mjs";
 import { manage, snapshotOf } from "./management.mjs";
 
@@ -119,25 +118,19 @@ async function describeItem(copies, found, open) {
   });
 }
 
-async function listVersions({ notes, source, openSnapshot }, control, request) {
-  const record = control.current(connectionId);
-  const stamp = stampOf(record);
-  const snapshot = await snapshotOf(stamp);
+async function listVersions({ state, confirm, versions: kept, openSnapshot }, request) {
+  const { data, enrollment, userId } = state;
+  const snapshot = await snapshotOf(state);
   check(request.snapshot === null || request.snapshot === snapshot, "stale snapshot");
-  const data = JSON.parse(record.ciphertext);
   const named = (entry) => entry.id.toLowerCase() === request.id;
   const folder = data.encryptedMetadata.folders.find(named);
   const found = folder ?? data.ciphers.find(named);
   check(found);
   // Recludat changes only personal items, so it keeps nothing of the others.
   if (found.organizationId) return { snapshot, versions: [], more: false };
-  const { userId } = record.enrollment.metadata;
-  const page = await source.versions(record.keyGeneration, request.id, request.before);
-  check(page && page.versions.length <= 10 && typeof page.more === "boolean");
-  const copies = [];
-  for (const version of page.versions) copies.push(await notes.open(version, userId, request.id));
+  const { versions: copies, more } = await kept.list(userId, request.id, request.before);
   const open = (opener, first, rest) =>
-    opener(openSnapshot, data, record.enrollment, [first, ...rest.map(({ item }) => item)]);
+    opener(openSnapshot, data, enrollment, [first, ...rest.map(({ item }) => item)]);
   const describeAll = folder ? describeFolder : describeItem;
   const contents = copies.length > 0 ? await describeAll(copies, found, open) : undefined;
   const versions = copies.map(({ id, savedAt, op, source: from }, index) => ({
@@ -147,16 +140,16 @@ async function listVersions({ notes, source, openSnapshot }, control, request) {
     restoredFrom: from,
     ...contents(index),
   }));
-  check((await control.confirm(connectionId, stamp, record.digest)) === true);
+  confirm(state);
   const fitting = fit(versions);
-  return { snapshot, versions: fitting, more: page.more || fitting.length < versions.length };
+  return { snapshot, versions: fitting, more: more || fitting.length < versions.length };
 }
 
+/** `deps` is what `manage` takes, and the kept versions. */
 export async function readHistory(deps, input) {
   const request = structuredClone(input);
   validate(request);
-  const { control } = await freshAccount(deps.store, deps.source, deps.openSnapshot);
-  return await listVersions(deps, control, request);
+  return await listVersions(deps, request);
 }
 
 // One item with its newest versions, from a single fetch of the account. The
@@ -164,14 +157,13 @@ export async function readHistory(deps, input) {
 // out, and `more` says so. If the versions cannot be read, the item still can.
 export async function readItem(deps, input) {
   const { id, snapshot } = input;
-  const { control } = await freshAccount(deps.store, deps.source, deps.openSnapshot);
   const request = { id, snapshot, before: null };
-  const kept = await listVersions(deps, control, request).catch((error) => {
+  const kept = await listVersions(deps, request).catch((error) => {
     log("history left out", { error });
     return null;
   });
   // Last, so that a current code has not expired meanwhile.
-  const reply = await manage(control, deps.openSnapshot, connectionId, input);
+  const reply = await manage(deps, input);
   if (!kept) return { ...reply, history: null };
   const versions = fit(kept.versions, encoder.encode(JSON.stringify(reply)).length);
   const more = kept.more || versions.length < kept.versions.length;

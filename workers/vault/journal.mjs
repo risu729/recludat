@@ -1,4 +1,4 @@
-// Remember every change before Sync can send it. After a lost answer the next
+// Remember every change before it can be sent. After a lost answer the next
 // call can then find out what happened and never needs to send again. The one
 // protected row holds identifiers, ciphertext fingerprints and results only.
 import { protect, unprotect } from "../protection.mjs";
@@ -15,12 +15,6 @@ export class Journal {
     this.#storage = storage;
     this.#sql = storage.sql;
     this.#key = key;
-    this.#sql.exec(`CREATE TABLE IF NOT EXISTS journal (
-      slot INTEGER PRIMARY KEY CHECK (slot=1),
-      generation TEXT NOT NULL,
-      protected TEXT NOT NULL
-    )`);
-    this.#sql.exec("INSERT OR IGNORE INTO journal VALUES (1, '', '')");
   }
   #purpose(id) {
     return JSON.stringify(["journal-v1", id]);

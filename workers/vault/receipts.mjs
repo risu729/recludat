@@ -1,7 +1,6 @@
 // What Recludat sent to the provider, for one year. The journal prevents a
 // second send and forgets after a day. These records only inform. They hold
 // identifiers, provider revisions and the result, and no name or value.
-import { log } from "../log.mjs";
 import { protect, unprotect } from "../protection.mjs";
 import { retention } from "../retention.mjs";
 import { generation } from "../ticket.mjs";
@@ -17,16 +16,8 @@ export class Receipts {
   constructor(storage, key) {
     this.#sql = storage.sql;
     this.#key = key;
-    this.#sql.exec(`CREATE TABLE IF NOT EXISTS receipt (
-      id TEXT PRIMARY KEY,
-      user TEXT NOT NULL,
-      sent INTEGER NOT NULL,
-      target TEXT,
-      protected TEXT NOT NULL
-    )`);
-    this.#sql.exec("CREATE INDEX IF NOT EXISTS receipt_time ON receipt (user, sent, id)");
   }
-  // Independent of the enrollment generation, like the versions in Sync.
+  // Independent of the enrollment generation, like the kept versions.
   #purpose({ id, user, sent }) {
     return JSON.stringify(["receipt-v1", id, user, sent]);
   }
@@ -95,25 +86,6 @@ export class Receipts {
         .map(async (row) => ({ id: row.id, sentAt: row.sent, ...(await this.#open(row)) })),
     );
     return { changes, more: rows.length > pageSize };
-  }
-  /** Every user's rows in the order of their IDs, for the move to one Worker. */
-  async export(after) {
-    const rows = this.#sql
-      .exec(
-        `SELECT id, user, sent, target, protected AS body FROM receipt
-         WHERE id>? ORDER BY id LIMIT ?`,
-        after,
-        pageSize,
-      )
-      .toArray();
-    const opened = async (row) => {
-      const value = await this.#open(row).catch((error) => {
-        log("change record not exported", { error });
-        return null;
-      });
-      return { id: row.id, userId: row.user, sentAt: row.sent, value };
-    };
-    return await Promise.all(rows.map(opened));
   }
   count() {
     return this.#sql.exec("SELECT COUNT(*) AS total FROM receipt").one().total;

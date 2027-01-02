@@ -20,12 +20,7 @@ export default defineConfig({
       ENROLL_AUDIENCE: bindings.secret(),
       OWNER_SUBJECT: bindings.secret(),
       ASSETS: bindings.assets(),
-      OWNER_SYNC: bindings.worker({
-        worker: "recludat-sync",
-        exportName: "Enrollment",
-        props: { consumer: "recludat-owner", scope: "enroll-v1" },
-      }),
-      OWNER_VAULT: bindings.worker({
+      OWNER: bindings.worker({
         worker: "recludat-vault",
         exportName: "Enrollment",
         props: { consumer: "recludat-owner", scope: "enroll-v1" },
@@ -42,8 +37,7 @@ export default defineConfig({
       }),
       READ_TOKEN: bindings.oidcToken({ audience: "recludat-vault/read-v1" }),
       WRITE_TOKEN: bindings.oidcToken({ audience: "recludat-vault/write-v1" }),
-      ENROLL_VAULT_TOKEN: bindings.oidcToken({ audience: "recludat-vault/enroll-v1" }),
-      ENROLL_SYNC_TOKEN: bindings.oidcToken({ audience: "recludat-sync/enroll-v1" }),
+      ENROLL_TOKEN: bindings.oidcToken({ audience: "recludat-vault/enroll-v1" }),
     },
   },
 });

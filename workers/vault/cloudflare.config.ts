@@ -7,7 +7,6 @@ const {
   CLOUDFLARE_ACCOUNT_ID = none,
   MCP_WORKER_ID = none,
   LUSTRET_WORKER_ID,
-  RECLUDAT_WORKER_ID = none,
   KOGANE_WORKER_IDS,
 } = process.env;
 // The Worker that hosts managed browsers. Without it no browser gets an answer.
@@ -22,6 +21,9 @@ export default defineConfig({
     name: "recludat-vault",
     entrypoint,
     compatibilityDate: "2026-12-17",
+    // The owner names the server. Without this flag, a request to a host in
+    // this Worker's own zone would skip that host's Access and firewall rules.
+    compatibilityFlags: ["global_fetch_strictly_public"],
     workersDev: false,
     previewUrls: false,
     // docs/logs.md says what the logs hold and why there are no traces. A later
@@ -32,7 +34,6 @@ export default defineConfig({
       Changes: exports.worker(),
       Enrollment: exports.worker(),
       Browser: exports.worker(),
-      Export: exports.worker(),
       KoganeLogin: exports.worker(),
       VaultState: exports.durableObject({ storage: "sqlite" }),
     },
@@ -41,14 +42,7 @@ export default defineConfig({
       ACCOUNT_ID: bindings.text(CLOUDFLARE_ACCOUNT_ID),
       MCP_WORKER_ID: bindings.text(MCP_WORKER_ID),
       LUSTRET_WORKER_ID: bindings.text(lustret),
-      RECLUDAT_WORKER_ID: bindings.text(RECLUDAT_WORKER_ID),
       KOGANE_WORKER_IDS: bindings.text(kogane),
-      PROVIDER: bindings.worker({
-        worker: "recludat-sync",
-        exportName: "Refresh",
-        props: { consumer: "recludat-vault", scope: "source-v1" },
-      }),
-      SOURCE_TOKEN: bindings.oidcToken({ audience: "recludat-sync/source-v1" }),
     },
   },
 });

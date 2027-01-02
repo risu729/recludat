@@ -16,7 +16,6 @@ for (const name of ["uri-passkey", "passkey"]) {
   test(`Local and remote ${name} verify without a new activation`, () =>
     compare(name, async ({ prepared, local, remote, enrollment }) => {
       const mock = await setupSnapshot(prepared, enrollment);
-      assert.equal(await mock.stage(), true);
       const { backend, context } = makeBackend(mock.client, mock.account);
       const binding = { ...mock.account, snapshotId: snapshot };
       const source = {

@@ -9,14 +9,15 @@ import { openSnapshot } from "../.build/bw_client.js";
 import { orderPrepared } from "../enrollment/provider-order.mjs";
 import { prepareAccount } from "../enrollment/provider-session.mjs";
 import { refreshProvider } from "../enrollment/provider-sync.mjs";
-import { openVerified } from "../workers/vault/operations.mjs";
+import { openProvider } from "../workers/provider.mjs";
+import { connectionId } from "../workers/ticket.mjs";
 import { fingerprint } from "../workers/wire.mjs";
 import { prepare, rawFixture, requireOk } from "./fixtures.mjs";
 import { compare } from "./setup.mjs";
 
 function map(raw) {
   return prepareAccount(
-    { profile: accountProfile, email: v1Email },
+    { profile: { ...accountProfile, connectionId }, email: v1Email },
     parsePasswordTokenOutcome(raw.token, 200),
     raw.sync,
   );
@@ -145,14 +146,13 @@ test("Vault opens and presents exactly the snapshot order covered by the owner's
   compare("multiple", async ({ enrollment }) => {
     const raw = rawFixture("multiple");
     const first = map(raw);
-    const record = { digest: await fingerprint(JSON.stringify(first)), enrollment };
+    const digest = await fingerprint(JSON.stringify(first));
     const expected = first.ciphers.map((item) => item.id);
     raw.sync.ciphers.reverse();
     const second = map(raw);
-    const { provider } = await openVerified(openSnapshot, record, JSON.stringify(second), {
-      op: "search",
-      offset: 0,
-    });
+    assert.equal(await fingerprint(JSON.stringify(second)), digest);
+    const selection = { op: "search", offset: 0 };
+    const provider = await openProvider(openSnapshot, second, enrollment, selection);
     try {
       assert.ok(
         isDeepStrictEqual(
@@ -164,7 +164,5 @@ test("Vault opens and presents exactly the snapshot order covered by the owner's
       provider.close();
     }
     second.ciphers.reverse();
-    await assert.rejects(openVerified(openSnapshot, record, JSON.stringify(second)), {
-      message: "unavailable",
-    });
+    assert.notEqual(await fingerprint(JSON.stringify(second)), digest);
   }));

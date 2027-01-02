@@ -1,17 +1,16 @@
 // One typed change of the personal vault for the MCP Worker. Each call names
-// the snapshot of the client's last read, encrypts here, is sent once by Sync
-// and is judged by a fresh read. Errors never say more than a fixed reason.
+// the snapshot of the client's last read, encrypts here, is sent once and is
+// judged by a fresh read. Errors never say more than a fixed reason.
 import { contentOf, digestOf, foldersOf, patch, sshKeyOf, updateOf } from "../cipher.mjs";
 import { encryptChange } from "../provider.mjs";
 import { log } from "../log.mjs";
-import { connectionId, generation } from "../ticket.mjs";
+import { generation } from "../ticket.mjs";
 import { accountTypes, contents, slotNames } from "../values.mjs";
-import { check, exact, fingerprint, stampOf } from "../wire.mjs";
-import { freshAccount, renewSnapshot } from "./account.mjs";
+import { check, exact, fingerprint } from "../wire.mjs";
 import { snapshotOf } from "./management.mjs";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
-// Sync gives up after 30 seconds. A request that still has no effect after
+// A request gives up after 30 seconds. A request that still has no effect after
 // this time never reached the provider or was dropped there.
 const lostMs = 60_000;
 
@@ -157,7 +156,7 @@ const fields = {
   "restore-uris": { ...item, version: isVersion },
 };
 
-// These keep a copy of the whole item in Sync before they replace anything.
+// These keep a copy of the whole item before they replace anything.
 const kept = ["set-values", "edit-uris", "restore-values", "restore-uris"];
 // So does this one with the folder.
 const copied = [...kept, "rename-folder"];
@@ -377,9 +376,6 @@ async function prepareOverwrite(input, found, base, encrypt, copies) {
   if (result.unchanged) return { unchanged: args.id };
   const next = result.parts ? patch(found, result.parts) : { data: result.sealed };
   if (tooLong(next)) return refuse("too-long");
-  const versionId = crypto.randomUUID();
-  const source = args.version ?? null;
-  const note = await copies.seal({ versionId, itemId: args.id, op, base, written, source });
   return {
     change: {
       op: "update",
@@ -387,7 +383,7 @@ async function prepareOverwrite(input, found, base, encrypt, copies) {
       base,
       body: { ...updateOf(found, next), encryptedByKeyId: result.encryptedByKeyId },
     },
-    version: { id: versionId, note },
+    version: { id: crypto.randomUUID(), op, written, source: args.version ?? null },
     entry: {
       id: args.id,
       base,
@@ -443,7 +439,7 @@ async function prepareItem({ op, args }, data, encrypt, copies) {
   };
 }
 
-async function prepareRename({ op, args: { id, name } }, data, encrypt, copies) {
+async function prepareRename({ op, args: { id, name } }, data, encrypt) {
   const found = folderOf(data, id);
   if (!found) return refuse("folder-not-found");
   const { folders } = data.encryptedMetadata;
@@ -453,19 +449,17 @@ async function prepareRename({ op, args: { id, name } }, data, encrypt, copies) 
   const { request: body } = result;
   if (tooLong(body)) return refuse("too-long");
   const base = await digestOf(found);
-  const versionId = crypto.randomUUID();
   const written = [{ field: "name", name: null }];
-  const note = await copies.seal({ versionId, itemId: id, op, base, written });
   return {
     change: { op, id, base, body },
-    version: { id: versionId, note },
+    version: { id: crypto.randomUUID(), op, written, source: null },
     entry: { id, base, mark: await digestOf(body.name), unique: true },
   };
 }
 
 // An item of an organization can be in a personal folder as well. Items that
-// this read cannot open are missing here. Sync looks for them in the provider's
-// own list right before it deletes.
+// this read cannot open are missing here. The provider module looks for them in
+// the provider's own list right before it deletes.
 async function prepareDelete({ op, args: { id } }, data, encrypt) {
   const found = folderOf(data, id);
   if (!found) return refuse("folder-not-found");
@@ -519,12 +513,12 @@ async function prepare(request, data, encrypt, copies) {
       },
     };
   }
-  if (op === "rename-folder") return await prepareRename(request, data, encrypt, copies);
+  if (op === "rename-folder") return await prepareRename(request, data, encrypt);
   if (op === "delete-folder") return await prepareDelete(request, data, encrypt);
   return await prepareItem(request, data, encrypt, copies);
 }
 
-// Sync answers "refused" and these reasons before it sends anything.
+// These answers come before anything is sent.
 const unsent = {
   refused: "not-sent",
   changed: "changed",
@@ -537,14 +531,8 @@ function outcome(status, id, snapshot = null, reason = null) {
   return { status, reason, id, snapshot };
 }
 
-async function drop(source, id, { op, id: itemId, operation }) {
-  if (!copied.includes(op)) return;
-  try {
-    await source.discard(id, itemId, operation);
-  } catch (error) {
-    // The copy stays until it expires.
-    log("kept version not discarded", { error });
-  }
+function drop(versions, userId, { op, id, operation }) {
+  if (copied.includes(op)) versions.discard(userId, id, operation);
 }
 
 function revisionOf({ op, id }, data) {
@@ -578,42 +566,38 @@ function isUnique(next, found) {
 }
 
 // Read the account again and settle earlier changes with it.
-async function look({ store, journal, receipts, source, openSnapshot }, clock, sent = null) {
+async function look({ store, journal, receipts, versions, read, renew }, clock, sent = null) {
   // The provider's data can be older than the end of this read.
   const now = clock();
-  const { control, sourceId } = await freshAccount(store, source, openSnapshot);
-  const record = control.current(connectionId);
-  let stamp = stampOf(record);
-  // A change needs the source generation of an up-to-date Sync.
-  check(sourceId && (await control.confirm(connectionId, stamp, record.digest)));
-  const data = JSON.parse(record.ciphertext);
-  const id = record.keyGeneration;
+  let state = await read();
+  const { data, userId, keyGeneration: id } = state;
   const prior = await journal.load(id);
   const entries = await Promise.all(prior.map((entry) => settle(entry, data, now)));
-  // The copy for a change that certainly never happened would mislead a reader.
-  // After a conflict it can be the only old state, so it stays.
   const settled = entries.filter((entry, index) => entry !== prior[index]);
-  for (const entry of settled) if (entry.status === "not-applied") await drop(source, id, entry);
   if (settled.length > 0) {
     // Without a visible effect the account can be as it was. A retry needs
     // another snapshot, because the old one names this result.
-    if (settled.some((entry) => entry.status !== "done")) stamp = await renewSnapshot(store, id);
+    if (settled.some((entry) => entry.status !== "done")) state = await renew(state);
     const rows = await Promise.all(
       settled.map((entry) => receipts.settle(entry.operation, resultOf(entry, data, sent))),
     );
     await journal.save(store, id, entries, now, () => {
       for (const row of rows) if (row) receipts.update(row);
+      // The copy for a change that certainly never happened would mislead a
+      // reader. After a conflict it can be the only old state, so it stays.
+      for (const entry of settled)
+        if (entry.status === "not-applied") drop(versions, userId, entry);
     });
   }
-  return { record, sourceId, data, entries, id, snapshot: await snapshotOf(stamp) };
+  return { state, entries, snapshot: await snapshotOf(state) };
 }
 
 async function attempt(deps, request, intent, progress, clock) {
-  const { store, journal, notes, receipts, source, prepareChange, scheduleExpiry } = deps;
+  const { store, journal, receipts, versions, submit, prepareChange, scheduleExpiry } = deps;
   const { op, args, snapshot: expected } = request;
   const target = args.id ?? null;
-  const before = await look(deps, clock);
-  const { record, data, entries, id, snapshot } = before;
+  const { state, entries, snapshot } = await look(deps, clock);
+  const { data, enrollment, userId, keyGeneration: id } = state;
 
   // The same arguments always mean the same change. Report its result, and
   // never send it a second time.
@@ -629,14 +613,16 @@ async function attempt(deps, request, intent, progress, clock) {
   // Do not return the current snapshot. The client has to read what it names.
   if (snapshot !== expected) return outcome("refused", target, null, "stale-snapshot");
 
-  const encrypt = (change, found) =>
-    encryptChange(prepareChange, data, record.enrollment, change, found);
-  const { userId } = record.enrollment.metadata;
+  const encrypt = (change, found) => encryptChange(prepareChange, data, enrollment, change, found);
   const copies = {
-    seal: (note) => notes.seal({ ...note, userId }),
+    // Null for a version that is missing, expired or unreadable.
     async open(itemId, versionId) {
-      const version = await source.version(id, itemId, versionId);
-      return version && (await notes.open(version, userId, itemId)).item;
+      try {
+        return (await versions.read(userId, itemId, versionId)).item;
+      } catch (error) {
+        log("kept version not read", { error });
+        return null;
+      }
     },
   };
   const plan = await prepare(request, data, encrypt, copies);
@@ -678,16 +664,22 @@ async function attempt(deps, request, intent, progress, clock) {
   await scheduleExpiry();
   let answer = "unknown";
   progress.sent = true;
+  // Nothing is sent if the old item cannot be stored.
+  const keep = plan.version
+    ? async (owner, item) => {
+        await versions.save({ ...plan.version, userId: owner, itemId: target, item });
+        await scheduleExpiry();
+      }
+    : undefined;
   try {
-    answer = plan.version
-      ? await source.replace(id, record.digest, before.sourceId, plan.change, plan.version)
-      : await source.submit(id, record.digest, before.sourceId, plan.change);
+    answer = await submit(state, plan.change, keep);
   } catch (error) {
     // The request may have left. Only a fresh read can tell.
     log("answer of the change lost", { operation: op, error });
   }
   if (Object.hasOwn(unsent, answer)) {
-    await drop(source, id, entry);
+    progress.sent = false;
+    drop(versions, userId, entry);
     await journal.save(store, id, entries, clock(), () => receipts.remove(operation));
     return outcome("refused", target, null, unsent[answer]);
   }
@@ -701,11 +693,13 @@ async function attempt(deps, request, intent, progress, clock) {
   // The new snapshot names the whole account. Return it only if nothing else
   // changed, because the client has not seen anything else.
   const seen =
-    status === "done" && (await others(data, changed)) === (await others(after.data, changed));
+    status === "done" &&
+    (await others(data, changed)) === (await others(after.state.data, changed));
   return outcome(status, changed, seen ? after.snapshot : null);
 }
 
-export async function changeAccount(deps, input, clock = Date.now) {
+/** Makes one change. `account` lets nothing else happen meanwhile. */
+export async function changeAccount({ account, ...deps }, input, clock = Date.now) {
   const { store, journal } = deps;
   const request = structuredClone(input);
   try {
@@ -717,7 +711,9 @@ export async function changeAccount(deps, input, clock = Date.now) {
   const intent = await fingerprint(JSON.stringify(canonicalArgs(op, args)));
   const progress = { sent: false };
   try {
-    return await attempt(deps, request, intent, progress, clock);
+    return await account.change((access) =>
+      attempt({ ...deps, ...access }, request, intent, progress, clock),
+    );
   } catch (error) {
     log("change stopped", { operation: op, sent: progress.sent, error });
     if (progress.sent) return outcome("unknown", args.id ?? null);

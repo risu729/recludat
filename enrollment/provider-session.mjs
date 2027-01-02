@@ -1,4 +1,4 @@
-// Shared admission for the isolated owner Worker and Sync. No SDK or network.
+// Shared admission for the isolated owner Worker and Vault. No SDK or network.
 import * as v from "valibot";
 import {
   createBitwardenAccountMapper,

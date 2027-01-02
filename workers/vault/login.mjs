@@ -7,11 +7,9 @@ import {
 } from "../../packages/provider/src/passkeys/index.ts";
 import { mapLocalPasskeyCredentials } from "../../packages/provider/src/passkeys.ts";
 import { createBitwardenUriMatcher } from "../../packages/provider/src/uri.ts";
-import { readField, signSelection } from "../provider.mjs";
+import { openProvider, readField, signSelection } from "../provider.mjs";
 import { connectionId } from "../ticket.mjs";
-import { check, exact, stampOf } from "../wire.mjs";
-import { freshAccount } from "./account.mjs";
-import { openVerified } from "./operations.mjs";
+import { check, exact } from "../wire.mjs";
 
 const fieldType = { text: 0, hidden: 1 };
 
@@ -246,28 +244,19 @@ export const sign = answering(async (provider, { asked, scope }, chosen, binding
   return { assertion };
 });
 
-// Everything comes from one provider read, which is confirmed again before any
-// answer. An answer without a login is confirmed as well.
-export async function readLogin({ store, source, openSnapshot }, answer, request, worker) {
-  const { control } = await freshAccount(store, source, openSnapshot);
-  const record = control.current(connectionId);
-  const { provider } = await openVerified(openSnapshot, record, record.ciphertext, {
-    op: "logins",
+// Everything comes from one provider read, which must still hold before any
+// answer leaves, also one without a login.
+export async function readLogin({ account, openSnapshot }, answer, request, worker) {
+  return await account.use(async (state) => {
+    const { data, enrollment, userId, snapshotId } = state;
+    const provider = await openProvider(openSnapshot, data, enrollment, { op: "logins" });
+    let result;
+    try {
+      result = await answer(provider, request, worker, { connectionId, userId, snapshotId });
+    } finally {
+      provider.close();
+    }
+    account.confirm(state);
+    return result;
   });
-  const { userId, snapshotId } = record;
-  let result;
-  try {
-    check(provider.securityVersion === record.enrollment.metadata.securityVersion);
-    result = await answer(provider, request, worker, { connectionId, userId, snapshotId });
-  } finally {
-    provider.close();
-  }
-  check((await control.confirm(connectionId, stampOf(record), record.digest)) === true);
-  return result;
-}
-
-/** Whether only a new enrollment by the owner can help. */
-export async function disconnected(store, source) {
-  const { id, phase } = await store.ownerStatus();
-  return phase !== "active" || (await source.lost(id)) === true;
 }

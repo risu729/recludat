@@ -5,12 +5,9 @@ import { extension } from "./enrollment-provider-browser.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { connectionId } from "../workers/ticket.mjs";
 import { chromium } from "playwright";
-import {
-  accountProfile,
-  accountUserId,
-  syntheticJwt,
-} from "../packages/provider/src/__fixtures__/account";
+import { accountUserId, syntheticJwt } from "../packages/provider/src/__fixtures__/account";
 import { v1Email, v1Password } from "pateat/packages/bitwarden/src/__fixtures__/crypto";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
 import { derivePasswordAuthentication } from "pateat/packages/bitwarden/src/auth-crypto";
@@ -24,7 +21,7 @@ const origins = ["com", "eu"].flatMap((suffix) =>
 const identity = origins[1];
 const api = origins[0];
 const setup = {
-  connectionId: accountProfile.connectionId,
+  connectionId,
   userId: accountUserId,
   email: v1Email.toUpperCase(),
   password: v1Password,

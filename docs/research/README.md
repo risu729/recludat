@@ -11,6 +11,19 @@ readiness.
 - [Private Cloudflare integration test, December 20](cloudflare.md)
 - [Managed username comparisons, December 21](managed-comparison.md)
 
+## January 2, 2027 · One Durable Object
+
+Sync and Vault [became one](../design.md#responsibilities). The
+[full HTTPS test](../../tests/owner-connection.test.mjs) enrolls, reads, changes
+and revokes through the two built Workers with a simulated provider. Further
+tests cover each
+[step of the enrollment](../../tests/enrollment-steps.test.mjs), the
+[connected account](../../tests/connected.test.mjs) after an interrupted or
+refused refresh and the [migrations](../../tests/schema.test.mjs). The
+[Vaultwarden tests](../../tests/vaultwarden.test.mjs) pass unchanged in what
+they check. This code was not deployed. Entries below this one describe the
+earlier split.
+
 ## January 2, 2027 · Smaller WASM modules
 
 [The build](../../scripts/wasm.mjs) runs `wasm-opt -Oz` from Binaryen 133 on
@@ -220,7 +233,7 @@ of inspecting a production vault.
 | [Managed client](../../tests/managed.test.mjs) | 21 | Same 20 cases with the extension adapter, another check for navigation, replay, invalidation and revocation |
 | [WebAuthn](../../tests/passkey.test.mjs) | 2 | Local and remote assertions, independently verified signatures and negative controls |
 | [Wire protocol](../../tests/protocol.test.mjs) | 3 | Empty catalog, 129 items over three pages, malformed or changed pages, cancellation and bounded errors |
-| [Built Workers](../../tests/workers.test.mjs) | 5 | Private service bindings, four failure scenarios and a 129-item encrypted catalog in the Workers runtime |
+| [Built Workers](https://github.com/risu729/recludat/blob/ffec19d78ee66af8745e0c1f2b6ff041c5ef88d7/tests/workers.test.mjs) | 5 | Private service bindings, four failure scenarios and a 129-item encrypted catalog in the Workers runtime |
 | [Page selection](../../tests/pagination.test.mjs) | 3 | Whole-generation verification, page and field selection, revocation, duplicates and byte limits |
 | [Vaultwarden](../../tests/vaultwarden.test.mjs) | 1 | Isolated registration, login, encrypted create and update, sync, revision and stale selection |
 | [MV3 extension](../../tests/browser.test.mjs) | 1 | Packaged client WASM, the Pateat adapter, an isolated regex Worker, one-use choice and revocation after reload |
@@ -325,13 +338,14 @@ a hostname, inspect production logging or establish live memory limits.
   instance of 1.37.5 with no host port. They exercised genuine provider
   registration, login, encrypted updates, sync and browser origin checks.
   Neither suite used an operational account.
-- [Sync](../../tests/sync-session.test.mjs) checked durable reservation,
-  one-use material, rotation, failure between writes, interrupted reads,
-  late revocation, ordinary changes and an enrollment interrupted by an
-  edit. [Ordering](../../tests/enrollment-provider-order.test.mjs) checked
-  that the same admitted bytes define both the digest and page order.
-  A change entirely inside an already unsupported item need not change
-  its marker. The count describes only the received envelope.
+- [Sync](https://github.com/risu729/recludat/blob/ffec19d78ee66af8745e0c1f2b6ff041c5ef88d7/tests/sync-session.test.mjs)
+  checked durable reservation, one-use material, rotation, failure between
+  writes, interrupted reads, late revocation, ordinary changes and an enrollment
+  interrupted by an edit.
+  [Ordering](../../tests/enrollment-provider-order.test.mjs) checked that the
+  same admitted bytes define both the digest and page order. A change entirely
+  inside an already unsupported item need not change its marker. The count
+  describes only the received envelope.
 - [Management](../../tests/management.test.mjs) and
   [MCP](../../tests/mcp.test.mjs) checked strict field projection, linked
   values, explicit current codes, unsupported markers, URL credentials,

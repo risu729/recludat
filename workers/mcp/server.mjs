@@ -5,7 +5,6 @@ import { authorize } from "./access.mjs";
 import { changes, changeTool } from "./change.mjs";
 import { inputs, readTool } from "./read.mjs";
 import { log, outcomeOf, timed } from "../log.mjs";
-import { opened } from "../open.mjs";
 import { check } from "../wire.mjs";
 
 // A client can cut a description after 4,096 characters, and can leave out the
@@ -112,7 +111,10 @@ export function makeServer(env) {
       descriptions[name],
       schema,
       { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-      (args) => opened(env.MANAGEMENT, env.READ_TOKEN, (account) => readTool(name, args, account)),
+      async (args) => {
+        const token = await env.READ_TOKEN.getToken();
+        return await readTool(name, args, (request) => env.MANAGEMENT.read(token, request));
+      },
     );
   for (const [name, { description, schema, hints }] of Object.entries(changes))
     register(
@@ -120,7 +122,10 @@ export function makeServer(env) {
       `${description}\n\n${outcome}`,
       schema,
       { readOnlyHint: false, ...hints },
-      (args) => opened(env.CHANGES, env.WRITE_TOKEN, (account) => changeTool(name, args, account)),
+      async (args) => {
+        const token = await env.WRITE_TOKEN.getToken();
+        return await changeTool(name, args, (request) => env.CHANGES.change(token, request));
+      },
       outcomeOf,
     );
   return server;

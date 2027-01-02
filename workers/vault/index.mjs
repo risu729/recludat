@@ -1,173 +1,68 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { calledBy, forward, grant } from "../caller.mjs";
-import { opened } from "../open.mjs";
-import { authorized, ownerEntry } from "../owner.mjs";
+import { authorized, calledBy, grant } from "../caller.mjs";
 import { expireKept } from "../retention.mjs";
+import { migrate } from "../schema.mjs";
 import { AccountStore } from "../state.mjs";
-import { activate, readAccount } from "./account.mjs";
+import { Account } from "./account.mjs";
 import { changeAccount } from "./changes.mjs";
-import { createHost, createTurns, hostOperations } from "./host.mjs";
-import { exportChanges, exportVersions } from "./export.mjs";
+import { accountLabelOf, finish, relay } from "./enrollment.mjs";
+import { createHost, hostOperations } from "./host.mjs";
 import { readHistory, readItem } from "./history.mjs";
 import { Journal } from "./journal.mjs";
+import { manage } from "./management.mjs";
 import { initSync, openSnapshot, prepareChange } from "../../packages/provider/src/vault.ts";
 import module from "../../.build/bw_client_bg.wasm";
 import { known, log, outcomeOf, reported, timed } from "../log.mjs";
 import { operations as changeOperations } from "../values.mjs";
 import { check } from "../wire.mjs";
-import { collect, disconnected, loginRequest, readLogin, sign, signRequest } from "./login.mjs";
-import { Notes } from "./notes.mjs";
+import { collect, loginRequest, readLogin, sign, signRequest } from "./login.mjs";
 import { readReceipts, Receipts } from "./receipts.mjs";
+import { VersionStore } from "./versions.mjs";
 
 initSync({ module });
 const readOperations = ["changes", "folders", "history", "item", "search"];
-// Near Lustret's browsers and Sync. The hint counts only when an object is first
-// used, so a move takes a new name, and the owner has to enroll again.
+// Near Lustret's browsers. The hint counts only when an object is first used, so a
+// move takes a new name, and the owner has to enroll again.
 const place = "apac-ne";
 const stateOf = (exports) => exports.VaultState.getByName(place, { locationHint: place });
-// Passes the token of a caller on to the object, which checks it.
-const primary = ({ exports }, scope, token, names) =>
-  forward(stateOf(exports).open(scope, token), names);
 
+// Everything that lasts. Each public method takes the token of its caller and checks
+// it first. Cloudflare can hand out a stub of this object to other code, so the
+// Workers in front of it prove nothing here.
 export class VaultState extends DurableObject {
   #store;
+  #account;
   #journal;
-  #notes;
+  #versions;
   #receipts;
-  #turns = createTurns();
   #host;
+  #enrollment;
   constructor(ctx, env) {
     super(ctx, env);
-    this.#store = new AccountStore(ctx.storage, "vault", env.PROTECTION_KEY);
-    this.#journal = new Journal(ctx.storage, env.PROTECTION_KEY);
-    this.#notes = new Notes(env.PROTECTION_KEY);
-    this.#receipts = new Receipts(ctx.storage, env.PROTECTION_KEY);
-    // A scan of a browser spans several calls, so each read opens Sync by itself.
-    const source = Object.fromEntries(
-      ["pull", "confirm"].map((name) => [
-        name,
-        (...args) => this.#source((operations) => operations[name](...args)),
-      ]),
-    );
-    this.#host = createHost({ store: this.#store, source, openSnapshot }, this.#turns);
+    const { storage } = ctx;
+    migrate(storage);
+    this.#store = new AccountStore(storage, env.PROTECTION_KEY);
+    this.#account = new Account(this.#store, { openSnapshot });
+    this.#journal = new Journal(storage, env.PROTECTION_KEY);
+    this.#versions = new VersionStore(storage, env.PROTECTION_KEY);
+    this.#receipts = new Receipts(storage, env.PROTECTION_KEY);
+    const deps = { store: this.#store, account: this.#account, openSnapshot };
+    this.#host = createHost(deps);
+    this.#enrollment = reported("enrollment", this.#ownerOperations(deps));
   }
-  // Returns the operations of one scope to the Worker that it is for. The scope
-  // names the audience of its token.
-  async open(scope, token) {
-    const operations = {
-      "read-v1": {
-        read: (request) => this.#read(request),
-      },
-      "write-v1": { change: (request) => this.#change(request) },
-      "enroll-v1": reported("enrollment", {
-        status: () => this.#store.ownerStatus(),
-        begin: (expected, ticket) => this.#begin(expected, ticket),
-        stage: (id, payload) => this.#stage(id, payload),
-        revoke: (id) => this.#revoke(id),
-        // Change records outlive a revoke, so the owner needs a way to delete them.
-        receiptCount: () => this.#receipts.count(),
-        clearReceipts: () => this.#clearReceipts(),
-      }),
-      "browser-v1": {
-        session: () => this.#browser("session", () => this.#host.session()),
-        request: (session, body) =>
-          this.#browser(known(body?.op, hostOperations), () => this.#host.request(session, body)),
-        end: (launchId) => this.#host.end(launchId),
-      },
-      "export-v1": reported("history export", {
-        versions: (after) =>
-          this.#source((source) => exportVersions({ source, notes: this.#notes }, after)),
-        changes: (after) => exportChanges(this.#receipts, after),
-        counts: async () => ({
-          versions: await this.#source((source) => source.exportCount()),
-          changes: this.#receipts.count(),
-        }),
-      }),
-    };
-    check(Object.hasOwn(operations, scope));
-    const { ACCOUNT_ID: account, MCP_WORKER_ID, LUSTRET_WORKER_ID, RECLUDAT_WORKER_ID } = this.env;
-    const others = { "browser-v1": LUSTRET_WORKER_ID, "export-v1": RECLUDAT_WORKER_ID };
-    const worker = Object.hasOwn(others, scope) ? others[scope] : MCP_WORKER_ID;
+  // Which of these Workers holds the token, or undefined. The scope names the
+  // audience and with it the permission.
+  #caller(token, scope, workers) {
     const audience = "recludat-vault/" + scope;
-    check(await calledBy(token, { account, workers: [worker], audience }));
-    return grant(operations[scope]);
+    return calledBy(token, { account: this.env.ACCOUNT_ID, workers, audience });
   }
-  async #browser(operation, run) {
-    return await timed("browser", { operation }, run).catch(() => null);
+  async #admit(token, scope, worker) {
+    check(await this.#caller(token, scope, [worker]));
   }
-  // What the owner released to a Worker outside Recludat, or a reason. The caller
-  // gets a plain value in one call, so nothing stays open for it.
-  login(token, input) {
-    return this.#released("login", token, collect, loginRequest(input));
-  }
-  assertion(token, input, options) {
-    return this.#released("assertion", token, sign, signRequest(input, options));
-  }
-  async #released(operation, token, answer, request) {
-    const { ACCOUNT_ID: account, KOGANE_WORKER_IDS: ids } = this.env;
-    const audience = "recludat-vault/kogane-login-v1";
-    if (!request) {
-      log("login request not valid", { operation });
-      return { status: "refused" };
-    }
-    try {
-      const worker = await calledBy(token, { account, workers: ids.split(","), audience });
-      if (!worker) return { status: "refused" };
-      return await timed(
-        "login",
-        { operation, worker },
-        () => this.#turns(() => this.#login(answer, request, worker)),
-        outcomeOf,
-      );
-    } catch {
-      return { status: "unavailable" };
-    }
-  }
-  async #login(...asked) {
-    if ((await this.#store.ownerStatus()).phase !== "active") return { status: "disconnected" };
-    return await this.#source(async (source) => {
-      try {
-        return await readLogin({ store: this.#store, source, openSnapshot }, ...asked);
-      } catch (error) {
-        if (await disconnected(this.#store, source)) return { status: "disconnected" };
-        throw error;
-      }
-    });
-  }
-  async #source(use) {
-    return await opened(this.env.PROVIDER, this.env.SOURCE_TOKEN, use);
-  }
-  async alarm() {
-    await timed("alarm", {}, async () => {
-      await this.#store.expire(this.ctx.storage);
-      await expireKept(this.#receipts, this.ctx.storage);
-    });
-  }
-  #clearReceipts() {
-    this.#receipts.clear();
-    return this.#receipts.count() === 0;
-  }
-  async #begin(expected, ticket) {
-    const key = await this.#store.begin(expected, ticket);
-    await this.ctx.storage.setAlarm(ticket.expiresAt);
-    return key;
-  }
-  #revoke(id) {
-    const revoked = this.#store.revoke(id);
-    if (revoked) this.#journal.clear();
-    return revoked;
-  }
-  async #stage(id, payload) {
-    try {
-      return await this.#source((source) =>
-        activate(this.#store, source, openSnapshot, id, payload),
-      );
-    } catch (error) {
-      log("connection not activated", { error });
-      return false;
-    }
-  }
-  async #read(request) {
+
+  /** One read for a tool, or null if it failed. */
+  async read(token, request) {
+    await this.#admit(token, "read-v1", this.env.MCP_WORKER_ID);
     try {
       const operation = known(request.op, readOperations);
       return await timed("read", { operation }, () => this.#answer(request));
@@ -178,49 +73,139 @@ export class VaultState extends DurableObject {
   async #answer(request) {
     if (request.op === "changes")
       return await readReceipts({ store: this.#store, receipts: this.#receipts }, request);
-    const withVersions = { history: readHistory, item: readItem }[request.op];
-    const read = (source) =>
-      withVersions
-        ? withVersions({ store: this.#store, notes: this.#notes, source, openSnapshot }, request)
-        : readAccount(this.#store, source, openSnapshot, request);
-    return await this.#turns(() => this.#source(read));
+    const answer = { history: readHistory, item: readItem }[request.op] ?? manage;
+    const confirm = (state) => this.#account.confirm(state);
+    return await this.#account.use((state) =>
+      answer({ state, confirm, versions: this.#versions, openSnapshot }, request),
+    );
   }
-  async #change(request) {
+
+  /** One change for a tool, or null if nobody can tell how it ended. */
+  async change(token, request) {
+    await this.#admit(token, "write-v1", this.env.MCP_WORKER_ID);
     const deps = {
       store: this.#store,
+      account: this.#account,
       journal: this.#journal,
-      notes: this.#notes,
+      versions: this.#versions,
       receipts: this.#receipts,
-      openSnapshot,
       prepareChange,
-      scheduleExpiry: () => expireKept(this.#receipts, this.ctx.storage),
+      scheduleExpiry: () => this.#expireKept(),
     };
-    const run = (source) => changeAccount({ ...deps, source }, request);
-    const send = () =>
-      this.#turns(() =>
-        this.#source(run).catch((error) => {
-          // Without a token nothing is sent. The journal still knows an earlier call.
-          log("change not started", { error });
-          return run({});
-        }),
-      );
     try {
       const operation = known(request?.op, changeOperations);
-      return await timed("change", { operation }, send, outcomeOf);
+      return await timed("change", { operation }, () => changeAccount(deps, request), outcomeOf);
     } catch {
       return null;
     }
   }
-}
-export class Enrollment extends ownerEntry(stateOf) {}
 
-// Scope the management interface to a configured consumer. Binding properties
-// are deployment controls. The MCP Worker authenticates the owner and applies
-// the tool policy. Request arguments never select a connection or an interface.
+  /** One operation of the owner page. */
+  async owner(token, operation, ...args) {
+    await this.#admit(token, "enroll-v1", this.env.MCP_WORKER_ID);
+    check(Object.hasOwn(this.#enrollment, operation));
+    return await this.#enrollment[operation](...args);
+  }
+  #ownerOperations(deps) {
+    const { store, account } = deps;
+    const provider = { ...deps, fetch: globalThis.fetch.bind(globalThis) };
+    return {
+      status: () => store.ownerStatus(),
+      // The connected account, for the owner to check.
+      account: () => accountLabelOf(store),
+      begin: async (expected, ticket) => {
+        const key = await store.begin(expected, ticket);
+        await this.ctx.storage.setAlarm(ticket.expiresAt);
+        return key;
+      },
+      relay: (id, index, payload) => relay(provider, id, index, payload),
+      finish: (id, payload) => finish(provider, id, payload),
+      revoke: (id) => {
+        const revoked = account.revoke(id);
+        if (revoked) this.#journal.clear();
+        return revoked;
+      },
+      // Versions and change records outlive a revoke, so the owner needs a way to
+      // delete them.
+      saved: () => ({ versions: this.#versions.count(), changes: this.#receipts.count() }),
+      clearSaved: () => {
+        this.ctx.storage.transactionSync(() => {
+          this.#versions.clear();
+          this.#receipts.clear();
+        });
+        return true;
+      },
+    };
+  }
+
+  /** One operation of a browser host. A failure is null. */
+  async browser(token, operation, ...args) {
+    await this.#admit(token, "browser-v1", this.env.LUSTRET_WORKER_ID);
+    if (operation === "end") return this.#host.end(...args);
+    check(operation === "session" || operation === "request");
+    const name = operation === "request" ? known(args[1]?.op, hostOperations) : operation;
+    return await timed("browser", { operation: name }, () => this.#host[operation](...args)).catch(
+      () => null,
+    );
+  }
+
+  // What the owner released to a Worker outside Recludat, or a reason.
+  login(token, input) {
+    return this.#released("login", token, collect, loginRequest(input));
+  }
+  assertion(token, input, options) {
+    return this.#released("assertion", token, sign, signRequest(input, options));
+  }
+  async #released(operation, token, answer, request) {
+    if (!request) {
+      log("login request not valid", { operation });
+      return { status: "refused" };
+    }
+    try {
+      const workers = this.env.KOGANE_WORKER_IDS.split(",");
+      const worker = await this.#caller(token, "kogane-login-v1", workers);
+      if (!worker) return { status: "refused" };
+      const run = () => this.#login(answer, request, worker);
+      return await timed("login", { operation, worker }, run, outcomeOf);
+    } catch {
+      return { status: "unavailable" };
+    }
+  }
+  async #login(...asked) {
+    if (await this.#account.lost()) return { status: "disconnected" };
+    try {
+      return await readLogin({ account: this.#account, openSnapshot }, ...asked);
+    } catch (error) {
+      if (await this.#account.lost()) return { status: "disconnected" };
+      throw error;
+    }
+  }
+
+  async alarm() {
+    await timed("alarm", {}, async () => {
+      await this.#store.expire(this.ctx.storage);
+      await this.#expireKept();
+    });
+  }
+  async #expireKept() {
+    for (const kept of [this.#versions, this.#receipts]) await expireKept(kept, this.ctx.storage);
+  }
+}
+
+// For the owner page. Its Worker authenticates the owner and passes its own token.
+export class Enrollment extends WorkerEntrypoint {
+  owner(token, operation, ...args) {
+    authorized(this.ctx.props, "recludat-owner", "enroll-v1");
+    return stateOf(this.ctx.exports).owner(token, operation, ...args);
+  }
+}
+
+// For the tools that read. The MCP Worker authenticates the owner and applies the
+// policy of the tools. Arguments never select a connection or an interface.
 export class Management extends WorkerEntrypoint {
-  async open(token) {
+  read(token, request) {
     authorized(this.ctx.props, "recludat-mcp", "read-v1");
-    return primary(this.ctx, "read-v1", token, ["read"]);
+    return stateOf(this.ctx.exports).read(token, request);
   }
 }
 
@@ -228,27 +213,22 @@ export class Management extends WorkerEntrypoint {
 // a reader can never write. A request names one typed operation. It cannot name
 // a route, ciphertext or an account.
 export class Changes extends WorkerEntrypoint {
-  async open(token) {
+  change(token, request) {
     authorized(this.ctx.props, "recludat-mcp", "write-v1");
-    return primary(this.ctx, "write-v1", token, ["change"]);
+    return stateOf(this.ctx.exports).change(token, request);
   }
 }
 
 // For Lustret, whose browsers run managed Pateat. It holds the operations of
 // host.mjs and authenticates each launch itself.
 export class Browser extends WorkerEntrypoint {
-  async open(token) {
+  open(token) {
     authorized(this.ctx.props, "lustret-runtime", "browser-v1");
-    return primary(this.ctx, "browser-v1", token, ["session", "request", "end"]);
-  }
-}
-
-// For the one Worker that replaces the present three. It takes over the saved
-// history, which only these Workers can open. It gets no login and no key.
-export class Export extends WorkerEntrypoint {
-  async open(token) {
-    authorized(this.ctx.props, "recludat", "export-v1");
-    return primary(this.ctx, "export-v1", token, ["versions", "changes", "counts"]);
+    const call =
+      (operation) =>
+      (...args) =>
+        stateOf(this.ctx.exports).browser(token, operation, ...args);
+    return grant({ session: call("session"), request: call("request"), end: call("end") });
   }
 }
 

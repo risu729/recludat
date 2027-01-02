@@ -74,11 +74,11 @@ catalog request returned no page.
   measurements and outcomes.
 
 These are single wall-clock samples. They do not measure CPU time, memory,
-cold-start frequency, concurrent load or a service-level objective.
-Different inputs, clocks and execution paths preclude a speedup claim
-against the [paired local trials](catalog.md). The
-[local Worker tests](../../tests/workers.test.mjs) exercise the same
-modules in test bundles without a Cloudflare account.
+cold-start frequency, concurrent load or a service-level objective. Different
+inputs, clocks and execution paths preclude a speedup claim against the
+[paired local trials](catalog.md). The
+[local Worker tests](https://github.com/risu729/recludat/blob/ffec19d78ee66af8745e0c1f2b6ff041c5ef88d7/tests/workers.test.mjs)
+exercise the same modules in test bundles without a Cloudflare account.
 
 The instance, Workflow and all four test Workers were deleted. Individual
 lookups and the final inventory confirmed their absence. The two original

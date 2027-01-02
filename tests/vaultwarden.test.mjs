@@ -106,7 +106,7 @@ test("Vaultwarden moves and archives can be lost despite a matching item revisio
 });
 
 for (const accountVersion of ["v1", "v2"]) {
-  test(`The owner browser enrolls a pinned Vaultwarden ${accountVersion} session and Sync refreshes it`, async (t) => {
+  test(`The owner browser enrolls a pinned Vaultwarden ${accountVersion} session and it can be refreshed`, async (t) => {
     const server = start(vaultwardenOrigin);
     t.after(server.stop);
     const { created } = await seed(server.send, accountVersion);
@@ -140,7 +140,6 @@ test("Vaultwarden accepts synthetic creation, encrypted update and a new managed
   }
   // Keep the same client and extension instance across the generation change.
   let live = await setupSnapshot(data, enrollment, randomUUID());
-  assert.equal(await live.stage(), true);
   const client = createClient({ ...live.account, exchange: (...args) => live.send(...args) });
   const { backend } = makeBackend(client, { ...live.account, server: baseUrl });
   async function managedChoice() {
@@ -176,10 +175,8 @@ test("Vaultwarden accepts synthetic creation, encrypted update and a new managed
     localValue(reopened.items[0], changed, "login.totp-code", true),
     localValue(local.items[0], data, "login.totp-code", true),
   );
-  live.record.active = false;
-  const next = await setupSnapshot(changed, enrollment, randomUUID());
-  assert.equal(await next.stage(), true);
-  live = next;
+  live.revoke();
+  live = await setupSnapshot(changed, enrollment, randomUUID());
   assert.deepEqual(await backend.use(retained), unavailable);
   await assert.rejects(client.field(firstCatalog, created.id, password.slot, false));
   assert.deepEqual(

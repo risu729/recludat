@@ -47,10 +47,6 @@ if (
 ) {
   throw new Error("Unexpected unlock Worker dependency");
 }
-// Worker builds with entrypoints that the production build must not have.
-for (const name of ["vault", "sync"])
-  await compareBundle(`tests/harness/${name}.mjs`, "harness-" + name);
-
 // Compile only the checked-in test entrypoints. Never pick up a stale bundle.
 await compareBundle("tests/owner-page.mjs", "owner-page", "browser");
 const tests = [];

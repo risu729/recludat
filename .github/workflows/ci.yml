@@ -9,8 +9,7 @@ permissions: {}
 defaults:
   run:
     shell: bash
-# A newer PR push cancels the old run. A main deployment runs to completion.
-# Each queued main run checks the current head before releasing.
+# A newer PR push cancels the old run. A run on main completes.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -59,9 +58,7 @@ jobs:
           # Test the declarations that only the production build uses.
           CLOUDFLARE_ACCOUNT_ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           MCP_WORKER_ID: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-          VAULT_WORKER_ID: cccccccccccccccccccccccccccccccc
           LUSTRET_WORKER_ID: ffffffffffffffffffffffffffffffff
-          RECLUDAT_WORKER_ID: '99999999999999999999999999999999'
           KOGANE_WORKER_IDS: dddddddddddddddddddddddddddddddd
       - name: Validate the Vault Worker
         uses: risu729/wrangler-deploy-action@v4.2.0
@@ -69,14 +66,6 @@ jobs:
           mode: dry-run
           working-directory: workers/vault
           worker: recludat-vault
-          build-mode: production
-          production-strategy: versions
-      - name: Validate the Sync Worker
-        uses: risu729/wrangler-deploy-action@v4.2.0
-        with:
-          mode: dry-run
-          working-directory: workers/sync
-          worker: recludat-sync
           build-mode: production
           production-strategy: versions
       - name: Validate the MCP Worker
@@ -102,7 +91,6 @@ jobs:
           key: ${{ steps.cargo.outputs.cache-primary-key }}
   security:
     name: Security
-    # The CodeQL gate before a production deployment.
     if: >-
       ${{ github.ref == 'refs/heads/main' && github.ref_protected
       && github.event_name != 'pull_request' }}
@@ -110,232 +98,14 @@ jobs:
       contents: read
       security-events: write  # Publish CodeQL results.
     uses: $/.github/workflows/codeql.yml
-  deploy:
-    name: Deploy Workers
-    # Every main push or manual run whose checks pass deploys that commit.
-    needs:
-      - checks
-      - security
-    if: >-
-      ${{ github.ref == 'refs/heads/main' && github.ref_protected
-      && github.event_name != 'pull_request' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    environment: production
-    steps:
-      - name: Checkout the checked commit
-        uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Install locked tools
-        uses: jdx/mise-action@v5.9.0
-        with:
-          version: 2026.12.23
-          cache: 'false'
-      # Install the locked dependencies before any step that holds the token.
-      - name: Install locked dependencies
-        run: mise deps
-      # Cloudflare assigned these IDs, so nobody enters them by hand.
-      - name: Read the IDs of the calling Workers
-        id: workers
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node scripts/worker-ids.mjs
-      # The deploy action uploads the Build Output; it does not build.
-      - name: Build and validate the production Workers
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
-          VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
-          LUSTRET_WORKER_ID: ${{ vars.LUSTRET_WORKER_ID }}
-          RECLUDAT_WORKER_ID: ${{ steps.workers.outputs.recludat }}
-          KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
-        run: |-
-          : "${CLOUDFLARE_ACCOUNT_ID:?Missing the account ID}"
-          : "${MCP_WORKER_ID:?Missing the ID of the MCP Worker}"
-          : "${VAULT_WORKER_ID:?Missing the ID of the Vault Worker}"
-          : "${RECLUDAT_WORKER_ID:?Missing the ID of the new Worker}"
-          mise run check:output
-      - name: Release only the current main head
-        id: current
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |-
-          ref="repos/${GITHUB_REPOSITORY}/git/ref/heads/main"
-          current_sha="$(gh api "${ref}" --jq '.object.sha')"
-          if [[ "${current_sha}" == "${GITHUB_SHA}" ]]; then
-            echo "release=true" >> "${GITHUB_OUTPUT}"
-          else
-            # The newer main run can deploy after this one finishes.
-            echo "release=false" >> "${GITHUB_OUTPUT}"
-            echo "Main moved to ${current_sha}. Skipping release." \
-              >> "${GITHUB_STEP_SUMMARY}"
-          fi
-      # The check after each upload covers the Workers up to that one, in the
-      # order Vault, Sync, MCP. Keep the order of the uploads.
-      - name: Verify all three Workers before uploading a version
-        if: ${{ steps.current.outputs.release == 'true' }}
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          MCP_HOST: ${{ secrets.MCP_HOST }}
-        run: node scripts/check-deployment.mjs
-      - name: Deploy the Vault Worker
-        id: vault
-        if: ${{ steps.current.outputs.release == 'true' }}
-        uses: risu729/wrangler-deploy-action@v4.2.0
-        with:
-          mode: production
-          working-directory: workers/vault
-          worker: recludat-vault
-          build-mode: production
-          production-strategy: versions
-          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Verify Vault before updating Sync
-        if: ${{ steps.current.outputs.release == 'true' }}
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          MCP_HOST: ${{ secrets.MCP_HOST }}
-          MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
-          VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
-          LUSTRET_WORKER_ID: ${{ vars.LUSTRET_WORKER_ID }}
-          RECLUDAT_WORKER_ID: ${{ steps.workers.outputs.recludat }}
-          KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
-          VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
-          VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
-        run: node scripts/check-deployment.mjs vault
-      - name: Deploy the Sync Worker
-        id: sync
-        if: ${{ steps.current.outputs.release == 'true' }}
-        uses: risu729/wrangler-deploy-action@v4.2.0
-        with:
-          mode: production
-          working-directory: workers/sync
-          worker: recludat-sync
-          build-mode: production
-          production-strategy: versions
-          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Verify both private Workers before updating MCP
-        if: ${{ steps.current.outputs.release == 'true' }}
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          MCP_HOST: ${{ secrets.MCP_HOST }}
-          MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
-          VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
-          LUSTRET_WORKER_ID: ${{ vars.LUSTRET_WORKER_ID }}
-          RECLUDAT_WORKER_ID: ${{ steps.workers.outputs.recludat }}
-          KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
-          VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
-          VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
-          SYNC_VERSION: ${{ steps.sync.outputs.version-id }}
-          SYNC_DEPLOYMENT: ${{ steps.sync.outputs.deployment-id }}
-        run: node scripts/check-deployment.mjs sync
-      # An empty Worker has no version to update. This does nothing once the MCP
-      # Worker is deployed.
-      - name: Publish the first MCP version with its settings
-        if: ${{ steps.current.outputs.release == 'true' }}
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          MCP_HOST: ${{ secrets.MCP_HOST }}
-          ACCESS_ISSUER: ${{ secrets.ACCESS_ISSUER }}
-          ACCESS_AUDIENCE: ${{ secrets.ACCESS_AUDIENCE }}
-          ENROLL_AUDIENCE: ${{ secrets.ENROLL_AUDIENCE }}
-          OWNER_SUBJECT: ${{ secrets.OWNER_SUBJECT }}
-        run: mise exec -- node scripts/install-settings.mjs
-      # Every release overwrites the settings with GitHub's values. The Worker
-      # keeps its value for a name that GitHub does not have, except MCP_HOST,
-      # which the checks above need. A space or newline around a value stops the
-      # release. PROTECTION_KEY of Vault and Sync never goes here.
-      - name: Collect the settings of the MCP Worker
-        id: settings
-        if: ${{ steps.current.outputs.release == 'true' }}
-        env:
-          MCP_HOST: ${{ secrets.MCP_HOST }}
-          ACCESS_ISSUER: ${{ secrets.ACCESS_ISSUER }}
-          ACCESS_AUDIENCE: ${{ secrets.ACCESS_AUDIENCE }}
-          ENROLL_AUDIENCE: ${{ secrets.ENROLL_AUDIENCE }}
-          OWNER_SUBJECT: ${{ secrets.OWNER_SUBJECT }}
-        # GitHub masks each value in the log, also inside this JSON.
-        run: |-
-          json="$(jq --null-input --compact-output '
-            env
-            | {
-                MCP_HOST, ACCESS_ISSUER, ACCESS_AUDIENCE, ENROLL_AUDIENCE,
-                OWNER_SUBJECT
-              }
-            | with_entries(select(.value != ""))
-            | if any(.[]; test("^\\s|\\s$"))
-              then error("A setting has space around it") else . end')"
-          if [[ "${json}" == "{}" ]]; then json=""; fi
-          echo "json=${json}" >> "${GITHUB_OUTPUT}"
-      - name: Remove schedules that no build declares
-        if: ${{ steps.current.outputs.release == 'true' }}
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node scripts/remove-schedules.mjs
-      - name: Deploy the MCP Worker
-        id: mcp
-        if: ${{ steps.current.outputs.release == 'true' }}
-        uses: risu729/wrangler-deploy-action@v4.2.0
-        with:
-          mode: production
-          working-directory: workers/mcp
-          worker: recludat-mcp
-          build-mode: production
-          production-strategy: versions
-          deploy-triggers: 'true'
-          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          secrets-json: ${{ steps.settings.outputs.json }}
-      - name: Verify hosts, bindings and active versions after release
-        if: ${{ steps.current.outputs.release == 'true' }}
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          MCP_HOST: ${{ secrets.MCP_HOST }}
-          MCP_WORKER_ID: ${{ steps.workers.outputs.mcp }}
-          VAULT_WORKER_ID: ${{ steps.workers.outputs.vault }}
-          LUSTRET_WORKER_ID: ${{ vars.LUSTRET_WORKER_ID }}
-          RECLUDAT_WORKER_ID: ${{ steps.workers.outputs.recludat }}
-          KOGANE_WORKER_IDS: ${{ vars.KOGANE_WORKER_IDS }}
-          VAULT_VERSION: ${{ steps.vault.outputs.version-id }}
-          VAULT_DEPLOYMENT: ${{ steps.vault.outputs.deployment-id }}
-          SYNC_VERSION: ${{ steps.sync.outputs.version-id }}
-          SYNC_DEPLOYMENT: ${{ steps.sync.outputs.deployment-id }}
-          MCP_VERSION: ${{ steps.mcp.outputs.version-id }}
-          MCP_DEPLOYMENT: ${{ steps.mcp.outputs.deployment-id }}
-        run: node scripts/check-deployment.mjs verify
-      - name: Apply the log settings of all three Workers
-        if: ${{ steps.current.outputs.release == 'true' }}
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node scripts/apply-logs.mjs
-      - name: Record the deployed commit
-        if: ${{ steps.current.outputs.release == 'true' }}
-        run: |-
-          {
-            printf '### Worker deployment\n\n'
-            printf 'Commit: %s\n\n' "${GITHUB_SHA}"
-            printf 'Run: %s/%s/actions/runs/%s\n\n' \
-              "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" \
-              "${GITHUB_RUN_ID}"
-            printf 'Verified Vault, Sync and MCP at 100%% traffic.\n'
-          } >> "${GITHUB_STEP_SUMMARY}"
+  # Nothing deploys from here until one Worker replaces the deployed ones,
+  # https://github.com/risu729/recludat/issues/162. They keep their last
+  # release. This code can neither read their stored data nor talk to them.
   actions-timeline:
     name: Generate Actions Timeline
     needs:
-      - deploy
+      - checks
+      - security
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5

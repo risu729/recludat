@@ -12,13 +12,14 @@ import { derivePasswordAuthentication } from "pateat/packages/bitwarden/src/auth
 import { nodeSdk as currentSdk } from "../packages/provider/src/__fixtures__/node-sdk";
 import { rawFixture, requireOk, prepare } from "./fixtures.mjs";
 import { localAccount } from "./local.mjs";
+import { connectionId } from "../workers/ticket.mjs";
 
 // renovate: datasource=docker depName=vaultwarden/server
 const image =
   "vaultwarden/server:1.38.0-alpine@sha256:2a74f1a9c84a5c51a516e506628b0ceadc4b86d59612857a724f4a0f91aa9707";
 const baseUrl = "http://127.0.0.1:8080";
 const email = "comparison@example.test";
-const profile = { connectionId: "local-test", environment: { kind: "self-hosted", baseUrl } };
+const profile = { connectionId, environment: { kind: "self-hosted", baseUrl } };
 
 function docker(args, input) {
   try {

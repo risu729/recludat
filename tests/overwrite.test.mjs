@@ -2,14 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nodeSdk } from "pateat/packages/bitwarden/src/__fixtures__/node-sdk";
-import { openSnapshot } from "../.build/bw_client.js";
 import { isTotpSeed } from "../packages/provider/src/totp";
-import { contentOf, digestOf } from "../workers/cipher.mjs";
 import { changeTool } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { changeAccount } from "../workers/vault/changes.mjs";
-import { readHistory, readItem } from "../workers/vault/history.mjs";
-import { decrypt, folder, open } from "./changes.mjs";
+import { decrypt, open } from "./changes.mjs";
 import { compare } from "./setup.mjs";
 
 const seed = "JBSWY3DPEHPK3PXP";
@@ -61,22 +58,15 @@ async function edit(t, name, enrollment, change, keyed = false) {
   });
   const { all, id, raw, snapshot } = account;
   const item = () => raw.ciphers[0];
-  const target = { change: (request) => changeAccount(all, request) };
-  const source = {
-    read: (request) => {
-      const reads = { history: readHistory, item: readItem };
-      return reads[request.op]({ ...all, openSnapshot }, request);
-    },
-  };
+  const send = (request) => changeAccount(all, request);
   return {
     ...account,
     encrypt,
     item,
     reveal: (text) => decrypt(enrollment, item().key, text),
-    call: async (tool, args) =>
-      changeTool(tool, { id, snapshot: await snapshot(), ...args }, target),
-    history: (args = {}) => readTool("list_item_history", { id, ...args }, source),
-    get: () => readTool("get_item", { id }, source),
+    call: async (tool, args) => changeTool(tool, { id, snapshot: await snapshot(), ...args }, send),
+    history: (args = {}) => readTool("list_item_history", { id, ...args }, account.read),
+    get: () => readTool("get_item", { id }, account.read),
   };
 }
 
@@ -292,26 +282,24 @@ test("Values of the wrong form or place are refused before anything is stored", 
 
 test("A copy that no longer opens is listed without values and cannot be restored", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { call, history, id, sync, all, versions } = await edit(t, "uri-totp", enrollment);
+    const { call, history, id, sync, versions } = await edit(t, "uri-totp", enrollment);
     const { userId } = sync.session;
     await call(...set([{ field: "notes", value: "Next" }], true));
     const page = await versions.list(userId, id);
     const versionId = crypto.randomUUID();
-    const copy = JSON.parse(page.versions[0].record);
+    const copy = page.versions[0].item;
     copy.notes = nodeSdk.PureCrypto.symmetric_encrypt_string(
       "Other key",
       nodeSdk.PureCrypto.make_user_key_aes256_cbc_hmac(),
     );
-    const note = await all.notes.seal({
-      versionId,
+    await versions.save({
+      id: versionId,
       userId,
       itemId: id,
+      item: copy,
       op: "set-values",
-      base: await digestOf(contentOf(copy)),
       written: [{ field: "notes", name: null }],
     });
-    const record = JSON.stringify(copy);
-    await versions.save({ id: versionId, userId, itemId: id, record, note });
     const listed = (await history()).versions;
     const version = listed.find((entry) => entry.version === versionId);
     assert.deepEqual(
@@ -326,7 +314,7 @@ test("A copy that no longer opens is listed without values and cannot be restore
 
 test("The earlier item is stored before the provider is asked to replace it", (t) =>
   compare("uri-totp", async ({ enrollment }) => {
-    const { call, item, id, upstream, versions, sync, all } = await edit(t, "uri-totp", enrollment);
+    const { call, item, id, upstream, versions, sync } = await edit(t, "uri-totp", enrollment);
     const { save } = versions;
     const next = [{ field: "password", value: "Synthetic-next" }]; // betterleaks:allow synthetic test vector
     // Nothing is sent when the copy cannot be stored.
@@ -346,14 +334,7 @@ test("The earlier item is stored before the provider is asked to replace it", (t
     assert.equal((await call(...set(next, true))).status, "done");
     const { userId } = sync.session;
     const page = await versions.list(userId, id);
-    assert.equal(JSON.parse(page.versions[0].record).login.password, password);
-    // Sync cannot read what Vault wrote about the copy.
-    assert.ok(!page.versions[0].note.includes("password"));
-    // Another item's copy, or a changed one, does not pass Vault's check.
-    const [version] = page.versions;
-    const record = version.record.replace('"favorite":', '"favorite":true,"other":');
-    await assert.rejects(all.notes.open({ ...version, record }, userId, id));
-    await assert.rejects(all.notes.open(version, userId, folder));
+    assert.equal(page.versions[0].item.login.password, password);
   }));
 
 test("A lost answer and another edit are told apart by the fresh item", (t) =>
@@ -689,7 +670,7 @@ test("An item can be read without room for its history or if that is unreadable"
       }));
       item.notes = encrypt("b".repeat(3500));
     });
-    const { call, get, item, encrypt, source, history } = account;
+    const { call, get, item, encrypt, history } = account;
     const names = Array.from({ length: 20 }, (_, index) => "Field " + index);
     const values = names.map((name) => ({ field: "custom", name, value: "c".repeat(3500) }));
     assert.equal((await call(...set(values, true))).status, "done");
@@ -706,11 +687,6 @@ test("An item can be read without room for its history or if that is unreadable"
     assert.equal(cut.item.fields.length, 40);
     assert.deepEqual(cut.history, { versions: [], more: true, nextBefore: null });
     assert.equal((await history()).versions.length, 1);
-    source.versions = async () => null;
-    const alone = await get();
-    assert.equal(alone.item.fields.length, 40);
-    assert.equal(alone.history, null);
-    await assert.rejects(history());
   }));
 
 test("History pages, follows the snapshot and needs a personal item", (t) =>
@@ -735,9 +711,9 @@ test("History pages, follows the snapshot and needs a personal item", (t) =>
 test("An item with a single ciphertext changes only in the chosen values", (t) =>
   compare("v2", async ({ enrollment }) => {
     const { all, read, raw, snapshot, history, upstream } = await edit(t, "v2", enrollment, null);
-    const target = { change: (request) => changeAccount(all, request) };
+    const send = (request) => changeAccount(all, request);
     const call = async (tool, args) =>
-      changeTool(tool, { ...args, snapshot: await snapshot() }, target);
+      changeTool(tool, { ...args, snapshot: await snapshot() }, send);
     const created = await call("create_login", {
       name: "Sealed",
       username: "synthetic@example.test",

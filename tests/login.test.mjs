@@ -1,14 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pull } from "../workers/sync/session.mjs";
-import {
-  collect,
-  disconnected,
-  loginRequest,
-  readLogin,
-  sign,
-  signRequest,
-} from "../workers/vault/login.mjs";
+import { collect, loginRequest, readLogin, sign, signRequest } from "../workers/vault/login.mjs";
 import { openSnapshot } from "../.build/bw_client.js";
 import { openProvider } from "../workers/provider.mjs";
 import { open } from "./changes.mjs";
@@ -480,28 +472,22 @@ for (const name of ["v1", "v2"])
       const { all, sync, raw } = account;
       const request = loginRequest({ url: page });
       const expected = ok(login({ fields: { pin: "1234" } }));
-      let confirmed = 0;
-      const source = {
-        ...all.source,
-        lost: async () => false,
-        async confirm(...args) {
-          confirmed++;
-          return await all.source.confirm(...args);
+      const read = (caller = worker, deps = all) => readLogin(deps, collect, request, caller);
+      assert.deepEqual(await read(), expected);
+      assert.deepEqual(await read(other), none);
+      const refused = { message: "unavailable" };
+      // Neither a login nor a reason leaves once the state no longer holds.
+      const ended = {
+        ...all,
+        account: {
+          use: (run) => all.account.use(run),
+          confirm: () => {
+            throw new Error("private diagnostic");
+          },
         },
       };
-      const read = (rest = {}, caller = worker) =>
-        readLogin({ ...all, source: { ...source, ...rest } }, collect, request, caller);
-      assert.deepEqual(await read(), expected);
-      assert.ok(confirmed > 0);
-      assert.deepEqual(await read({}, other), none);
-      const refused = { message: "unavailable" };
-      // Neither a login nor a reason leaves without the last confirmation.
-      confirmed = 0;
-      await read();
-      const reads = confirmed;
-      let seen = 0;
-      const failing = async (...args) => ++seen < reads && (await all.source.confirm(...args));
-      await assert.rejects(read({ confirm: failing }), refused);
+      for (const caller of [worker, other])
+        await assert.rejects(read(caller, ended), { message: "private diagnostic" });
       raw.ciphers[0].deletedDate = raw.ciphers[0].revisionDate;
       assert.deepEqual(await read(), none);
       raw.ciphers[0].deletedDate = null;
@@ -510,12 +496,10 @@ for (const name of ["v1", "v2"])
       raw.ciphers[0].organizationId = null;
       assert.deepEqual(await read(), expected);
 
-      const { store } = all;
-      assert.equal(await disconnected(store, source), false);
-      assert.equal(await disconnected(store, { lost: async () => true }), true);
-      store.revoke(sync.id);
-      assert.equal(await disconnected(store, source), true);
-      await assert.rejects(pull(sync.store, crypto.randomUUID()), refused);
+      assert.equal(await all.account.lost(), false);
+      assert.ok(all.account.revoke(sync.id));
+      assert.equal(await all.account.lost(), true);
+      await assert.rejects(read(), refused);
     }),
   );
 
@@ -525,9 +509,7 @@ test("A released passkey signs from one confirmed read of the account", (t) =>
     const { all } = await open(t, "v1", enrollment, (sync) => {
       Object.assign(sync.ciphers[0], record);
     });
-    const source = { ...all.source, lost: async () => false };
-    const read = (answer, request, caller = worker, rest = {}) =>
-      readLogin({ ...all, source: { ...source, ...rest } }, answer, request, caller);
+    const read = (answer, request, caller = worker) => readLogin(all, answer, request, caller);
     const request = signRequest({ url: page }, options);
     assert.deepEqual([request.scope.origin, request.scope.rpId], [origin, rp]);
     const { status, assertion } = await read(sign, request);
@@ -536,6 +518,10 @@ test("A released passkey signs from one confirmed read of the account", (t) =>
     assert.deepEqual(await read(sign, request, other), none);
     // The passkey releases no login.
     assert.deepEqual(await read(collect, { url: page }), none);
-    const confirm = async () => false;
-    await assert.rejects(read(sign, request, worker, { confirm }), { message: "unavailable" });
+    // A revocation while it signs withholds the signature.
+    const revoked = (...args) => {
+      all.account.revoke(all.store.status().id);
+      return sign(...args);
+    };
+    await assert.rejects(read(revoked, request), { message: "unavailable" });
   }));

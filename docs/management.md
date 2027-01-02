@@ -19,7 +19,7 @@ email challenge when required.
   It derives the authenticator and unlocks the user symmetric key with the
   pinned SDK. The plaintext master password stays in this browser. JS cannot
   guarantee immediate erasure of strings or protection from the host.
-- Only during enrollment, Sync sees the authentication verifier and the
+- Only during enrollment, Vault sees the authentication verifier and the
   requested one-time codes. The verifier can be reused to attempt a sign-in.
   Treat it as a credential. Registration sends structured operations in sealed
   envelopes. The [relay](../enrollment/provider-relay.mjs) selects the fixed
@@ -28,7 +28,7 @@ email challenge when required.
   expected provider schema. It holds no master password or decryption key. It
   never stores the verifier or one-time codes. The owner browser receives sealed
   responses.
-- Sync keeps the email in its protected session. It returns the email and server
+- Vault keeps the email in its protected record. It returns the email and server
   through the MCP Worker to the owner page only, which shows the connected
   account. No MCP tool returns them.
 - Register only with a supported password-based account. Unsupported MFA,
@@ -40,7 +40,7 @@ email challenge when required.
   the page clears that attempt and the owner can try again. If it is
   interrupted, check the state on this page. A partial or unverifiable state
   requires revocation before retrying.
-  Revoke on the same page to clear both Recludat records. Earlier states of
+  Revoke on the same page to clear the connection. Earlier states of
   changed items and the records of changes stay for one year, so that a new
   enrollment can restore and list them. Delete both on the same page with
   their own button. Verify that it
@@ -56,7 +56,7 @@ address the owner types. The deployment has no setting for it.
 - Enter the HTTPS address in the server's `DOMAIN` setting, which names the
   issuer of its tokens. A different address for the same server fails after the
   sign-in. The page removes a trailing slash. It refuses plain HTTP, a path and
-  Bitwarden's own hosts, and MCP, Sync and Vault refuse everything but an exact
+  Bitwarden's own hosts, and MCP and Vault refuse everything but an exact
   HTTPS origin.
 - Check the host that the consent names before agreeing. That server receives
   the email address. If it answers as Vaultwarden does, it also receives the
@@ -65,11 +65,11 @@ address the owner types. The deployment has no setting for it.
   key derivation settings, down to 5,000 PBKDF2 iterations, which makes guessing
   cheaper. It never receives the password itself. Changing the server clears the
   consent. No link, MCP tool or stored value can fill in the address.
-- The ticket fixes the server for the whole connection. Sync sends the sign-in
+- The ticket fixes the server for the whole connection. Vault sends the sign-in
   and all later reads only there and refuses redirects. The page shows the email
   address and server of the connected account. To change it, revoke the
   connection and enroll again.
-- Sync must reach the server over HTTPS from Cloudflare's network without an
+- Vault must reach the server over HTTPS from Cloudflare's network without an
   interactive page in front of it. Its requests go through the
   [public route](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)
   even to a host in the Worker's own zone, so that host's Access application
@@ -382,6 +382,12 @@ password or hidden field where possible.
 
 ## Deployment and recovery
 
+The deployed Workers are still the three from before Sync and Vault
+[became one](design.md#responsibilities). The code on main cannot read their
+data, so nothing deploys from it until the
+[one Worker](https://github.com/risu729/recludat/issues/162) that replaces them
+can. The steps below describe the three, and apply until then.
+
 1. Use the existing private Vault and Sync Workers. Block external routes,
    previews and development subdomains for both. In an existing installation
    Vault can reference Sync's named `Refresh` entrypoint before upgrading
@@ -503,7 +509,8 @@ open these rows, because each one is protected with a key that nobody can read.
 
 1. Create the empty Worker `recludat` and let the production token edit it. Keep
    it until the move ends, because another one would have another ID.
-2. The last release of the present Workers has the entrypoint `Export`. It gives
+2. The last release of the present Workers has the entrypoint `Export`, which is
+   no longer in the code on main. It gives
    the history to `recludat` only, whose ID the release reads from Cloudflare as
    `RECLUDAT_WORKER_ID`. The caller proves itself with a token, as on every
    other entrypoint. It gets the number of rows, each version with the encrypted

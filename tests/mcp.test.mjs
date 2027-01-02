@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
@@ -9,10 +8,10 @@ import { changeTool } from "../workers/mcp/change.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { search } from "../workers/vault/search.mjs";
 import { compare } from "./setup.mjs";
-import { setupSnapshot } from "./managed.mjs";
+import { register } from "./account.mjs";
 import { repeatCipher } from "./fixtures.mjs";
-import { fixture, harness, output, service, text } from "./runtime.mjs";
-import { callers, network, relay, signer, tester } from "./signer.mjs";
+import { fixture, output, service, text } from "./runtime.mjs";
+import { callers, keysAddress, network, relay, signer, signingKeys, tester } from "./signer.mjs";
 import { changeTools, checkAnnotations, readTools } from "./vaultwarden-changes.mjs";
 
 const conf = {
@@ -81,7 +80,7 @@ test("The owner Access application is mandatory before the MCP transport", async
 });
 
 test("An older protocol version can neither start nor call a tool", async () => {
-  const env = { ...conf, MANAGEMENT: { open: () => assert.fail("The vault was read") } };
+  const env = { ...conf, MANAGEMENT: { read: () => assert.fail("The vault was read") } };
   const headers = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
@@ -165,7 +164,7 @@ const detail = {
   passkeys: [],
   totp: null,
 };
-const data = (value) => ({ read: async () => value });
+const data = (value) => async () => value;
 const history = { versions: [], more: false };
 const reply = (item) => ({ snapshot: snap, unsupportedCount: 0, history, item });
 // Answer a search as Vault does for these opened items.
@@ -181,7 +180,10 @@ function pageOf(rows, filter = {}) {
     unsupportedCount: 0,
   };
 }
-const vault = (rows) => ({ read: async ({ filter }) => pageOf(rows, filter) });
+const vault =
+  (rows) =>
+  async ({ filter }) =>
+    pageOf(rows, filter);
 test("The MCP Worker has closed input and response schemas, including links", async () => {
   const unavailable = async (patch, input = { id }) =>
     assert.rejects(readTool("get_item", input, data(reply({ ...detail, ...patch }))));
@@ -355,7 +357,7 @@ test("Favorite filtering composes with lifecycle state and unfiled selection", a
 
 test("Invalid query modes and favorite filters are rejected before reading", async () => {
   let reads = 0;
-  const source = { read: async () => ++reads };
+  const source = async () => ++reads;
   for (const args of [
     { queryMode: "allTerms" },
     { queryMode: "allTerms", query: " 　\t" },
@@ -378,11 +380,9 @@ test("Vault gets the filter as it is, and a stale response cannot satisfy a cont
     favorite: false,
   };
   const requests = [];
-  const source = {
-    async read(request) {
-      requests.push(request);
-      return { ...pageOf([entry]), offset: 64, total: 65, next: 65, snapshot: "b".repeat(64) };
-    },
+  const source = async (request) => {
+    requests.push(request);
+    return { ...pageOf([entry]), offset: 64, total: 65, next: 65, snapshot: "b".repeat(64) };
   };
   await assert.rejects(readTool("search_items", args, source));
   const { offset, snapshot, ...filter } = args;
@@ -414,9 +414,7 @@ test("Management must declare bounded, snapshot-wide coverage on every response"
   assert.equal(omitted.complete, false);
   assert.equal(omitted.unsupportedCount, 10_000);
   for (const count of [0, 1, 9999]) {
-    const source = {
-      read: async ({ filter }) => ({ ...pageOf([entry], filter), unsupportedCount: count }),
-    };
+    const source = async ({ filter }) => ({ ...pageOf([entry], filter), unsupportedCount: count });
     const found = await readTool("search_items", {}, source);
     const empty = await readTool("search_items", { query: "not present" }, source);
     const single = await readTool("get_item", { id }, data({ ...row, unsupportedCount: count }));
@@ -473,13 +471,15 @@ test("MCP itself withholds credential-bearing userinfo and standalone OTP URIs",
   assert.ok(!JSON.stringify(result).includes("omit"));
 });
 
-async function instance(record, ciphertext) {
+// Both Workers over the simulated provider, with the account that `register` connected.
+async function instance({ key, upstream }) {
   const jwt = await token();
   const bindings = Object.fromEntries(Object.entries(conf).map(([key, val]) => [key, text(val)]));
   const jwk = { ...(await exportJWK(publicKey)), kid: "test", alg: "RS256", use: "sig" };
   const mf = new Miniflare({
     log: new Log(LogLevel.ERROR),
     cf: false,
+    unsafeInspectDurableObjects: true,
     workers: [
       output("mcp", { ...bindings, ...callers.mcp }, "recludat-mcp", {
         outboundService: {
@@ -491,28 +491,20 @@ async function instance(record, ciphertext) {
           },
         },
       }),
-      {
-        ...harness("vault", {
-          CONTROL: service("authority", "Control"),
-          MANAGEMENT_CONNECTION: text(record.connectionId),
-          PROVIDER: {
-            ...service("recludat-sync", "Refresh"),
-            props: { consumer: "recludat-vault", scope: "source-v1" },
-          },
-          ...callers.vault,
+      output(
+        "vault",
+        { PROTECTION_KEY: text(key), ...callers.vault },
+        "recludat-vault",
+        network(async (req) => {
+          if (req.url === keysAddress) return signingKeys(req);
+          const { url, method, signal, headers } = req;
+          const Authorization = headers.get("authorization");
+          const reply = await upstream.fetch(url, { method, signal, headers: { Authorization } });
+          return new Response(reply.body, reply);
         }),
-        dev: network(),
-      },
-      output("sync", callers.sync, "recludat-sync", network()),
+      ),
       signer(),
-      fixture("authority", readFileSync("tests/control.mjs", "utf8"), {
-        FIXTURE: text(JSON.stringify(record)),
-        OLD: text(ciphertext),
-      }),
-      fixture("tester", relay, {
-        AUTH: service("authority"),
-        NO_PROPS: service("recludat-vault", "Management"),
-      }),
+      fixture("tester", relay, { READ: service("recludat-vault", "Management") }),
     ],
   });
   const client = new Client(
@@ -533,13 +525,33 @@ async function instance(record, ciphertext) {
   });
   return { mf, client, transport };
 }
-test("An MCP client can list and call the packaged tools through authenticated Workers", () =>
-  compare("uri-totp", async ({ prepared, enrollment }) => {
-    const mixed = repeatCipher(prepared, 65);
+const objectOf = (mf) =>
+  mf.unsafeGetDurableObjectStorage("recludat-vault", "VaultState", { name: "apac-ne" });
+// Puts the enrolled account in the place of the empty one.
+async function connect(mf, { storage }) {
+  const object = await objectOf(mf);
+  const row = storage.sql.exec("SELECT * FROM account").one();
+  const names = Object.keys(row);
+  await object.exec(
+    `UPDATE account SET ${names.map((name) => name + "=?").join(",")}`,
+    ...Object.values(row),
+  );
+}
+test("An MCP client can list and call the packaged tools through authenticated Workers", (t) =>
+  compare("uri-totp", async ({ enrollment }) => {
+    const { sync } = await register(t, "uri-totp", enrollment);
     const unsupportedId = "a0000000-0000-4000-8000-000000000005";
-    mixed.unavailableItems.push({ itemId: unsupportedId, reason: "unsupported-cipher-type" });
-    const mock = await setupSnapshot(mixed, enrollment);
-    const { mf, client, transport } = await instance(mock.record, mock.ciphertext);
+    sync.raw.sync = repeatCipher(sync.raw.sync, 65);
+    const [{ name }] = sync.raw.sync.ciphers;
+    sync.raw.sync.ciphers.push({
+      object: "cipherDetails",
+      id: unsupportedId,
+      name,
+      organizationId: null,
+      folderId: null,
+      type: 99,
+    });
+    const { mf, client, transport } = await instance(sync);
     const invoke = (name, args) => client.callTool({ name, arguments: args });
     const read = async (name, args) => {
       const result = await invoke(name, args);
@@ -559,9 +571,9 @@ test("An MCP client can list and call the packaged tools through authenticated W
       assert.equal(properties.favorite.type, "boolean");
       assert.deepEqual(properties.queryMode.enum, ["literal", "allTerms"]);
       assert.equal((await invoke("search_items", {})).isError, true);
-      const env = await mf.getBindings("tester");
-      await env.AUTH.restoreOldData();
-      assert.deepEqual(await (await tester(mf))({ target: "NO_PROPS" }), { refused: true });
+      await connect(mf, sync);
+      const direct = { target: "READ", method: "read", args: [{}] };
+      assert.deepEqual(await (await tester(mf))(direct), { failed: true });
       const page = await read("search_items", { limit: 64 });
       assert.equal(page.items.length, 64);
       assert.equal(page.nextOffset, 64);
@@ -600,11 +612,11 @@ test("An MCP client can list and call the packaged tools through authenticated W
       const bad = await invoke("get_item", { ...args, slot: "synthetic_private_argument" });
       assert.equal(bad.isError, true);
       assert.ok(!JSON.stringify(bad).includes("synthetic_private_argument"));
-      // No account is enrolled here, so nothing can have been sent.
+      await (await objectOf(mf)).exec("UPDATE account SET phase='empty', protected=''");
+      assert.equal((await invoke("get_item", args)).isError, true);
+      // Without an account nothing can be sent.
       const change = JSON.parse((await invoke("trash_item", args)).content[0].text);
       assert.deepEqual([change.status, change.reason], ["refused", "unavailable"]);
-      await env.AUTH.revoke();
-      assert.equal((await invoke("get_item", args)).isError, true);
     } finally {
       await client.close();
       await mf.dispose();
@@ -617,11 +629,9 @@ test("Each change tool sends one closed, typed request without a password", asyn
   const snapshot = "a".repeat(64);
   const reply = { status: "done", reason: null, id, snapshot };
   const sent = [];
-  const target = {
-    change(request) {
-      sent.push(request);
-      return reply;
-    },
+  const target = (request) => {
+    sent.push(request);
+    return reply;
   };
   const all = { uppercase: true, lowercase: true, digits: true, symbols: true };
   const login = { username: null, uris: [], notes: null, folderId: null };
@@ -749,12 +759,9 @@ test("Each change tool sends one closed, typed request without a password", asyn
   assert.deepEqual(sent, []);
   const unknown = { status: "unknown", reason: null, id: null, snapshot: null };
   for (const answer of [null, { ...reply, password: reply.id }, { ...reply, status: "deleted" }])
-    assert.deepEqual(
-      await changeTool("trash_item", { id, snapshot }, { change: () => answer }),
-      unknown,
-    );
+    assert.deepEqual(await changeTool("trash_item", { id, snapshot }, () => answer), unknown);
   const lost = () => {
     throw new Error("private diagnostic");
   };
-  assert.deepEqual(await changeTool("trash_item", { id, snapshot }, { change: lost }), unknown);
+  assert.deepEqual(await changeTool("trash_item", { id, snapshot }, lost), unknown);
 });
