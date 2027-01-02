@@ -31,6 +31,7 @@ use crate::{
 pub(crate) struct Session {
     client: Client,
     ciphers: HashMap<String, Cipher>,
+    management: Option<Read>,
     pub(crate) metadata: String,
 }
 
@@ -41,6 +42,12 @@ impl Session {
             return Err(Denied);
         }
         Ok(item)
+    }
+
+    /// One kept copy, as `Read::open_copy` gives it.
+    pub(crate) async fn copy(&self, copy: &str) -> Result<String, Denied> {
+        let read = self.management.as_ref().ok_or(Denied)?;
+        read.open_copy(&self.client, copy).await
     }
 
     pub(crate) async fn login(&self, id: &str) -> Result<CipherView, Denied> {
@@ -56,7 +63,15 @@ pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
     let account: Account = serde_json::from_str(input).map_err(|_| Denied)?;
     if account.ciphers.len() > MAX_ITEMS
         || account.change.is_some()
-        || (account.catalog && account.management.is_some())
+        || [
+            account.catalog,
+            account.values,
+            account.management.is_some(),
+        ]
+        .into_iter()
+        .filter(|mode| *mode)
+        .count()
+            > 1
     {
         return Err(Denied);
     }
@@ -96,6 +111,11 @@ pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
         {
             return Err(Denied);
         }
+        // The caller asks for values of these items only, and each opens then.
+        if account.values {
+            ciphers.insert(id, cipher);
+            continue;
+        }
         let view = match verify(&client, &cipher).await {
             Ok(view) => view,
             // One item of a newer type that does not open must not block the
@@ -116,7 +136,7 @@ pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
         if let Some(read) = &account.management {
             // Never retain a cipher for later field or signing operations on
             // a management snapshot.
-            let detail = read.project(&view, &cipher)?;
+            let detail = read.project(&view, &cipher, true)?;
             match &mut search {
                 Some((search, _)) => search::offer(search, &detail)?,
                 None => items.push(serde_json::to_value(detail).map_err(|_| Denied)?),
@@ -144,6 +164,7 @@ pub(crate) async fn open(input: &str) -> Result<Session, Denied> {
     Ok(Session {
         client,
         ciphers,
+        management: account.management,
         metadata,
     })
 }

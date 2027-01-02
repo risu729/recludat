@@ -19,6 +19,7 @@ use super::{
     code::{CurrentCode, current_code},
     newer::{NEWER, Properties},
 };
+use crate::crypto::verify;
 
 /// Only the private host builds this input from the admitted envelope.
 /// A collection is mapped to its organization only if it allows disclosure.
@@ -331,6 +332,21 @@ impl Detail<'_> {
     }
 }
 
+/// The pinned SDK turns a folder name that it cannot decrypt into an empty
+/// string. Such a name cannot be trusted.
+fn folder_row(client: &Client, folder: &Folder) -> Result<FolderRow, Denied> {
+    let store = client.internal.get_key_store();
+    let view: FolderView = store.decrypt(folder).map_err(|_| Denied)?;
+    if view.name.is_empty() {
+        return Err(Denied);
+    }
+    Ok(FolderRow {
+        id: view.id.ok_or(Denied)?.to_string(),
+        name: view.name,
+        revision_date: view.revision_date.to_rfc3339(),
+    })
+}
+
 impl Read {
     pub(super) fn start(&self, client: &Client, count: usize) -> Result<Vec<Value>, Denied> {
         match self {
@@ -338,23 +354,14 @@ impl Read {
             Self::Item { .. } if count == 1 => Ok(Vec::with_capacity(1)),
             Self::Folders { folders } if count == 0 && folders.len() <= 64 => {
                 let mut seen = HashSet::new();
-                let store = client.internal.get_key_store();
                 folders
                     .iter()
                     .map(|folder| {
-                        let view: FolderView = store.decrypt(folder).map_err(|_| Denied)?;
-                        let id = view.id.ok_or(Denied)?.to_string();
-                        // The pinned SDK converts a folder name decryption error
-                        // into an empty string. Such a page cannot be trusted.
-                        if view.name.is_empty() || !seen.insert(id.clone()) {
+                        let row = folder_row(client, folder)?;
+                        if !seen.insert(row.id.clone()) {
                             return Err(Denied);
                         }
-                        serde_json::to_value(FolderRow {
-                            id,
-                            name: view.name,
-                            revision_date: view.revision_date.to_rfc3339(),
-                        })
-                        .map_err(|_| Denied)
+                        serde_json::to_value(row).map_err(|_| Denied)
                     })
                     .collect()
             }
@@ -362,10 +369,33 @@ impl Read {
         }
     }
 
+    /// The view of an earlier encrypted state of the item or folder, by the same
+    /// rules as the view of the present one. The host has kept this copy.
+    pub(super) async fn open_copy(&self, client: &Client, copy: &str) -> Result<String, Denied> {
+        let view = match self {
+            Self::Search { .. } => return Err(Denied),
+            Self::Item { .. } => {
+                let cipher: Cipher = serde_json::from_str(copy).map_err(|_| Denied)?;
+                // Recludat changes only personal items.
+                if cipher.organization_id.is_some() {
+                    return Err(Denied);
+                }
+                let view = verify(client, &cipher).await?;
+                serde_json::to_string(&self.project(&view, &cipher, false)?)
+            }
+            Self::Folders { .. } => {
+                let folder = serde_json::from_str(copy).map_err(|_| Denied)?;
+                serde_json::to_string(&folder_row(client, &folder)?)
+            }
+        };
+        view.map_err(|_| Denied)
+    }
+
     pub(super) fn project<'a>(
         &self,
         item: &'a CipherView,
         stored: &Cipher,
+        present: bool,
     ) -> Result<Detail<'a>, Denied> {
         let collections = match self {
             Self::Search { collections, .. } | Self::Item { collections, .. } => collections,
@@ -439,7 +469,7 @@ impl Read {
                 now_ms,
                 repeated,
                 ..
-            } => (*totp, *now_ms, *repeated, false),
+            } => (*totp && present, *now_ms, *repeated, false),
             _ => (false, 0, false, true),
         };
         let code = if totp && let Some(secret) = secret {

@@ -5,7 +5,7 @@ import { fidoPrivateKey } from "pateat/packages/bitwarden/src/__fixtures__/crypt
 import { openSnapshot } from "../.build/bw_client.js";
 import { createBitwardenAccountMapper } from "../packages/provider/src/account.ts";
 import { cipherFieldEvidence } from "../packages/provider/src/field-evidence.ts";
-import { openCatalog, openProvider } from "../workers/provider.mjs";
+import { admitAccount, openCatalog, openProvider } from "../workers/provider.mjs";
 import { manage } from "../workers/vault/management.mjs";
 import { readTool } from "../workers/mcp/read.mjs";
 import { now, page, prepare, rawFixture, repeatCipher, rp } from "./fixtures.mjs";
@@ -1052,6 +1052,38 @@ test("A value of a newer type that cannot be opened is reported, and Pateat neve
         })),
       ),
     );
+  }));
+
+test("An account is admitted once for the profile that it was received with", () =>
+  compare("v1", async ({ prepared, enrollment }) => {
+    const { profile } = enrollment;
+    const list = { op: "folders", offset: 0 };
+    const data = admitAccount(prepared, profile);
+    assert.deepEqual(data, prepared);
+    // Nothing but the admitted object itself is taken without another look.
+    const spoil = (account) => Object.assign(account, { coverage: "other" });
+    await assert.rejects(openProvider(openSnapshot, spoil({ ...data }), enrollment, list));
+    const other = { ...enrollment, profile: { ...profile, connectionId: crypto.randomUUID() } };
+    await assert.rejects(openProvider(openSnapshot, data, other, list));
+    (await openProvider(openSnapshot, spoil(data), enrollment, list)).close();
+    assert.throws(() => admitAccount(data, profile));
+    const unknown = { ...enrollment, profile: undefined };
+    await assert.rejects(openProvider(openSnapshot, spoil({ ...data }), unknown, list));
+  }));
+
+test("A read of values opens an item once, when it gives the value", () =>
+  compare("v1", async ({ prepared, enrollment }) => {
+    const [{ id }] = prepared.ciphers;
+    for (const selection of [
+      { op: "field", item: id },
+      { op: "fields", items: [id] },
+    ]) {
+      const provider = await openProvider(openSnapshot, prepared, enrollment, selection);
+      assert.deepEqual(provider.items, []);
+      assert.ok(await provider.opened.field(id, "login.password", false, now));
+      await assert.rejects(provider.opened.copy(JSON.stringify(prepared.ciphers[0])));
+      provider.close();
+    }
   }));
 
 test("Unsupported type markers do not excuse malformed or over-limit snapshots", () =>

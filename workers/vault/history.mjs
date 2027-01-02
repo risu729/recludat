@@ -3,12 +3,12 @@
 // both in the copy and in the item as it is now. Everything else is named,
 // with the length and kinds of characters that the copy's item read gives.
 // That a value was written never says whether it differed.
-import { openCopies, openNames } from "../provider.mjs";
+import { openProvider } from "../provider.mjs";
 import { generation } from "../ticket.mjs";
 import { secretNames, slots } from "../values.mjs";
 import { check, exact } from "../wire.mjs";
 import { log } from "../log.mjs";
-import { manage, snapshotOf } from "./management.mjs";
+import { readWith, snapshotOf } from "./management.mjs";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const operations = {
@@ -94,74 +94,83 @@ function fit(versions, used = 0) {
   return page;
 }
 
-// A folder has only a name, which every folder list shows.
-async function describeFolder(copies, found, open) {
-  const [current, ...names] = await open(openNames, found, copies);
-  check(current !== null);
-  return (index) => {
-    const oldValue = names[index];
-    const withheld = oldValue === null;
-    return { readable: !withheld, written: [{ field: "name", name: null, withheld, oldValue }] };
-  };
-}
-
-async function describeItem(copies, found, open) {
-  const [current, ...views] = await open(openCopies, found, copies);
-  check(current);
-  return (index) => ({
-    readable: views[index] !== null,
-    written: copies[index].written.map((target) => describe(target, views[index], current)),
+// What an answer says about each version. `views` has the opened copies, in which
+// null stands for one that cannot be opened.
+function describeAll(versions, views, current, folder) {
+  check(current && views.length === versions.length);
+  return versions.map(({ id, savedAt, op, source: restoredFrom, written }, index) => {
+    const view = views[index];
+    const readable = view !== null;
+    return {
+      id,
+      savedAt,
+      operation: operations[op],
+      restoredFrom,
+      readable,
+      // A folder has only a name, which every folder list shows.
+      written: folder
+        ? [{ field: "name", name: null, withheld: !readable, oldValue: view?.name ?? null }]
+        : written.map((target) => describe(target, view, current)),
+    };
   });
 }
 
-async function listVersions({ state, confirm, versions: kept, openSnapshot }, request) {
-  const { data, enrollment, userId } = state;
-  const snapshot = await snapshotOf(state);
-  check(request.snapshot === null || request.snapshot === snapshot, "stale snapshot");
-  const named = (entry) => entry.id.toLowerCase() === request.id;
-  const folder = data.encryptedMetadata.folders.find(named);
-  const found = folder ?? data.ciphers.find(named);
+// The kept versions of an item or a folder, each still with its encrypted copy.
+async function keptVersions({ state, versions }, { id, before }) {
+  const { data, userId } = state;
+  const named = (entry) => entry.id.toLowerCase() === id;
+  const folder = data.encryptedMetadata.folders.some(named);
+  const found = folder || data.ciphers.find(named);
   check(found);
   // Recludat changes only personal items, so it keeps nothing of the others.
-  if (found.organizationId) return { snapshot, versions: [], more: false };
-  const { versions: copies, more } = await kept.list(userId, request.id, request.before);
-  const open = (opener, first, rest) =>
-    opener(openSnapshot, data, enrollment, [first, ...rest.map(({ item }) => item)]);
-  const describeAll = folder ? describeFolder : describeItem;
-  const contents = copies.length > 0 ? await describeAll(copies, found, open) : undefined;
-  const versions = copies.map(({ id, savedAt, op, source: from }, index) => ({
-    id,
-    savedAt,
-    operation: operations[op],
-    restoredFrom: from,
-    ...contents(index),
-  }));
-  confirm(state);
-  const fitting = fit(versions);
-  return { snapshot, versions: fitting, more: more || fitting.length < versions.length };
+  if (found.organizationId) return { folder, versions: [], more: false };
+  return { folder, ...(await versions.list(userId, id, before)) };
 }
 
 /** `deps` is what `manage` takes, and the kept versions. */
 export async function readHistory(deps, input) {
   const request = structuredClone(input);
   validate(request);
-  return await listVersions(deps, request);
+  const { state, confirm, openSnapshot } = deps;
+  const snapshot = await snapshotOf(state);
+  check(request.snapshot === null || request.snapshot === snapshot, "stale snapshot");
+  const { folder, versions: kept, more } = await keptVersions(deps, request);
+  let versions = [];
+  if (kept.length > 0) {
+    const copies = kept.map(({ item }) => item);
+    const provider = await openProvider(openSnapshot, state.data, state.enrollment, {
+      ...(folder ? { op: "folder" } : { op: "item", totp: false, nowMs: 0 }),
+      item: request.id,
+      copies,
+    });
+    provider.close();
+    versions = describeAll(kept, provider.copies, provider.items[0], folder);
+  }
+  confirm(state);
+  const fitting = fit(versions);
+  return { snapshot, versions: fitting, more: more || fitting.length < versions.length };
 }
 
-// One item with its newest versions, from a single fetch of the account. The
-// item always comes whole. Versions that no longer fit into the response stay
-// out, and `more` says so. If the versions cannot be read, the item still can.
+function leftOut(error) {
+  log("history left out", { error });
+  return null;
+}
+
+// One item with its newest versions, from a single fetch of the account and
+// opened at once. The item always comes whole. Versions that no longer fit into
+// the response stay out, and `more` says so. If the versions cannot be read, the
+// item still can.
 export async function readItem(deps, input) {
-  const { id, snapshot } = input;
-  const request = { id, snapshot, before: null };
-  const kept = await listVersions(deps, request).catch((error) => {
-    log("history left out", { error });
-    return null;
-  });
-  // Last, so that a current code has not expired meanwhile.
-  const reply = await manage(deps, input);
+  // First, so that a current code does not expire meanwhile.
+  const kept = await keptVersions(deps, { id: input.id, before: null }).catch(leftOut);
+  const copies = (kept?.versions ?? []).map(({ item }) => item);
+  const { reply, current, views } = await readWith(deps, input, copies);
   if (!kept) return { ...reply, history: null };
-  const versions = fit(kept.versions, encoder.encode(JSON.stringify(reply)).length);
-  const more = kept.more || versions.length < kept.versions.length;
-  return { ...reply, history: { versions, more } };
+  try {
+    const all = describeAll(kept.versions, views, current, false);
+    const versions = fit(all, encoder.encode(JSON.stringify(reply)).length);
+    return { ...reply, history: { versions, more: kept.more || versions.length < all.length } };
+  } catch (error) {
+    return { ...reply, history: leftOut(error) };
+  }
 }

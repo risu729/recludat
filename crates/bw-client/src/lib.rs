@@ -27,6 +27,9 @@ pub(crate) struct Account {
     /// Asks for the catalog of managed Pateat.
     #[serde(default)]
     catalog: bool,
+    /// Asks for no metadata, because only values of these items will be read.
+    #[serde(default)]
+    values: bool,
     management: Option<read::Read>,
     change: Option<write::Change>,
 }
@@ -91,6 +94,14 @@ impl Snapshot {
     /// Login metadata for the authenticated managed extension.
     pub fn describe(&self) -> String {
         self.0.metadata.clone()
+    }
+
+    /// The view of an earlier encrypted state of the item or folder that this
+    /// management snapshot has read. The host has checked that it belongs to
+    /// it. Each is opened alone, so that large ones stay within the memory of a
+    /// Worker.
+    pub async fn copy(&self, copy: &str) -> Result<String, JsValue> {
+        self.0.copy(copy).await.map_err(failed)
     }
 
     /// One value, as `read` gives it.
